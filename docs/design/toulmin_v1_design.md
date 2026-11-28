@@ -524,7 +524,7 @@ Labels are permanent. Flags have a clearing action.
 | `expected-missing` | Label | File version | Marked removable and no longer on disk | Permanent |
 | `root not declared` | Label | Lineage edge | The input version has no registered or declared origin | Permanent |
 | `own code changed`, `own inputs changed`, `command changed`, `upstream changed` | Flag | Analysis, inherited by claims | Staleness reason | A successful rerun, or identical content upstream |
-| `evidence moved` | Flag | Claim | One reason: newer version exists, upstream changed, or disk differs from the pinned version | `tm claim accept`, a rerun, or restoring the bytes |
+| `evidence moved` | Flag | Claim | One reason: newer version exists, upstream changed, or disk differs from the pinned version. For both the first and the last reason a version labeled `metadata only` or `carried forward` is the version it equals (section 8 rule 2): it is not a newer version, and disk holding its bytes is disk holding the pinned version, so a re-sorted table or a recompressed `.gz` flags no citing claim (P3 review B1, 2026-11-12) | `tm claim accept`, a rerun, or restoring the bytes |
 | `cited file retired` | Flag | Claim | The cited identity is retired | `tm file restore`, or supersede or retract the claim |
 | `assertion fails` | Flag | Claim | The assertion check failed on the cited or the new version | A revision, a supersede, or a retract |
 | `text drifted` | Flag | Claim | Span text differs from the recorded sentence | `tm claim update-text`, or editing the span back |
