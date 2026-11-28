@@ -30,8 +30,9 @@ pub struct ReportAdded {
 /// A Markdown file: its path ends in `.md` or `.markdown` (item 74).
 #[must_use]
 pub fn is_markdown(rel: &str) -> bool {
-    let lower = rel.to_ascii_lowercase();
-    lower.ends_with(".md") || lower.ends_with(".markdown")
+    rel.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+    })
 }
 
 /// `tm report add PATH`.
@@ -60,22 +61,21 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
         tx.rollback()?;
         r
     };
-    let (handle, registered) = match existing {
-        Some(r) => (r.report, false),
-        None => {
-            let h = {
-                let mut tx = locked.core.tx()?;
-                let h = next_report_handle(&mut tx)?;
-                tx.rollback()?;
-                h
-            };
-            let ev = KnownEvent::new(
-                EventType::ReportRegistered,
-                &json!({"report": h.to_string(), "path": rel}),
-            )?;
-            locked.commit(&owner(cap), &[ev])?;
-            (h, true)
-        }
+    let (handle, registered) = if let Some(r) = existing {
+        (r.report, false)
+    } else {
+        let h = {
+            let mut tx = locked.core.tx()?;
+            let h = next_report_handle(&mut tx)?;
+            tx.rollback()?;
+            h
+        };
+        let ev = KnownEvent::new(
+            EventType::ReportRegistered,
+            &json!({"report": h.to_string(), "path": rel}),
+        )?;
+        locked.commit(&owner(cap), &[ev])?;
+        (h, true)
     };
     let spans = rescan(locked.core)?
         .iter()

@@ -76,6 +76,74 @@ fn e8103(why: impl std::fmt::Display) -> Error {
     Error::code(Code::E8103, format!("malformed action file: {why}"))
 }
 
+/// What one item needs from the index before its report file is hashed.
+struct Pending {
+    op: String,
+    claim_ref: ClaimRef,
+    revision: EventId,
+    outcome: ReviewOutcome,
+    note: Option<String>,
+    state: tm_claims::State,
+    report_path: Option<String>,
+}
+
+/// Check item `i` (`E8102`, `E8103`, `E6201`, `E8101`) and read what it
+/// needs from the index.
+fn pending_item(
+    tx: &mut tm_index::IndexTx<'_>,
+    i: usize,
+    item: &Value,
+    report_paths: &[crate::ops::ReportRow],
+) -> Result<Pending> {
+    let op = item.get("op").and_then(Value::as_str).unwrap_or_default();
+    if NOT_IN_GATE_A.contains(&op) {
+        return Err(Error::code(
+            Code::E8102,
+            format!("item {i} is {op}; gate A applies claim.review items only"),
+        ));
+    }
+    if op != "claim.review" {
+        return Err(e8103(format!(
+            "item {i} has op {op:?}, not an 11.15 action"
+        )));
+    }
+    let s = |k: &str| item.get(k).and_then(Value::as_str);
+    let claim_ref = s("ref")
+        .and_then(ClaimRef::parse)
+        .ok_or_else(|| e8103(format!("item {i} has no valid `ref`")))?;
+    let revision = s("revision")
+        .and_then(EventId::parse)
+        .ok_or_else(|| e8103(format!("item {i} has no valid `revision`")))?;
+    let outcome = s("outcome")
+        .and_then(ReviewOutcome::parse)
+        .ok_or_else(|| e8103(format!("item {i} has no valid `outcome`")))?;
+    let note = s("note").map(str::to_owned);
+    let row = claim_row(tx, claim_ref)?
+        .ok_or_else(|| Error::code(Code::E6201, format!("item {i}: no claim {claim_ref}")))?;
+    if row.current_revision != revision.as_str() {
+        return Err(Error::code(
+            Code::E8101,
+            format!(
+                "item {i}: {claim_ref} was revised since the export ({} is current, the item names {revision})",
+                row.current_revision
+            ),
+        ));
+    }
+    let report_path = report_paths
+        .iter()
+        .find(|r| Some(r.report) == row.report)
+        .map(|r| r.path.clone());
+    Ok(Pending {
+        op: op.to_owned(),
+        claim_ref,
+        revision,
+        outcome,
+        note,
+        state: row.state,
+        report_path,
+    })
+}
+
 /// Read and check an action file (11.15), without writing.
 ///
 /// # Errors
@@ -120,64 +188,9 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
     let report_paths = reports(&mut tx)?;
     // What each item needs from the index, read first so the transaction
     // ends before the report files are hashed.
-    struct Pending {
-        op: String,
-        claim_ref: ClaimRef,
-        revision: EventId,
-        outcome: ReviewOutcome,
-        note: Option<String>,
-        state: tm_claims::State,
-        report_path: Option<String>,
-    }
     let mut pending = Vec::new();
     for (i, item) in items_json.iter().enumerate() {
-        let op = item.get("op").and_then(Value::as_str).unwrap_or_default();
-        if NOT_IN_GATE_A.contains(&op) {
-            return Err(Error::code(
-                Code::E8102,
-                format!("item {i} is {op}; gate A applies claim.review items only"),
-            ));
-        }
-        if op != "claim.review" {
-            return Err(e8103(format!(
-                "item {i} has op {op:?}, not an 11.15 action"
-            )));
-        }
-        let s = |k: &str| item.get(k).and_then(Value::as_str);
-        let claim_ref = s("ref")
-            .and_then(ClaimRef::parse)
-            .ok_or_else(|| e8103(format!("item {i} has no valid `ref`")))?;
-        let revision = s("revision")
-            .and_then(EventId::parse)
-            .ok_or_else(|| e8103(format!("item {i} has no valid `revision`")))?;
-        let outcome = s("outcome")
-            .and_then(ReviewOutcome::parse)
-            .ok_or_else(|| e8103(format!("item {i} has no valid `outcome`")))?;
-        let note = s("note").map(str::to_owned);
-        let row = claim_row(&mut tx, claim_ref)?
-            .ok_or_else(|| Error::code(Code::E6201, format!("item {i}: no claim {claim_ref}")))?;
-        if row.current_revision != revision.as_str() {
-            return Err(Error::code(
-                Code::E8101,
-                format!(
-                    "item {i}: {claim_ref} was revised since the export ({} is current, the item names {revision})",
-                    row.current_revision
-                ),
-            ));
-        }
-        let report_path = report_paths
-            .iter()
-            .find(|r| Some(r.report) == row.report)
-            .map(|r| r.path.clone());
-        pending.push(Pending {
-            op: op.to_owned(),
-            claim_ref,
-            revision,
-            outcome,
-            note,
-            state: row.state,
-            report_path,
-        });
+        pending.push(pending_item(&mut tx, i, item, &report_paths)?);
     }
     tx.rollback()?;
     let mut items = Vec::new();

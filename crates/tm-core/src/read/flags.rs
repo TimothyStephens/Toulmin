@@ -9,6 +9,8 @@
 //! (unconfirmed)`, `points at a retracted claim`, `points at a superseded
 //! claim`).
 
+use std::collections::BTreeMap;
+
 use tm_claims::drift::Drift;
 use tm_claims::flags::{Name, NameKind};
 use tm_formats::events::Event;
@@ -16,9 +18,9 @@ use tm_formats::id::ClaimRef;
 use tm_index::IndexTx;
 
 use crate::ops::report_check::drifts;
-use crate::ops::{Core, files, latest_version, version_by_handle};
+use crate::ops::{Core, FileRow, files, latest_version, version_by_handle};
 use crate::read::Flag;
-use crate::read::claims::{claim_rows, revision_content};
+use crate::read::claims::{ClaimRow, claim_rows, revision_content};
 use crate::{Result, index, stat_cache};
 
 fn flag(
@@ -99,8 +101,27 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
         tx.rollback()?;
         c
     };
-    let mut retract_reasons = std::collections::BTreeMap::new();
-    for row in &claims {
+    let retract_reasons = state_labels(core, &claims, &mut out)?;
+    let mut tx = core.index.begin()?;
+    let file_rows = files(&mut tx)?;
+    index_labels(&mut tx, &claims, &file_rows, &mut out)?;
+    // 3. Scan-derived: the stat cache against the pinned versions.
+    stat_cache_flags(&mut tx, &file_rows, &mut out)?;
+    evidence_moved(&mut tx, &claims, &mut out)?;
+    tx.rollback()?;
+    span_flags(core, &claims, &retract_reasons, &mut out)?;
+    Ok(out)
+}
+
+/// `retracted` and `superseded` on the claims in those states; returns
+/// each retracted claim's reason for the span flags.
+fn state_labels(
+    core: &mut Core,
+    claims: &[ClaimRow],
+    out: &mut Vec<Flag>,
+) -> Result<BTreeMap<ClaimRef, String>> {
+    let mut retract_reasons = BTreeMap::new();
+    for row in claims {
         let subject = row.claim_ref.to_string();
         match row.state {
             tm_claims::State::Retracted => {
@@ -125,12 +146,21 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
             tm_claims::State::Added | tm_claims::State::Reviewed => {}
         }
     }
-    let mut tx = core.index.begin()?;
-    // evidence not kept: a cited version kept fingerprint-only.
-    for row in &claims {
-        let content = revision_content(&mut tx, &row.current_revision)?;
+    Ok(retract_reasons)
+}
+
+/// `evidence not kept` (a cited version kept fingerprint-only) and the
+/// file labels `removable` and `restored`.
+fn index_labels(
+    tx: &mut IndexTx<'_>,
+    claims: &[ClaimRow],
+    file_rows: &[FileRow],
+    out: &mut Vec<Flag>,
+) -> Result<()> {
+    for row in claims {
+        let content = revision_content(tx, &row.current_revision)?;
         for v in &content.cited {
-            if let Some(vr) = version_by_handle(&mut tx, v)?
+            if let Some(vr) = version_by_handle(tx, v)?
                 && vr.fingerprint_only
             {
                 out.push(flag(
@@ -142,8 +172,7 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
             }
         }
     }
-    let file_rows = files(&mut tx)?;
-    for f in &file_rows {
+    for f in file_rows {
         let subject = f.identity.file.to_string();
         if f.identity.removable {
             out.push(flag(
@@ -162,12 +191,21 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
             ));
         }
     }
-    // 3. Scan-derived: the stat cache against the pinned versions.
-    for f in &file_rows {
-        let Some(latest) = latest_version(&mut tx, f.identity.file)? else {
+    Ok(())
+}
+
+/// `expected missing` and `possibly changed (unconfirmed)` from the stat
+/// cache against each file's latest version.
+fn stat_cache_flags(
+    tx: &mut IndexTx<'_>,
+    file_rows: &[FileRow],
+    out: &mut Vec<Flag>,
+) -> Result<()> {
+    for f in file_rows {
+        let Some(latest) = latest_version(tx, f.identity.file)? else {
             continue;
         };
-        let Some(entry) = stat_cache::get(&mut tx, &f.identity.path)? else {
+        let Some(entry) = stat_cache::get(tx, &f.identity.path)? else {
             continue;
         };
         let version = latest.handle.to_string();
@@ -194,21 +232,25 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
             (Some(_), Some(_)) => {}
         }
     }
-    // evidence moved, on live claims: a cited version whose file on disk
-    // differs from the pinned fingerprint, or that has a newer version.
-    for row in &claims {
+    Ok(())
+}
+
+/// `evidence moved`, on live claims: a cited version whose file on disk
+/// differs from the pinned fingerprint, or that has a newer version.
+fn evidence_moved(tx: &mut IndexTx<'_>, claims: &[ClaimRow], out: &mut Vec<Flag>) -> Result<()> {
+    for row in claims {
         if row.state.is_final() {
             continue;
         }
-        let content = revision_content(&mut tx, &row.current_revision)?;
+        let content = revision_content(tx, &row.current_revision)?;
         for v in &content.cited {
-            let Some(f) = super::super::ops::file_by_handle(&mut tx, v.file)? else {
+            let Some(f) = super::super::ops::file_by_handle(tx, v.file)? else {
                 continue;
             };
-            let Some(vr) = version_by_handle(&mut tx, v)? else {
+            let Some(vr) = version_by_handle(tx, v)? else {
                 continue;
             };
-            let latest = latest_version(&mut tx, v.file)?;
+            let latest = latest_version(tx, v.file)?;
             if let Some(l) = &latest
                 && l.handle.version > v.version
             {
@@ -220,7 +262,7 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
                 ));
                 continue;
             }
-            if let Some(entry) = stat_cache::get(&mut tx, &f.identity.path)?
+            if let Some(entry) = stat_cache::get(tx, &f.identity.path)?
                 && let Some(fp) = &entry.fingerprint
                 && entry.snapshot.is_some()
                 && *fp != vr.fingerprint
@@ -237,8 +279,16 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
             }
         }
     }
-    tx.rollback()?;
-    // text drifted, and the two span flags, from the scanned spans.
+    Ok(())
+}
+
+/// `text drifted` and the two span labels, from the scanned spans.
+fn span_flags(
+    core: &mut Core,
+    claims: &[ClaimRow],
+    retract_reasons: &BTreeMap<ClaimRef, String>,
+    out: &mut Vec<Flag>,
+) -> Result<()> {
     for d in drifts(core, None)? {
         let Some(state) = d.state else {
             continue;
@@ -283,7 +333,7 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// `flags.list` with its filters: a 5.6 name and a subject.

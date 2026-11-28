@@ -46,7 +46,7 @@ pub struct Added {
     /// The allocated ref.
     pub claim_ref: ClaimRef,
     /// The `claim.added` event.
-    pub added: EventId,
+    pub event: EventId,
     /// The `claim.checked` event.
     pub checked_event: EventId,
     /// The check: verdict, per-step tables, evidence.
@@ -128,8 +128,7 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
                 "a qualitative claim carries neither steps nor an assertion",
             ));
         }
-        (true, true, _) => {}
-        (false, false, false) => {}
+        (true, true, _) | (false, false, false) => {}
     }
     let mut citations = Vec::new();
     let mut cited: Vec<VersionHandle> = Vec::new();
@@ -302,6 +301,10 @@ pub fn allocate(locked: &mut Locked<'_>) -> Result<ClaimRef> {
 /// # Errors
 /// `E6201` when `expected` is not the allocated ref; the check's codes;
 /// the append's.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the claim's parts before its ref is allocated, plus the supersede link"
+)]
 pub fn add_locked(
     locked: &mut Locked<'_>,
     cap: &OwnerCap,
@@ -352,7 +355,7 @@ pub fn add_locked(
     let flags = flags_of_claim(locked.core, claim_ref)?;
     Ok(Added {
         claim_ref,
-        added: own[0].clone(),
+        event: own[0].clone(),
         checked_event: own[1].clone(),
         check: checked,
         flags,

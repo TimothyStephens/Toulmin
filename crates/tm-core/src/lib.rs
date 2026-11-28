@@ -129,7 +129,7 @@ impl From<tm_record::Error> for Error {
     fn from(e: tm_record::Error) -> Self {
         match e {
             tm_record::Error::Io { path, source } => Error::Io { path, source },
-            other => Error::Record(other),
+            other @ tm_record::Error::Format(_) => Error::Record(other),
         }
     }
 }
@@ -148,7 +148,7 @@ impl From<tm_claims::Error> for Error {
     fn from(e: tm_claims::Error) -> Self {
         match e {
             tm_claims::Error::Index(e) => Error::Index(e),
-            other => Error::Claims(other),
+            other @ tm_claims::Error::Format(_) => Error::Claims(other),
         }
     }
 }

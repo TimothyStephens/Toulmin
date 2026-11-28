@@ -26,7 +26,7 @@ pub enum Keep {
     /// Kept.
     Kept {
         /// The version after the keep.
-        version: Version,
+        version: Box<Version>,
         /// Compressed size in the object store (0 for fingerprint only).
         compressed_size: u64,
         /// The `file.kept` event.
@@ -127,7 +127,7 @@ pub fn keep(
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok(Keep::Kept {
-        version: after,
+        version: Box::new(after),
         compressed_size,
         event: committed.own()[0].clone(),
     })

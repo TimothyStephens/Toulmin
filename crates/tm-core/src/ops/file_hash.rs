@@ -74,33 +74,30 @@ pub fn hash(
     let mut events = Vec::new();
     let mut version = None;
     let mut checksum = None;
-    let confirmed = match next {
-        Some((v, ev)) => {
+    let confirmed = if let Some((v, ev)) = next {
+        events.push(ev);
+        let handle = v.handle;
+        if let Some(list) = checksums {
+            let (c, ev) =
+                compare_checksums(list, &abs, &identity.path, &cand, identity.file, &handle)?;
+            checksum = Some(c);
             events.push(ev);
-            let handle = v.handle;
-            if let Some(list) = checksums {
-                let (c, ev) =
-                    compare_checksums(list, &abs, &identity.path, &cand, identity.file, &handle)?;
-                checksum = Some(c);
-                events.push(ev);
-            }
-            let fp = v.fingerprint.clone();
-            version = Some(v);
-            fp
         }
-        None => {
-            // Same bytes as the latest version: a touch is not a version.
-            let p = previous
-                .as_ref()
-                .ok_or_else(|| Error::code(Code::E3203, "no version and no change"))?;
-            if let Some(list) = checksums {
-                let (c, ev) =
-                    compare_checksums(list, &abs, &identity.path, &cand, identity.file, &p.handle)?;
-                checksum = Some(c);
-                events.push(ev);
-            }
-            p.fingerprint.clone()
+        let fp = v.fingerprint.clone();
+        version = Some(v);
+        fp
+    } else {
+        // Same bytes as the latest version: a touch is not a version.
+        let p = previous
+            .as_ref()
+            .ok_or_else(|| Error::code(Code::E3203, "no version and no change"))?;
+        if let Some(list) = checksums {
+            let (c, ev) =
+                compare_checksums(list, &abs, &identity.path, &cand, identity.file, &p.handle)?;
+            checksum = Some(c);
+            events.push(ev);
         }
+        p.fingerprint.clone()
     };
     let committed = locked.commit(&owner(cap), &events)?;
     let at = locked.core.at.clone();

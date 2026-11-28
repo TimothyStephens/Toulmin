@@ -5,6 +5,7 @@
 //! `audit/<report_hash>.json` and `audit/<report_hash>.html`, and record
 //! `audit.completed`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -17,7 +18,7 @@ use tm_record::Finding;
 
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
-use crate::ops::{Core, files, latest_version, owner};
+use crate::ops::{Core, Locked, files, latest_version, owner};
 use crate::read::Flag;
 use crate::read::claims::{claim_rows, current_verdict, revision_content};
 use crate::read::flags::compute;
@@ -70,6 +71,10 @@ impl Counts {
 
 /// What `tm audit` produced.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`report_hash` is the name in `audit.completed` and section 10"
+)]
 pub struct Report {
     /// The `audit.json` object.
     pub json: Value,
@@ -172,122 +177,13 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     // Integrity: chains and kept objects (item 38).
     let findings = locked.core.project.record.verify()?;
 
-    // Files: full re-hash against the latest version's fingerprint.
-    let rows = {
-        let mut tx = locked.core.tx()?;
-        let r = files(&mut tx)?;
-        tx.rollback()?;
-        r
-    };
-    let mut files_json = Vec::new();
-    for f in &rows {
-        let (latest, entry) = {
-            let mut tx = locked.core.tx()?;
-            let l = latest_version(&mut tx, f.identity.file)?;
-            let e = stat_cache::get(&mut tx, &f.identity.path)?;
-            tx.rollback()?;
-            (l, e)
-        };
-        let Some(latest) = latest else {
-            continue;
-        };
-        if let Some((_, since_at)) = &since
-            && let Some(e) = &entry
-            && e.confirmed_at
-                .as_deref()
-                .is_some_and(|c| c >= since_at.as_str())
-        {
-            continue;
-        }
-        let abs = locked.core.project.abs(&f.identity.path);
-        if !abs.exists() {
-            continue;
-        }
-        counts.files_rehashed += 1;
-        let cand = candidate(locked.core.env(), &abs)?;
-        let dependents: Vec<String> = {
-            let mut tx = locked.core.tx()?;
-            let r = tx.query_rows(
-                "SELECT ref FROM claim_cites WHERE version = ? ORDER BY CAST(substr(ref, 2) AS INTEGER)",
-                &[Param::from(latest.handle.to_string())],
-            )?;
-            tx.rollback()?;
-            r.iter()
-                .filter_map(|x| x.text(0).map(str::to_owned))
-                .collect()
-        };
-        if cand.fingerprint == latest.fingerprint {
-            let mut tx = locked.core.tx()?;
-            stat_cache::put(
-                &mut tx,
-                &f.identity.path,
-                Some(cand.snapshot),
-                Some(&latest.fingerprint),
-                &at,
-            )?;
-            tx.commit()?;
-        } else {
-            counts.mismatches += 1;
-            files_json.push(json!({
-                "path": f.identity.path,
-                "version": latest.handle.to_string(),
-                "expected": latest.fingerprint.as_str(),
-                "observed": cand.fingerprint.as_str(),
-                "last_confirmed": entry.as_ref().and_then(|e| e.confirmed_at.clone()),
-                "dependents": dependents,
-            }));
-        }
-    }
-
-    // Verdicts: every claim's current revision re-checked and compared.
-    let claims = {
-        let mut tx = locked.core.tx()?;
-        let c = claim_rows(&mut tx)?;
-        tx.rollback()?;
-        c
-    };
-    let limit = locked.core.settings.rows_per_page();
-    let mut verdicts_json = Vec::new();
-    for row in &claims {
-        let (content, stored) = {
-            let mut tx = locked.core.tx()?;
-            let c = revision_content(&mut tx, &row.current_revision)?;
-            let v = current_verdict(&mut tx, row)?;
-            tx.rollback()?;
-            (c, v)
-        };
-        let Some(stored) = stored else {
-            continue;
-        };
-        let revision = EventId::parse(&row.current_revision)
-            .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
-        let checked = check(
-            locked.core,
-            row.claim_ref,
-            &revision,
-            row.kind,
-            &content,
-            limit,
-        )?;
-        counts.verdicts_rerun += 1;
-        let observed = checked.event.body();
-        let stored_summary = stored
-            .body
-            .as_object()
-            .map(outcome_summary)
-            .unwrap_or(Value::Null);
-        let observed_summary = outcome_summary(observed);
-        if stored_summary != observed_summary {
-            counts.verdicts_changed += 1;
-            verdicts_json.push(json!({
-                "ref": row.claim_ref.to_string(),
-                "revision": row.current_revision,
-                "stored": stored_summary,
-                "observed": observed_summary,
-                "cause": cause(&stored.body, observed),
-            }));
-        }
-    }
+    let files_json = rehash_files(
+        &mut locked,
+        since.as_ref().map(|(_, since_at)| since_at.as_str()),
+        &at,
+        &mut counts,
+    )?;
+    let verdicts_json = recheck_verdicts(&mut locked, &mut counts)?;
 
     // Open items.
     let flags = compute(locked.core)?;
@@ -348,6 +244,134 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     })
 }
 
+/// Files: a full re-hash of every registered input against its latest
+/// version's fingerprint, skipping files the stat cache confirmed at or
+/// after `since_at`. Returns the `files` entries of the report (one per
+/// mismatch) and counts the rest.
+fn rehash_files(
+    locked: &mut Locked<'_>,
+    since_at: Option<&str>,
+    at: &str,
+    counts: &mut Counts,
+) -> Result<Vec<Value>> {
+    let rows = {
+        let mut tx = locked.core.tx()?;
+        let r = files(&mut tx)?;
+        tx.rollback()?;
+        r
+    };
+    let mut files_json = Vec::new();
+    for f in &rows {
+        let (latest, entry) = {
+            let mut tx = locked.core.tx()?;
+            let l = latest_version(&mut tx, f.identity.file)?;
+            let e = stat_cache::get(&mut tx, &f.identity.path)?;
+            tx.rollback()?;
+            (l, e)
+        };
+        let Some(latest) = latest else {
+            continue;
+        };
+        if let Some(since_at) = since_at
+            && let Some(e) = &entry
+            && e.confirmed_at.as_deref().is_some_and(|c| c >= since_at)
+        {
+            continue;
+        }
+        let abs = locked.core.project.abs(&f.identity.path);
+        if !abs.exists() {
+            continue;
+        }
+        counts.files_rehashed += 1;
+        let cand = candidate(locked.core.env(), &abs)?;
+        let dependents: Vec<String> = {
+            let mut tx = locked.core.tx()?;
+            let r = tx.query_rows(
+                "SELECT ref FROM claim_cites WHERE version = ? ORDER BY CAST(substr(ref, 2) AS INTEGER)",
+                &[Param::from(latest.handle.to_string())],
+            )?;
+            tx.rollback()?;
+            r.iter()
+                .filter_map(|x| x.text(0).map(str::to_owned))
+                .collect()
+        };
+        if cand.fingerprint == latest.fingerprint {
+            let mut tx = locked.core.tx()?;
+            stat_cache::put(
+                &mut tx,
+                &f.identity.path,
+                Some(cand.snapshot),
+                Some(&latest.fingerprint),
+                at,
+            )?;
+            tx.commit()?;
+        } else {
+            counts.mismatches += 1;
+            files_json.push(json!({
+                "path": f.identity.path,
+                "version": latest.handle.to_string(),
+                "expected": latest.fingerprint.as_str(),
+                "observed": cand.fingerprint.as_str(),
+                "last_confirmed": entry.as_ref().and_then(|e| e.confirmed_at.clone()),
+                "dependents": dependents,
+            }));
+        }
+    }
+    Ok(files_json)
+}
+
+/// Verdicts: every claim's current revision re-checked and compared with
+/// the stored verdict on `evidence`, `assertion`, `final_rows_hash`, and
+/// `key_map_hash`. Returns the `verdicts` entries of the report (one per
+/// change) and counts the rest.
+fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<Value>> {
+    let claims = {
+        let mut tx = locked.core.tx()?;
+        let c = claim_rows(&mut tx)?;
+        tx.rollback()?;
+        c
+    };
+    let limit = locked.core.settings.rows_per_page();
+    let mut verdicts_json = Vec::new();
+    for row in &claims {
+        let (content, stored) = {
+            let mut tx = locked.core.tx()?;
+            let c = revision_content(&mut tx, &row.current_revision)?;
+            let v = current_verdict(&mut tx, row)?;
+            tx.rollback()?;
+            (c, v)
+        };
+        let Some(stored) = stored else {
+            continue;
+        };
+        let revision = EventId::parse(&row.current_revision)
+            .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
+        let checked = check(
+            locked.core,
+            row.claim_ref,
+            &revision,
+            row.kind,
+            &content,
+            limit,
+        )?;
+        counts.verdicts_rerun += 1;
+        let observed = checked.event.body();
+        let stored_summary = stored.body.as_object().map_or(Value::Null, outcome_summary);
+        let observed_summary = outcome_summary(observed);
+        if stored_summary != observed_summary {
+            counts.verdicts_changed += 1;
+            verdicts_json.push(json!({
+                "ref": row.claim_ref.to_string(),
+                "revision": row.current_revision,
+                "stored": stored_summary,
+                "observed": observed_summary,
+                "cause": cause(&stored.body, observed),
+            }));
+        }
+    }
+    Ok(verdicts_json)
+}
+
 /// HTML-escape a string for text and attribute positions.
 #[must_use]
 pub fn escape(s: &str) -> String {
@@ -376,22 +400,16 @@ fn cell(v: &Value) -> String {
 fn table(rows: &[Value], columns: &[&str]) -> String {
     let mut out = String::from("<table><thead><tr>");
     for c in columns {
-        out.push_str(&format!("<th>{}</th>", escape(c)));
+        let _ = write!(out, "<th>{}</th>", escape(c));
     }
     out.push_str("</tr></thead><tbody>");
     if rows.is_empty() {
-        out.push_str(&format!(
-            "<tr><td colspan=\"{}\">none</td></tr>",
-            columns.len()
-        ));
+        let _ = write!(out, "<tr><td colspan=\"{}\">none</td></tr>", columns.len());
     }
     for r in rows {
         out.push_str("<tr>");
         for c in columns {
-            out.push_str(&format!(
-                "<td>{}</td>",
-                cell(r.get(*c).unwrap_or(&Value::Null))
-            ));
+            let _ = write!(out, "<td>{}</td>", cell(r.get(*c).unwrap_or(&Value::Null)));
         }
         out.push_str("</tr>");
     }

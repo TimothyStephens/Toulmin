@@ -710,8 +710,7 @@ pub fn version_file(
             std::fs::create_dir_all(scratch).map_err(|e| Error::io(scratch, e))?;
             let name = Path::new(&identity.path)
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "bytes".to_owned());
+                .map_or_else(|| "bytes".to_owned(), |n| n.to_string_lossy().into_owned());
             let out = scratch.join(format!("{}-{name}", &fp.as_str()[7..23]));
             let bytes = version_bytes(env, identity, row)?;
             std::fs::write(&out, bytes).map_err(|e| Error::io(&out, e))?;

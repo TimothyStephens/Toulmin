@@ -93,12 +93,12 @@ pub fn revision_content(tx: &mut IndexTx<'_>, event_id: &str) -> Result<Content>
             format!("revision {event_id} is not in the index"),
         )
     })?;
-    content_of(r, 1)
+    Ok(content_of(r, 1))
 }
 
 /// A content from a `claim_revisions` row whose `sentence` is column `i`
 /// (then `cited`, `citations`, `steps`, `assertion`, `qualifiers`).
-fn content_of(r: &Row, i: usize) -> Result<Content> {
+fn content_of(r: &Row, i: usize) -> Content {
     let json = |j: usize| -> Value {
         r.text(j)
             .and_then(|t| serde_json::from_str(t).ok())
@@ -125,14 +125,14 @@ fn content_of(r: &Row, i: usize) -> Result<Content> {
         let v = json(j);
         (!v.is_null()).then_some(v)
     };
-    Ok(Content {
+    Content {
         sentence: r.text(i).unwrap_or_default().to_owned(),
         cited,
         citations,
         steps: opt(i + 3),
         assertion: opt(i + 4),
         qualifiers: r.text(i + 5).map(str::to_owned),
-    })
+    }
 }
 
 /// A stored verdict (`verdicts` row).
@@ -193,8 +193,7 @@ pub fn verdicts_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<Verd
 pub fn current_verdict(tx: &mut IndexTx<'_>, row: &ClaimRow) -> Result<Option<VerdictRow>> {
     Ok(verdicts_of(tx, row.claim_ref)?
         .into_iter()
-        .filter(|v| v.revision == row.current_revision)
-        .last())
+        .rfind(|v| v.revision == row.current_revision))
 }
 
 /// A review (`reviews` row).
@@ -250,7 +249,7 @@ pub fn revisions_of(
             Ok((
                 r.text(0).unwrap_or_default().to_owned(),
                 r.text(1).unwrap_or_default().to_owned(),
-                content_of(r, 2)?,
+                content_of(r, 2),
             ))
         })
         .collect()
@@ -421,17 +420,17 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef) -> Result<Value> {
     )?;
     tx.rollback()?;
     let subject = claim_ref.to_string();
-    let current = revisions
-        .last()
-        .map(|(_, _, c)| c.clone())
-        .unwrap_or_else(|| Content {
+    let current = revisions.last().map_or_else(
+        || Content {
             sentence: String::new(),
             cited: Vec::new(),
             citations: Vec::new(),
             steps: None,
             assertion: None,
             qualifiers: None,
-        });
+        },
+        |(_, _, c)| c.clone(),
+    );
     Ok(json!({
         "ref": subject,
         "id": row.id,

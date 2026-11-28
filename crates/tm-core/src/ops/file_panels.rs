@@ -17,32 +17,29 @@ use crate::{Code, Error, Result};
 /// `E6001` unknown file; `E3203` bytes not available; the lock's and the
 /// append's.
 pub fn set(core: &mut Core, cap: &OwnerCap, version: &str, names: &[String]) -> Result<EventId> {
-    let (identity, row) = match VersionHandle::parse(version) {
-        Some(h) => {
-            let file = file_by_handle_or_path(core, &h.file.to_string())?;
-            let mut tx = core.tx()?;
-            let v = version_by_handle(&mut tx, &h)?;
-            tx.rollback()?;
-            (
-                file.identity,
-                v.ok_or_else(|| Error::code(Code::E6001, format!("{version} does not exist")))?,
-            )
-        }
-        None => {
-            let file = file_by_handle_or_path(core, version)?;
-            let mut tx = core.tx()?;
-            let v = latest_version(&mut tx, file.identity.file)?;
-            tx.rollback()?;
-            (
-                file.identity,
-                v.ok_or_else(|| {
-                    Error::code(
-                        Code::E3201,
-                        format!("cannot panels this file: {version} has no version yet"),
-                    )
-                })?,
-            )
-        }
+    let (identity, row) = if let Some(h) = VersionHandle::parse(version) {
+        let file = file_by_handle_or_path(core, &h.file.to_string())?;
+        let mut tx = core.tx()?;
+        let v = version_by_handle(&mut tx, &h)?;
+        tx.rollback()?;
+        (
+            file.identity,
+            v.ok_or_else(|| Error::code(Code::E6001, format!("{version} does not exist")))?,
+        )
+    } else {
+        let file = file_by_handle_or_path(core, version)?;
+        let mut tx = core.tx()?;
+        let v = latest_version(&mut tx, file.identity.file)?;
+        tx.rollback()?;
+        (
+            file.identity,
+            v.ok_or_else(|| {
+                Error::code(
+                    Code::E3201,
+                    format!("cannot panels this file: {version} has no version yet"),
+                )
+            })?,
+        )
     };
     let bytes = version_bytes(core.env(), &identity, &row)?;
     let is_image = tm_files::image::is_image_bytes(&bytes[..bytes.len().min(16)]);

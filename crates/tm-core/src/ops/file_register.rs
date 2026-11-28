@@ -89,8 +89,7 @@ fn entries(abs: &Path, rel: &str, cand: &Candidate) -> Vec<Entry> {
         None => vec![Entry {
             name: Path::new(rel)
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| rel.to_owned()),
+                .map_or_else(|| rel.to_owned(), |n| n.to_string_lossy().into_owned()),
             path: abs.to_path_buf(),
             fingerprint: cand.fingerprint.clone(),
         }],

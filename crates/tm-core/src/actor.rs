@@ -44,6 +44,10 @@ impl Actor<'_> {
 
 /// The D23 facts of an owner action, detected once per command.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the fields mirror the 11.2 `src` keys"
+)]
 pub struct Source {
     /// `cli` or `static-view` (`tm apply`).
     pub source: SourceKind,

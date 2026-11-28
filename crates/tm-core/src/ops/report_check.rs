@@ -57,11 +57,11 @@ fn rows_of(report: ReportHandle, spans: &[tm_claims::Span]) -> Vec<SpanRow> {
     let mut line = 0;
     let mut pos = 0;
     for s in spans {
-        if s.line != line {
+        if s.line == line {
+            pos += 1;
+        } else {
             line = s.line;
             pos = 0;
-        } else {
-            pos += 1;
         }
         out.push(SpanRow {
             report,

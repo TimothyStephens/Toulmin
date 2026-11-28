@@ -268,6 +268,10 @@ pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
 
 /// An open project: the repository, its ID, and the record directory.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`project_id` is the key of project.json and the binding (item 73)"
+)]
 pub struct Project {
     /// The repository root, canonical.
     pub repo_root: PathBuf,
@@ -391,20 +395,19 @@ impl Project {
         } else {
             self.repo_root.join(path)
         };
-        let full = match std::fs::canonicalize(&joined) {
-            Ok(p) => p,
-            Err(_) => {
-                // A path that does not exist yet: resolve its parent.
-                let parent = joined.parent().unwrap_or(&joined);
-                let name = joined.file_name();
-                match (std::fs::canonicalize(parent), name) {
-                    (Ok(p), Some(n)) => p.join(n),
-                    _ => {
-                        return Err(Error::code(
-                            Code::E3001,
-                            format!("{} is not inside the project", path.display()),
-                        ));
-                    }
+        let full = if let Ok(p) = std::fs::canonicalize(&joined) {
+            p
+        } else {
+            // A path that does not exist yet: resolve its parent.
+            let parent = joined.parent().unwrap_or(&joined);
+            let name = joined.file_name();
+            match (std::fs::canonicalize(parent), name) {
+                (Ok(p), Some(n)) => p.join(n),
+                _ => {
+                    return Err(Error::code(
+                        Code::E3001,
+                        format!("{} is not inside the project", path.display()),
+                    ));
                 }
             }
         };

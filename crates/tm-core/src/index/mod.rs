@@ -12,6 +12,7 @@
 pub mod apply;
 pub mod locate;
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use tm_index::{Index, IndexTx, Param};
@@ -184,18 +185,27 @@ pub fn sync(index: &mut Index, record: &Record) -> Result<Sync> {
 /// Drop every rebuildable table and replay the chain from the first
 /// segment (3.4; 11.17). Returns the number of events folded.
 ///
+/// While the replay runs, the journal is kept in memory and `synchronous`
+/// is off: the database is derived and replayable from the chain, and a
+/// rebuild cut short leaves a file the next [`open`] finds failing
+/// `integrity_check` and recreates. Both settings are restored after the
+/// replay, whatever its result.
+///
 /// # Errors
 /// `Error::Index`; `Error::Record`.
 pub fn rebuild(index: &mut Index, record: &Record) -> Result<u64> {
     let mut drops = String::new();
     for t in tables() {
         if !KEPT_ON_REBUILD.contains(&t.as_str()) {
-            drops.push_str(&format!("DROP TABLE IF EXISTS {t};\n"));
+            let _ = writeln!(drops, "DROP TABLE IF EXISTS {t};");
         }
     }
     index.execute_batch(&drops)?;
     index.execute_batch(&schema_if_not_exists())?;
-    fold_after(index, record, None)
+    index.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;")?;
+    let folded = fold_after(index, record, None);
+    index.execute_batch("PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;")?;
+    folded
 }
 
 /// Fold every committed event after `after` (all of them for `None`),

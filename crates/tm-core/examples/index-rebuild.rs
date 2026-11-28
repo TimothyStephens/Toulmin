@@ -25,13 +25,10 @@ fn main() {
         }
     }
     let record = record.expect("--record DIR is required");
-    let tmp;
-    let index = match index {
-        Some(p) => p,
-        None => {
-            tmp = tempfile_dir();
-            tmp.join("index.sqlite")
-        }
+    let index = if let Some(p) = index {
+        p
+    } else {
+        tempfile_dir().join("index.sqlite")
     };
     let record = tm_record::Record::open(&record).expect("open the record");
     let mut idx = tm_core::index::open(&index).expect("open the index");

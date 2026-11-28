@@ -104,7 +104,7 @@ fn look(
         let mut tx = locked.core.tx()?;
         let e = stat_cache::get(&mut tx, &f.identity.path)?;
         tx.rollback()?;
-        e.and_then(|e| e.fingerprint.and_then(|_| e.snapshot))
+        e.and_then(|e| e.fingerprint.and(e.snapshot))
     };
     let settings = locked.core.settings.rehash_settings();
     let racy = is_racy(&current, marker);
