@@ -1680,3 +1680,9 @@ The clippy list: three `struct_field_names` findings are allowed with the reason
 **What.** 11.19's row and the sentence after the table now say so (owner ruling 6 on reviews/2026-11-28-p7-core-design-decisions.md m5), and runbook section 6 gains a gate C row: add a regex crate to item 1, validate the pattern in `settings.set` from then on, and decide what the reader does with an invalid pattern already stored (`E7002` naming the setting, or no login node and a warning); nothing rewrites the stored event. No regex crate enters gate A (D24). The code is unchanged: `settings.rs`'s `Check::Regex` is the non-empty check.
 
 **Why.** 11.19 said gate A applies every row's validation and the row said "valid regex"; the builder's choice (logged on 2026-11-27) deviated without the design recording it. Writing the split into 11.19 keeps the design the authority and names the gate that owes the rest.
+
+## 2026-11-28 P7 review m6: item 72 says the harness name is shown, not stored
+
+**What.** Item 72 now reads that `AGENTBOX_AGENT`'s value, when set, is shown with the `possibly agent-issued` label at the time of the command and not recorded, 11.2's `src` having no slot for it; the harness name is recorded per session by gate B's `session.confirmed` (owner ruling 7 on reviews/2026-11-28-p7-core-design-decisions.md m6). `actor.rs` already did this (the 2026-11-27 entry); the design was not edited then.
+
+**Why.** Two design sentences conflicted and the code had chosen 11.2, a frozen format. Nothing is foreclosed: gate B records the name where it belongs.
