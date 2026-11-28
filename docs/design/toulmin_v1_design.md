@@ -712,14 +712,14 @@ One Core function per row. The CLI, the MCP tool schemas, and the view pages are
 | `reports.spans` | report | Spans with refs, recorded sentence, current text, drift state, in file order: by line, then by position on the line | Yes |
 | `sessions.list` | state | Sessions with isolation, harness, counts, open rejections | Yes (own and others' summaries) |
 | `sessions.rejections` | session or all | Sent-back items with notes | Yes |
-| `flags.list` | kind, subject | Open flags with reasons and next command | Yes |
+| `flags.list` | name (a 5.6 name), subject | Open flags with reasons and next command; each carries `kind`, which is `label` or `flag` (5.6's Kind column) and nothing else | Yes |
 | `settings.show` | none | Settings with the event that set each | Yes (read) |
 | `audit.last` | none | Summary of the last audit: `counts`, `since`, `report_hash`, and the report's path relative to an export directory (`audit/<report_hash>.html`) | Yes |
 | `pending.list` | none | Pending viewer actions, receipts in `new`, quarantined receipts | Owner only |
 | `checker.preview_steps` | tables (version handles), steps | Per-step outputs and counts without recording anything | Yes (limits) |
 | `checker.describe_steps` | steps | Plain-language description and validation result; no table is read, so each description is its 11.18.4 sentence with the count clause left out: the text before the `;` that precedes the counts, closed with the period (`Keep rows where x > 1 (missing values excluded).`), never a count that was not computed | Yes |
 
-A flag is returned in one shape wherever it appears, the shape `flags.list` returns: kind, subject, reason, and next command. One renderer serves every page, and the G9 parity test covers the shape once.
+A flag is returned in one shape wherever it appears, the shape `flags.list` returns: kind (`label` or `flag`), name (5.6's), subject kind, subject, reason, and next command. One renderer serves every page, and the G9 parity test covers the shape once.
 
 MCP tools in `tm-agent`: `query` (dispatches to the agent-allowed rows above by name), `preview_steps`, `propose_claim`, `revise_claim`, `propose_title`, `propose_accept`, `propose_supersede`, `draft_declaration`, and `draft_note`. Each tool schema carries the typed value, citation, step, and assertion schemas from `tm-formats`, so the schema is the agent's guide to writing valid claims.
 
