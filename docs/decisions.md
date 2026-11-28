@@ -1690,3 +1690,9 @@ The clippy list: three `struct_field_names` findings are allowed with the reason
 ## 2026-11-28 P7 review n4: the Risks row says one transaction per batch
 
 **What.** The rebuild-budget row of the Risks table read "folds are batched per segment"; 11.17's fold contract says one transaction per main-chain batch, which `index/mod.rs` follows (`apply_batch`). The row now says so (reviews/2026-11-28-p7-core-design-decisions.md n4). No code changes.
+
+## 2026-11-28 P7 review n6: the evidence-exists check hashes the cited version, not the stat cache
+
+**What.** 7.3's prose (and `docs/spec/claims.md`) now says that "disk differs" for an outcome is decided by hashing the on-disk file at check time, directory versions included, never from the stat cache; D19's stat-only tier serves `tm status` and the scan-derived flags, and `tm audit --since` is the one check that trusts a confirmation, for the files it skips (reviews/2026-11-28-p7-core-design-decisions.md n6). `claim_check.rs`'s `pinned_test` already hashes; no code changes.
+
+**Why.** A `claim.checked` is a recorded verdict. The stat cache is node-local and says only "unchanged since this node confirmed it"; a verdict that rested on it would differ between login nodes for the same bytes. The cost (one hash per cited version per check) is bounded by the cited versions, not the project, and `tm audit --since` already has the stat-cache tier where the design wants it.
