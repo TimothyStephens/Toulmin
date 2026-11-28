@@ -1686,3 +1686,7 @@ The clippy list: three `struct_field_names` findings are allowed with the reason
 **What.** Item 72 now reads that `AGENTBOX_AGENT`'s value, when set, is shown with the `possibly agent-issued` label at the time of the command and not recorded, 11.2's `src` having no slot for it; the harness name is recorded per session by gate B's `session.confirmed` (owner ruling 7 on reviews/2026-11-28-p7-core-design-decisions.md m6). `actor.rs` already did this (the 2026-11-27 entry); the design was not edited then.
 
 **Why.** Two design sentences conflicted and the code had chosen 11.2, a frozen format. Nothing is foreclosed: gate B records the name where it belongs.
+
+## 2026-11-28 P7 review n4: the Risks row says one transaction per batch
+
+**What.** The rebuild-budget row of the Risks table read "folds are batched per segment"; 11.17's fold contract says one transaction per main-chain batch, which `index/mod.rs` follows (`apply_batch`). The row now says so (reviews/2026-11-28-p7-core-design-decisions.md n4). No code changes.

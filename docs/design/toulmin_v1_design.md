@@ -1270,7 +1270,7 @@ Security threats are in the threat table (5.3); capacity limits are in the Non-F
 
 | Risk | Mitigation |
 | --- | --- |
-| The index rebuild exceeds 60 s at one million events | Folds are batched per segment and measured in CI on a generated chain; the budget is a gate A exit criterion |
+| The index rebuild exceeds 60 s at one million events | Folds run one transaction per main-chain batch (11.17) and are measured in CI on a generated chain; the budget is a gate A exit criterion |
 | Clock skew between nodes mislabels receipts or hides an edit | Run checks compare snapshots with each other, never with a clock. The racy rule compares a file's mtime with the mtime of a marker file the wrapper writes to the same filesystem immediately before each snapshot, so both times come from one clock. `run in progress` and `interrupted` use the receipt's own `node.started`, and the flag reason says the comparison is clock-dependent; `tm doctor` reports skew |
 | Login nodes kill the tool server or viewer | Both are restartable: the launcher reruns `tm session serve`, the tool server recovers from its journal, and `tm status` names dead sockets; the viewer gets a new launch number |
 | Staleness noise from directory inputs | Exclude lists, the default ignore list, and the narrowing suggestion in `tm status` |
