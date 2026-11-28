@@ -1700,3 +1700,9 @@ The clippy list: three `struct_field_names` findings are allowed with the reason
 ## 2026-11-28 P7 review n1 and n2: two unlisted decisions written into section 9
 
 **What.** Two choices the 2026-11-27 entry did not list, found in the code by the review, are now in section 9 (3c31c57): `table.spec` parses the latest version's bytes, the file on disk when it still matches that version's fingerprint and else the kept object, and is `E3203` when the disk differs and nothing is kept, with the advice to run `tm status` first (n1; the parse cache is keyed by file fingerprint and spec fingerprint, item 48, so the spec must be measured against a known version); `claim.add` adds every version `steps.tables` names to `cited` when `--cited` did not, each once, so 11.16's `against` covers each table the check read (n2). The code is as it was.
+
+## 2026-11-28 P7 review m4: `check-owner-cap.sh` reads the workspace manifest too
+
+**What.** Item 8 and 4.2 rule 4 (8b6eb7d) say the CI check also fails when the workspace manifest names `tm-owner-cap`'s `test-support` feature anywhere, and `scripts/ci/check-owner-cap.sh` check 2 now takes the root `Cargo.toml` with `crates/*/Cargo.toml`; for the root any mention of the feature fails, since a `features = ["test-support"]` on the `[workspace.dependencies]` entry reaches every `tm-owner-cap.workspace = true` user's normal build, `tm` included. The check is a shell function over its argument list, and the script tests itself: it writes a copy of the workspace manifest whose `tm-owner-cap` entry enables the feature to a temporary directory and fails if check 2 accepts it (owner ruling 5 on reviews/2026-11-28-p7-core-design-decisions.md m4).
+
+**Checked.** `scripts/ci/check-owner-cap.sh` passes in the sandbox, its self-test included; run by hand, the function refuses the root negative and a crate manifest enabling the feature under `[dependencies]`.
