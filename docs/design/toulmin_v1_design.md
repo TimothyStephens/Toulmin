@@ -1100,7 +1100,7 @@ All settings are owner-set through `tm settings set KEY VALUE` and recorded by `
 | `checker.call_seconds` | int | s | 30 (OQ4) | 1 or more | A |
 | `view.rows_per_page` | int | rows | 500 | 1 or more | A |
 | `manifest.ignore` | list of str | glob | `.snakemake/`, `.nextflow/`, `__pycache__/`, `*.swp`, `.DS_Store` | each entry parses as a glob | A |
-| `login_node.pattern` | str | regex | unset | valid regex | C |
+| `login_node.pattern` | str | regex | unset | non-empty string (gate A); a regular expression (gate C, whose reader checks it) | C |
 | `approval.require_all` | bool | | false | none | C |
 | `run.late_output_wait` | int | s | 600 | 0 or more | C |
 | `run.finish_login_limit_mib` | int | MiB | 1024 | 1 or more | C |
@@ -1112,7 +1112,7 @@ All settings are owner-set through `tm settings set KEY VALUE` and recorded by `
 | `harness.env_vars` | list of str | | `AGENTBOX_SESSION`, `CLAUDECODE` (OQ7) | none | A |
 | `files.agent_denied` | list of str | path | empty | paths inside the repository | B |
 
-Gate A implements the gate A rows; the others are accepted by `settings.set` with validation from this table but read by nothing until their gate.
+Gate A implements the gate A rows; the others are accepted by `settings.set` with validation from this table but read by nothing until their gate. One row's validation is split: `login_node.pattern` is checked as a non-empty string at gate A and as a regular expression at gate C, when its reader arrives, because gate A has no regex crate (item 1, D24) and nothing reads the setting before gate C; gate C also decides what its reader does with a pattern stored before then that is not a regular expression (runbook section 6).
 
 #### 11.20 Static view pages
 
