@@ -14,11 +14,13 @@ use std::collections::BTreeMap;
 use tm_claims::drift::Drift;
 use tm_claims::flags::{Name, NameKind};
 use tm_formats::events::Event;
-use tm_formats::id::ClaimRef;
+use tm_formats::id::{ClaimRef, EventId, VersionHandle};
 use tm_index::IndexTx;
 
 use crate::ops::report_check::drifts;
-use crate::ops::{Core, FileRow, files, latest_version, version_by_handle};
+use crate::ops::{
+    Core, FileRow, VersionRow, files, latest_version, version_by_handle, versions_of,
+};
 use crate::read::Flag;
 use crate::read::claims::{ClaimRow, claim_rows, revision_content};
 use crate::{Result, index, stat_cache};
@@ -235,8 +237,42 @@ fn stat_cache_flags(
     Ok(())
 }
 
-/// `evidence moved`, on live claims: a cited version whose file on disk
-/// differs from the pinned fingerprint, or that has a newer version.
+/// A content label under which a version is the version it equals (5.6's
+/// `evidence moved` row; section 8 rule 2): the bytes changed, the content
+/// did not, or a rerun did not rewrite the output.
+fn equals_previous(label: Option<&str>) -> bool {
+    matches!(label, Some("metadata_only" | "carried_forward"))
+}
+
+/// What a pinned version stands for under 5.6's `evidence moved` row: its
+/// own fingerprint and those of the later versions labeled `metadata_only`
+/// or `carried_forward` up to the first that is not, which is the newer
+/// version when one exists.
+fn stands_for(
+    versions: &[VersionRow],
+    pinned: &VersionHandle,
+) -> (Vec<EventId>, Option<VersionHandle>) {
+    let mut fingerprints = Vec::new();
+    let mut newer = None;
+    for vr in versions
+        .iter()
+        .filter(|r| r.handle.version >= pinned.version)
+    {
+        if vr.handle.version == pinned.version || equals_previous(vr.content_label.as_deref()) {
+            fingerprints.push(vr.fingerprint.clone());
+        } else {
+            newer = Some(vr.handle);
+            break;
+        }
+    }
+    (fingerprints, newer)
+}
+
+/// `evidence moved`, on live claims: a cited version with a newer version,
+/// or whose file on disk differs from the pinned fingerprint. A version
+/// labeled `metadata_only` or `carried_forward` is the version it equals
+/// (5.6): it is not a newer version, and disk holding its bytes is disk
+/// holding the pinned version.
 fn evidence_moved(tx: &mut IndexTx<'_>, claims: &[ClaimRow], out: &mut Vec<Flag>) -> Result<()> {
     for row in claims {
         if row.state.is_final() {
@@ -247,25 +283,23 @@ fn evidence_moved(tx: &mut IndexTx<'_>, claims: &[ClaimRow], out: &mut Vec<Flag>
             let Some(f) = super::super::ops::file_by_handle(tx, v.file)? else {
                 continue;
             };
-            let Some(vr) = version_by_handle(tx, v)? else {
+            if version_by_handle(tx, v)?.is_none() {
                 continue;
-            };
-            let latest = latest_version(tx, v.file)?;
-            if let Some(l) = &latest
-                && l.handle.version > v.version
-            {
+            }
+            let (fingerprints, newer) = stands_for(&versions_of(tx, v.file)?, v);
+            if let Some(l) = newer {
                 out.push(flag(
                     Name::EvidenceMoved,
                     "claim",
                     row.claim_ref.to_string(),
-                    format!("newer version exists: {} is at {}", v.file, l.handle),
+                    format!("newer version exists: {} is at {l}", v.file),
                 ));
                 continue;
             }
             if let Some(entry) = stat_cache::get(tx, &f.identity.path)?
                 && let Some(fp) = &entry.fingerprint
                 && entry.snapshot.is_some()
-                && *fp != vr.fingerprint
+                && !fingerprints.contains(fp)
             {
                 out.push(flag(
                     Name::EvidenceMoved,
@@ -359,4 +393,157 @@ pub fn flags_of_claim(core: &mut Core, claim_ref: ClaimRef) -> Result<Vec<Flag>>
         .into_iter()
         .filter(|f| f.subject_kind == "claim" && f.subject == subject)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a test harness: panics report setup failures"
+    )]
+
+    use std::path::Path;
+
+    use serde_json::json;
+    use tm_claims::claim::Kind;
+    use tm_files::Registration;
+
+    use super::*;
+    use crate::ops::{claim_add, file_register, report_add, status, table_spec};
+    use crate::testutil::Fixture;
+
+    const ROWS: &str =
+        "sample_id\tcondition\tbatch\nS1\tcontrol\t1\nS2\tcontrol\t2\nS3\ttreated\t1\n";
+    /// The same table with its rows in another order.
+    const RESORTED: &str =
+        "sample_id\tcondition\tbatch\nS3\ttreated\t1\nS1\tcontrol\t1\nS2\tcontrol\t2\n";
+    /// A cell changed.
+    const EDITED: &str =
+        "sample_id\tcondition\tbatch\nS3\ttreated\t1\nS1\tcontrol\t1\nS9\tcontrol\t2\n";
+
+    fn evidence_moved_flags(fx: &mut Fixture) -> Vec<Flag> {
+        flags_list(&mut fx.core, Some("evidence moved"), None).unwrap()
+    }
+
+    fn version_label(fx: &mut Fixture, n: u64) -> Option<String> {
+        let mut tx = fx.core.tx().unwrap();
+        let v = version_by_handle(&mut tx, &VersionHandle::parse(&format!("F1@v{n}")).unwrap())
+            .unwrap()
+            .unwrap();
+        tx.rollback().unwrap();
+        v.content_label
+    }
+
+    /// M2 of the P7 core review: `tm status` on a re-sorted registered
+    /// table versions it `metadata_only` and raises no `evidence moved` on
+    /// a citing claim; a content change does.
+    #[test]
+    fn a_metadata_only_version_is_the_version_it_equals() {
+        let mut fx = Fixture::init();
+        fx.write("samples.tsv", ROWS);
+        fx.write("report.md", "[Three samples]{.claim ref=C1}.\n");
+        file_register::register(
+            &mut fx.core,
+            &fx.cap,
+            &file_register::Args {
+                path: Path::new("samples.tsv"),
+                registration: Registration {
+                    title: "Samples".into(),
+                    description: "Sample sheet".into(),
+                    source: None,
+                },
+                checksums: None,
+                defer_hash: false,
+            },
+        )
+        .unwrap();
+        let draft = json!({
+            "spec": 1, "format": "tsv", "delimiter": "\t", "header": true,
+            "nan": "missing", "inf": "missing", "encoding": "utf-8",
+            "columns": [
+                {"name": "sample_id", "type": "str", "missing": []},
+                {"name": "condition", "type": "str", "missing": []},
+                {"name": "batch", "type": "int", "missing": []}
+            ],
+            "key": ["condition", "batch"]
+        });
+        table_spec::set(&mut fx.core, &fx.cap, "F1", &draft).unwrap();
+        report_add::add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
+        claim_add::add(
+            &mut fx.core,
+            &fx.cap,
+            &claim_add::Args {
+                report: "T1".into(),
+                expected_ref: None,
+                sentence: "Three samples".into(),
+                cited: vec!["F1@v1".into()],
+                steps_file: None,
+                assert_file: None,
+                kind: Kind::Qualitative,
+                qualifiers: None,
+            },
+        )
+        .unwrap();
+        assert!(evidence_moved_flags(&mut fx).is_empty());
+
+        // Re-sorted: the same table by key (item 45's second equivalence).
+        fx.write("samples.tsv", RESORTED);
+        let st = status::status(&mut fx.core, &fx.cap, false, false).unwrap();
+        assert_eq!(st.scan.new_versions.len(), 1, "{:?}", st.scan);
+        assert_eq!(version_label(&mut fx, 2).as_deref(), Some("metadata_only"));
+        assert!(
+            evidence_moved_flags(&mut fx).is_empty(),
+            "a metadata_only version is the version it equals: {:?}",
+            evidence_moved_flags(&mut fx)
+        );
+
+        // A cell changed: content_changed, and the claim pinned to v1 moved.
+        fx.write("samples.tsv", EDITED);
+        let st = status::status(&mut fx.core, &fx.cap, false, false).unwrap();
+        assert_eq!(st.scan.new_versions.len(), 1, "{:?}", st.scan);
+        assert_eq!(
+            version_label(&mut fx, 3).as_deref(),
+            Some("content_changed")
+        );
+        let moved = evidence_moved_flags(&mut fx);
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert!(
+            moved[0].reason.starts_with("newer version exists"),
+            "{}",
+            moved[0].reason
+        );
+    }
+
+    #[test]
+    fn stands_for_walks_past_equal_labels() {
+        let row = |n: u64, label: Option<&str>| VersionRow {
+            handle: VersionHandle::parse(&format!("F1@v{n}")).unwrap(),
+            fingerprint: EventId::parse(&format!("sha256:{n:064x}")).unwrap(),
+            origin_kind: "registered".into(),
+            origin_run: None,
+            content_label: label.map(str::to_owned),
+            size: 0,
+            kept_object: None,
+            fingerprint_only: false,
+            decompressed_fingerprint: None,
+            event_id: "e".into(),
+        };
+        let versions = vec![
+            row(1, None),
+            row(2, Some("metadata_only")),
+            row(3, Some("content_changed")),
+            row(4, Some("carried_forward")),
+        ];
+        let v = |n| VersionHandle::parse(&format!("F1@v{n}")).unwrap();
+        let (fps, newer) = stands_for(&versions, &v(1));
+        assert_eq!(fps.len(), 2);
+        assert_eq!(newer, Some(v(3)));
+        let (fps, newer) = stands_for(&versions, &v(2));
+        assert_eq!(fps.len(), 1);
+        assert_eq!(newer, Some(v(3)));
+        let (fps, newer) = stands_for(&versions, &v(3));
+        assert_eq!(fps.len(), 2);
+        assert_eq!(newer, None);
+    }
 }

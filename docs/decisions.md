@@ -1718,3 +1718,11 @@ The clippy list: three `struct_field_names` findings are allowed with the reason
 ## 2026-11-28 P7 review n5: `flags.list` filters by `name`; `kind` is `label` or `flag`
 
 **What.** Section 10 (9157fe4) names the parameter `name` (a 5.6 name) and says every returned flag's `kind` is `label` or `flag`, 5.6's Kind column, and nothing else; the one-shape sentence lists kind, name, subject kind, subject, reason, and next command. `read/flags.rs`'s `flags_list` takes `name`; the JSON shape is unchanged (reviews/2026-11-28-p7-core-design-decisions.md n5). The P8 CLI and the G9 parity test meet one word with one meaning.
+
+## 2026-11-28 P7 review M2: `evidence moved` walks past `metadata_only` and `carried_forward` versions
+
+**What.** 5.6's `evidence moved` row (bdcbbba) says that for the newer-version and the disk-differs reasons a version labeled `metadata only` or `carried forward` is the version it equals (section 8 rule 2). `read/flags.rs` now computes, per cited version, the versions it stands for: itself and every later version with one of the two labels up to the first that has neither, which is the newer version when one exists; disk differs when the stat cache's confirmed fingerprint is none of theirs (owner ruling 2 on reviews/2026-11-28-p7-core-design-decisions.md M2). 7.3's outcome table is untouched: a claim's check still runs against the pinned bytes, and its re-check against the equivalent version gives the same verdict.
+
+**Why.** The P3 review's B1 ruling made a byte-different but equivalent candidate a new version labeled `metadata_only` so that a re-sorted table or a recompressed `.gz` would not flag every citing claim; the code raised the flag one level up, on any higher version number, with a clearing action (`tm claim accept`) that is gate C's.
+
+**Tests written, not run here** (DuckDB). `read/flags.rs`: a registered table with a spec and a qualitative claim citing `F1@v1`; the file re-sorted, `tm status` writes `F1@v2` as `metadata_only` and `flags.list` raises no `evidence moved`; a cell edited, `F1@v3` is `content_changed` and the claim is flagged with "newer version exists"; and a pure test of the walk over four labeled versions.
