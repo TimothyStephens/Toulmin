@@ -6,8 +6,9 @@
 //! library's fold writes its own tables, the Core writes `head`, `events`,
 //! `opaque_events`, `settings`, and `audits`); `locate.rs` resolves the
 //! path (3.4), runs `PRAGMA integrity_check`, and decides when a rebuild
-//! is due. A full rebuild drops every table except `stat_cache` and
-//! `spans` and replays from the first segment.
+//! is due. A full rebuild replays from the first segment into a side file
+//! that carries only `stat_cache` and `spans` across, then renames it over
+//! the index (3.4).
 
 pub mod apply;
 pub mod locate;
@@ -182,18 +183,28 @@ pub fn sync(index: &mut Index, record: &Record) -> Result<Sync> {
     })
 }
 
-/// Drop every rebuildable table and replay the chain from the first
-/// segment (3.4; 11.17). Returns the number of events folded.
+/// Rebuild the index from the first segment (3.4; 11.17). Returns the
+/// number of events folded.
 ///
-/// While the replay runs, the journal is kept in memory and `synchronous`
-/// is off: the database is derived and replayable from the chain, and a
-/// rebuild cut short leaves a file the next [`open`] finds failing
-/// `integrity_check` and recreates. Both settings are restored after the
-/// replay, whatever its result.
+/// An index on disk is never rebuilt in place: the replay goes into a side
+/// file beside it (`index.sqlite.rebuild-<random>`) that carries
+/// `stat_cache` and `spans` across from the old file, with the journal in
+/// memory and `synchronous` off, since nothing reads the side file until it
+/// is complete; the side file is then synced and renamed over the index, so
+/// a crash at any point leaves the old index in place, and `index` is
+/// reopened on the new file. An in-memory index replays in place.
 ///
 /// # Errors
-/// `Error::Index`; `Error::Record`.
+/// `Error::Index`; `Error::Record`; `Error::Io` for the side file.
 pub fn rebuild(index: &mut Index, record: &Record) -> Result<u64> {
+    match index.path().map(Path::to_path_buf) {
+        Some(path) => rebuild_into_side_file(index, &path, record),
+        None => rebuild_in_place(index, record),
+    }
+}
+
+/// The in-memory case: drop every rebuildable table and replay.
+fn rebuild_in_place(index: &mut Index, record: &Record) -> Result<u64> {
     let mut drops = String::new();
     for t in tables() {
         if !KEPT_ON_REBUILD.contains(&t.as_str()) {
@@ -202,10 +213,98 @@ pub fn rebuild(index: &mut Index, record: &Record) -> Result<u64> {
     }
     index.execute_batch(&drops)?;
     index.execute_batch(&schema_if_not_exists())?;
-    index.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;")?;
-    let folded = fold_after(index, record, None);
-    index.execute_batch("PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;")?;
-    folded
+    fold_after(index, record, None)
+}
+
+/// The side file's path: `<index>.rebuild-<random>`.
+fn side_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(
+        ".rebuild-{}",
+        &tm_fsfacts::racy::random_hex()[..12]
+    ));
+    std::path::PathBuf::from(name)
+}
+
+/// Remove a database file and SQLite's companions beside it.
+fn remove_db_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut side = path.as_os_str().to_owned();
+        side.push(suffix);
+        let _ = std::fs::remove_file(side);
+    }
+}
+
+/// Copy the kept tables (11.17: `stat_cache`, `spans`) from the old file
+/// into `fresh`, through `ATTACH`; a table the old file lacks is skipped.
+fn carry_kept_tables(fresh: &mut Index, old: &Path) -> Result<()> {
+    let quoted = old.to_string_lossy().replace('\'', "''");
+    fresh.execute_batch(&format!("ATTACH DATABASE '{quoted}' AS old;"))?;
+    let copied = (|| -> Result<()> {
+        let mut tx = fresh.begin()?;
+        let present: Vec<String> = tx
+            .query_rows(
+                "SELECT name FROM old.sqlite_master WHERE type = 'table'",
+                &[],
+            )?
+            .iter()
+            .filter_map(|r| r.text(0).map(str::to_owned))
+            .collect();
+        for t in KEPT_ON_REBUILD {
+            if present.iter().any(|n| n == t) {
+                tx.execute(&format!("INSERT INTO main.{t} SELECT * FROM old.{t}"), &[])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    fresh.execute_batch("DETACH DATABASE old;")?;
+    copied
+}
+
+fn fsync_path(path: &Path) -> Result<()> {
+    std::fs::File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| Error::io(path, e))
+}
+
+fn rebuild_into_side_file(index: &mut Index, path: &Path, record: &Record) -> Result<u64> {
+    let side = side_path(path);
+    remove_db_files(&side);
+    let folded = {
+        let mut fresh = Index::open(&side)?;
+        fresh.execute_batch(&schema_if_not_exists())?;
+        carry_kept_tables(&mut fresh, path)?;
+        fresh.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;")?;
+        let folded = fold_after(&mut fresh, record, None);
+        // The side file is left behind on failure; the old index is intact.
+        let folded = match folded {
+            Ok(n) => n,
+            Err(e) => {
+                drop(fresh);
+                remove_db_files(&side);
+                return Err(e);
+            }
+        };
+        fresh.execute_batch("PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;")?;
+        folded
+    };
+    fsync_path(&side)?;
+    // A hot journal of the old file would be rolled into the new one by the
+    // next open; the old file is being replaced, companions included.
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut companion = path.as_os_str().to_owned();
+        companion.push(suffix);
+        let _ = std::fs::remove_file(companion);
+    }
+    std::fs::rename(&side, path).map_err(|e| Error::io(&side, e))?;
+    if let Some(dir) = path.parent() {
+        fsync_path(dir)?;
+    }
+    // The old connection holds the unlinked inode; reopen on the new file.
+    *index = Index::open(path)?;
+    Ok(folded)
 }
 
 /// Fold every committed event after `after` (all of them for `None`),
@@ -325,5 +424,50 @@ mod tests {
         assert!(t.contains(&"events".to_owned()) && t.contains(&"spans".to_owned()));
         let index = in_memory().unwrap();
         assert!(index.integrity_ok().unwrap());
+    }
+
+    /// m8 of the P7 core review: a rebuild on disk writes a side file,
+    /// carries the kept tables across, and renames it over the index.
+    #[test]
+    fn a_rebuild_keeps_stat_cache_and_spans_and_leaves_no_side_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record =
+            Record::create(&tmp.path().join("record"), "p-1", "o-1", &crate::now_at()).unwrap();
+        let path = tmp.path().join("cache").join("index.sqlite");
+        let mut index = open(&path).unwrap();
+        index
+            .execute_batch(
+                "INSERT INTO stat_cache (path, snapshot, fingerprint, confirmed_at) \
+                 VALUES ('a.tsv', '{}', 'sha256:00', '2026-11-28T00:00:00Z'); \
+                 INSERT INTO spans (report, ref, line, pos, sentence, inline_code, section_kind, attributes) \
+                 VALUES ('T1', 'C1', 3, 0, 'A sentence', 0, NULL, '[]'); \
+                 INSERT INTO files (file, kind, path, level) VALUES ('F9', 'input', 'stale.tsv', 'registered');",
+            )
+            .unwrap();
+        let folded = rebuild(&mut index, &record).unwrap();
+        assert_eq!(folded, 0, "an empty record folds nothing");
+        let mut tx = index.begin().unwrap();
+        let n = |tx: &mut IndexTx<'_>, sql: &str| {
+            tx.query_rows(sql, &[]).unwrap()[0].get(0).as_u64().unwrap()
+        };
+        assert_eq!(n(&mut tx, "SELECT COUNT(*) FROM stat_cache"), 1);
+        assert_eq!(n(&mut tx, "SELECT COUNT(*) FROM spans"), 1);
+        assert_eq!(
+            n(&mut tx, "SELECT COUNT(*) FROM files"),
+            0,
+            "rebuildable rows are gone"
+        );
+        tx.rollback().unwrap();
+        assert!(index.integrity_ok().unwrap());
+        assert_eq!(index.path(), Some(path.as_path()));
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("rebuild"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A second open sees the new file.
+        let again = open(&path).unwrap();
+        assert!(again.integrity_ok().unwrap());
     }
 }

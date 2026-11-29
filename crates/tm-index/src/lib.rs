@@ -6,7 +6,7 @@
 //! dependency lives only here. The schema itself (`schema.sql`) is the
 //! Core's (item 76); this crate knows only the `head` table's shape.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use rusqlite::Error;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
@@ -157,6 +157,8 @@ const STATEMENT_CACHE: usize = 64;
 /// The index database: one SQLite file per machine and project (3.4).
 pub struct Index {
     conn: Connection,
+    /// Where the database is; `None` in memory.
+    path: Option<PathBuf>,
 }
 
 impl Index {
@@ -173,7 +175,16 @@ impl Index {
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
-        Ok(Index { conn })
+        Ok(Index {
+            conn,
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// The file this index was opened at; `None` for an in-memory one.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// An in-memory database, for tests and for commands that need no cache.
@@ -183,7 +194,7 @@ impl Index {
     pub fn in_memory() -> Result<Index, Error> {
         let conn = Connection::open_in_memory()?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
-        Ok(Index { conn })
+        Ok(Index { conn, path: None })
     }
 
     /// `PRAGMA integrity_check` (3.4): `Ok(true)` when SQLite reports `ok`.
