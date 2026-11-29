@@ -247,7 +247,8 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
 /// Files: a full re-hash of every registered input against its latest
 /// version's fingerprint, skipping files the stat cache confirmed at or
 /// after `since_at`. Returns the `files` entries of the report (one per
-/// mismatch) and counts the rest.
+/// mismatch, and one per registered file absent from disk, with `observed`
+/// null) and counts the rest.
 fn rehash_files(
     locked: &mut Locked<'_>,
     since_at: Option<&str>,
@@ -279,11 +280,6 @@ fn rehash_files(
             continue;
         }
         let abs = locked.core.project.abs(&f.identity.path);
-        if !abs.exists() {
-            continue;
-        }
-        counts.files_rehashed += 1;
-        let cand = candidate(locked.core.env(), &abs)?;
         let dependents: Vec<String> = {
             let mut tx = locked.core.tx()?;
             let r = tx.query_rows(
@@ -295,6 +291,21 @@ fn rehash_files(
                 .filter_map(|x| x.text(0).map(str::to_owned))
                 .collect()
         };
+        if !abs.exists() {
+            // Absent from disk: listed with `observed` null, counted in
+            // neither `files_rehashed` nor `mismatches` (item 80).
+            files_json.push(json!({
+                "path": f.identity.path,
+                "version": latest.handle.to_string(),
+                "expected": latest.fingerprint.as_str(),
+                "observed": Value::Null,
+                "last_confirmed": entry.as_ref().and_then(|e| e.confirmed_at.clone()),
+                "dependents": dependents,
+            }));
+            continue;
+        }
+        counts.files_rehashed += 1;
+        let cand = candidate(locked.core.env(), &abs)?;
         if cand.fingerprint == latest.fingerprint {
             let mut tx = locked.core.tx()?;
             stat_cache::put(
@@ -498,4 +509,52 @@ pub fn relative_html_path(report_hash: &str) -> String {
 #[must_use]
 pub fn html_path_under(dir: &Path, report_hash: &str) -> PathBuf {
     dir.join(relative_html_path(report_hash))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test")]
+
+    use std::path::Path;
+
+    use tm_files::Registration;
+
+    use super::*;
+    use crate::ops::file_register;
+    use crate::testutil::Fixture;
+
+    /// n3 of the P7 core review: a registered file absent from disk is in
+    /// the report's `files` with `observed` null, counted in neither
+    /// `files_rehashed` nor `mismatches`.
+    #[test]
+    fn an_absent_registered_file_is_listed_with_observed_null() {
+        let mut fx = Fixture::init();
+        fx.write("data.tsv", "a\tb\n1\t2\n");
+        file_register::register(
+            &mut fx.core,
+            &fx.cap,
+            &file_register::Args {
+                path: Path::new("data.tsv"),
+                registration: Registration {
+                    title: "Data".into(),
+                    description: "A table".into(),
+                    source: None,
+                },
+                checksums: None,
+                defer_hash: false,
+            },
+        )
+        .unwrap();
+        std::fs::remove_file(fx.repo.join("data.tsv")).unwrap();
+        let report = audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+        assert_eq!(report.counts.files_rehashed, 0);
+        assert_eq!(report.counts.mismatches, 0);
+        let files = report.json["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0]["path"], "data.tsv");
+        assert_eq!(files[0]["version"], "F1@v1");
+        assert!(files[0]["observed"].is_null());
+        assert_eq!(files[0]["dependents"].as_array().unwrap().len(), 0);
+        assert!(report.findings.is_empty());
+    }
 }
