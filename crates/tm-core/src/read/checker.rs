@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use tm_checker::{InputTable, Request, run};
 use tm_formats::id::VersionHandle;
-use tm_formats::steps::{Steps, TableSchema};
+use tm_formats::steps::{Op, Steps, TableSchema};
 use tm_formats::typed_value::TypedValue;
 
 use crate::ops::{Core, citable, spec_of, split, table_of};
@@ -94,6 +94,22 @@ pub fn preview_steps(core: &mut Core, steps: &Value, limit: Option<usize>) -> Re
     }))
 }
 
+/// The key of each op's input table (11.18.4's `{key}`), as the run passes
+/// it: the `from` table's key, which a `group` replaces with its `by` tuple
+/// for the ops after it (11.18.2 `group`, Key mapping); every other op
+/// keeps its input key (a `join`'s output key is the left key).
+fn input_keys(from_key: &[String], ops: &[Op]) -> Vec<Vec<String>> {
+    let mut key = from_key.to_vec();
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        out.push(key.clone());
+        if let Op::Group { by, .. } = op {
+            key = by.clone();
+        }
+    }
+    out
+}
+
 /// `checker.describe_steps`: the validation result (the first 11.8 error
 /// against the cited specs, or none) and one 11.18.4 description per op
 /// in its count-free form (section 10): no table is read, so no count is
@@ -119,17 +135,64 @@ pub fn describe_steps(core: &mut Core, steps: &Value) -> Result<Value> {
     }
     tx.rollback()?;
     let check = parsed.check(&schemas);
-    let key: Vec<String> = schemas
+    let from_key: Vec<String> = schemas
         .get(&parsed.from)
         .map(|s| s.key.clone())
         .unwrap_or_default();
     let descriptions: Vec<String> = parsed
         .ops
         .iter()
-        .map(|op| tm_checker::describe::describe_without_counts(op, &key))
+        .zip(input_keys(&from_key, &parsed.ops))
+        .map(|(op, key)| tm_checker::describe::describe_without_counts(op, &key))
         .collect();
     Ok(match check {
         Ok(_) => json!({"valid": true, "error": Value::Null, "descriptions": descriptions}),
         Err(e) => json!({"valid": false, "error": e.to_json(), "descriptions": descriptions}),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test")]
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// m3 of the P7 core review: after a `group`, a `sort`'s tie-breaker is
+    /// the `by` tuple, as the run describes it.
+    #[test]
+    fn a_group_changes_the_key_for_the_ops_after_it() {
+        let steps = Steps::from_json(&json!({
+            "steps": 1,
+            "tables": {"samples": "F2@v1"},
+            "from": "samples",
+            "ops": [
+                {"op": "sort", "v": 1, "by": [{"column": "batch", "dir": "asc"}], "missing": "last"},
+                {"op": "group", "v": 1, "by": ["condition"],
+                 "aggregates": [{"as": "n", "fn": "count", "column": "sample_id"}]},
+                {"op": "sort", "v": 1, "by": [{"column": "n", "dir": "desc"}], "missing": "last"}
+            ]
+        }))
+        .unwrap();
+        let from_key = vec!["condition".to_owned(), "batch".to_owned()];
+        let keys = input_keys(&from_key, &steps.ops);
+        assert_eq!(keys[0], from_key);
+        assert_eq!(keys[1], from_key);
+        assert_eq!(keys[2], vec!["condition".to_owned()]);
+        let described: Vec<String> = steps
+            .ops
+            .iter()
+            .zip(&keys)
+            .map(|(op, key)| tm_checker::describe::describe_without_counts(op, key))
+            .collect();
+        assert_eq!(
+            described[0],
+            "Sort by batch ascending (missing values placed last; ties broken by condition and batch)."
+        );
+        assert_eq!(
+            described[2],
+            "Sort by n descending (missing values placed last; ties broken by condition)."
+        );
+    }
 }

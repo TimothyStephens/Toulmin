@@ -1756,3 +1756,9 @@ No further mismatch found.
 **Why.** 11.11 lists the action file among the versioned formats, the gate B held-back list presumes a gate A `action_file.rs`, and gate D's `viewer.confirm_action` applies the same checks: one validator for two front ends.
 
 **Checked.** `cargo test -p tm-formats --locked`: the module's four tests (a review item in full, the two held-back ops, sixteen shape faults each at its member, and the formats codes from bytes) pass with the rest of the crate.
+
+## 2026-11-28 P7 review m3: `describe_steps` passes each op its input key
+
+**What.** `read/checker.rs` computes the key per op as the run does (`tm-checker`'s `run.rs` passes `cur.key`): the `from` table's key, which a `group` replaces with its `by` tuple for the ops after it (11.18.2 `group`, Key mapping); every other op keeps its input key, a `join`'s output key being the left key. So a `sort` after a `group` says "ties broken by condition", as the run does (owner ruling 4 on reviews/2026-11-28-p7-core-design-decisions.md m3). `tm-checker`'s `describe` and `describe_without_counts` are unchanged, so no output of the Checker's own `describe` changes; the walk is the Core's, over `Steps::check`'s rules, and no per-step schema is exposed from `tm-formats`.
+
+**Test written, not run here** (DuckDB): `sort`, `group by condition`, `sort` over a table keyed `(condition, batch)` gives keys `[condition, batch]`, `[condition, batch]`, `[condition]`, and the two sort sentences end "ties broken by condition and batch" and "ties broken by condition".
