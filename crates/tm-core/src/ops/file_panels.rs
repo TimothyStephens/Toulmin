@@ -14,7 +14,7 @@ use crate::{Code, Error, Result};
 ///
 /// # Errors
 /// `E3301` not an image; `E3201` no version; `E1002` an empty name;
-/// `E6001` unknown file; `E3203` bytes not available; the lock's and the
+/// `E3007` unknown file or version; `E3203` bytes not available; the lock's and the
 /// append's.
 pub fn set(core: &mut Core, cap: &OwnerCap, version: &str, names: &[String]) -> Result<EventId> {
     let (identity, row) = if let Some(h) = VersionHandle::parse(version) {
@@ -24,7 +24,7 @@ pub fn set(core: &mut Core, cap: &OwnerCap, version: &str, names: &[String]) -> 
         tx.rollback()?;
         (
             file.identity,
-            v.ok_or_else(|| Error::code(Code::E6001, format!("{version} does not exist")))?,
+            v.ok_or_else(|| Error::code(Code::E3007, format!("{version} does not exist")))?,
         )
     } else {
         let file = file_by_handle_or_path(core, version)?;

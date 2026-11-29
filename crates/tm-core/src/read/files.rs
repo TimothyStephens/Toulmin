@@ -141,7 +141,7 @@ pub fn files_list(core: &mut Core, filter: &ListFilter) -> Result<Value> {
 /// parse spec, panel labels.
 ///
 /// # Errors
-/// `E6001` unknown file; `Error::Index`.
+/// `E3007` unknown file; `Error::Index`.
 pub fn files_show(core: &mut Core, handle_or_path: &str) -> Result<Value> {
     let f = file_by_handle_or_path(core, handle_or_path)?;
     let all_flags = compute(core)?;
@@ -192,7 +192,7 @@ pub fn files_show(core: &mut Core, handle_or_path: &str) -> Result<Value> {
 /// the only node (the gate A exit criterion's tree stub).
 ///
 /// # Errors
-/// `E6001` unknown version; `Error::Index`.
+/// `E3007` unknown file or version; `Error::Index`.
 pub fn files_lineage(
     core: &mut Core,
     version: &VersionHandle,
@@ -201,7 +201,7 @@ pub fn files_lineage(
     let f = file_by_handle_or_path(core, &version.file.to_string())?;
     let mut tx = core.index.begin()?;
     let v = version_by_handle(&mut tx, version)?
-        .ok_or_else(|| Error::code(Code::E6001, format!("{version} does not exist")))?;
+        .ok_or_else(|| Error::code(Code::E3007, format!("{version} does not exist")))?;
     tx.rollback()?;
     Ok(json!({
         "version": version.to_string(),
@@ -233,7 +233,7 @@ pub enum RowSelect {
 /// so neighbors can be fetched.
 ///
 /// # Errors
-/// `E6001` unknown version or no parse spec; `E6005` an unknown column;
+/// `E3007` unknown file or version; `E6001` no parse spec; `E6005` an unknown column;
 /// the parser's codes; `Error::Index`.
 pub fn files_rows(
     core: &mut Core,
@@ -245,7 +245,7 @@ pub fn files_rows(
     let (env, index) = split(core);
     let mut tx = index.begin()?;
     let v = version_by_handle(&mut tx, version)?
-        .ok_or_else(|| Error::code(Code::E6001, format!("{version} does not exist")))?;
+        .ok_or_else(|| Error::code(Code::E3007, format!("{version} does not exist")))?;
     let (batch, spec, _) = table_of(env, &mut tx, &f.identity, &v)?;
     tx.rollback()?;
     let rows = tm_files::parse::typed_rows(&batch, &spec)?;
@@ -312,12 +312,12 @@ pub fn files_rows(
 /// `files.bytes` (owner only): kept or on-disk bytes.
 ///
 /// # Errors
-/// `E6001` unknown version; `E3203` bytes not available.
+/// `E3007` unknown file or version; `E3203` bytes not available.
 pub fn files_bytes(core: &mut Core, version: &VersionHandle) -> Result<Vec<u8>> {
     let f = file_by_handle_or_path(core, &version.file.to_string())?;
     let mut tx = core.index.begin()?;
     let v = version_by_handle(&mut tx, version)?
-        .ok_or_else(|| Error::code(Code::E6001, format!("{version} does not exist")))?;
+        .ok_or_else(|| Error::code(Code::E3007, format!("{version} does not exist")))?;
     tx.rollback()?;
     version_bytes(core.env(), &f.identity, &v)
 }

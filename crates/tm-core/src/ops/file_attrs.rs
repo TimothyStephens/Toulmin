@@ -139,7 +139,7 @@ fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::Vers
         let mut tx = core.tx()?;
         let v = version_by_handle(&mut tx, &h)?;
         tx.rollback()?;
-        let v = v.ok_or_else(|| Error::code(Code::E6001, format!("{text} does not exist")))?;
+        let v = v.ok_or_else(|| Error::code(Code::E3007, format!("{text} does not exist")))?;
         return Ok((row.identity, v));
     }
     let row = file_by_handle_or_path(core, text)?;
@@ -158,7 +158,7 @@ fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::Vers
 /// `tm file removable HANDLE`.
 ///
 /// # Errors
-/// `E3201` already removable; `E6001` unknown file; the lock's and the
+/// `E3201` already removable; `E3007` unknown file; the lock's and the
 /// append's.
 pub fn removable(
     core: &mut Core,
@@ -177,7 +177,7 @@ pub fn removable(
 /// nothing retires a file before gate C).
 ///
 /// # Errors
-/// `E3201` not retired; `E6001` unknown file; the lock's and the append's.
+/// `E3201` not retired; `E3007` unknown file; the lock's and the append's.
 pub fn restore(
     core: &mut Core,
     cap: &OwnerCap,
@@ -197,7 +197,7 @@ pub fn restore(
 ///
 /// # Errors
 /// `E3201` for an output or a retired identity; `E3001` for a path of the
-/// wrong form or outside the project; `E6001` unknown file; the lock's and
+/// wrong form or outside the project; `E3007` unknown file; the lock's and
 /// the append's.
 pub fn rename(
     core: &mut Core,

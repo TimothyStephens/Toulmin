@@ -27,7 +27,7 @@ pub struct Hashed {
 ///
 /// # Errors
 /// `E3005` already hashed (without `--again`); `E3201` not registered;
-/// `E6001` unknown file; `E3004`, `E3006` for the list; the lock's and the
+/// `E3007` unknown file; `E3004`, `E3006` for the list; the lock's and the
 /// append's.
 pub fn hash(
     core: &mut Core,

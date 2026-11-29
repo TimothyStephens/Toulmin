@@ -35,7 +35,7 @@ pub struct SpecSet {
 /// # Errors
 /// `E3101` duplicate key; `E3102` type parse failure; `E3103` unknown
 /// column; `E3104` unsupported encoding; `E3105` invalid parse spec;
-/// `E6001` not registered or no version; `E3203` bytes not available; the
+/// `E3007` unknown file; `E6001` not registered or no version; `E3203` bytes not available; the
 /// lock's and the append's.
 pub fn set(
     core: &mut Core,

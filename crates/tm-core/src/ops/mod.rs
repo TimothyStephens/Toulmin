@@ -489,7 +489,7 @@ pub fn file_by_path(tx: &mut IndexTx<'_>, path: &str) -> Result<Option<FileRow>>
 /// Resolve `F<n>` or a path to its `files` row.
 ///
 /// # Errors
-/// `E6001` when neither names a registered file; `Error::Index`.
+/// `E3007` when neither names a registered file; `Error::Index`.
 pub fn file_by_handle_or_path(core: &mut Core, text: &str) -> Result<FileRow> {
     let rel = match FileHandle::parse(text) {
         Some(_) => None,
@@ -504,7 +504,7 @@ pub fn file_by_handle_or_path(core: &mut Core, text: &str) -> Result<FileRow> {
         },
     };
     tx.rollback()?;
-    row.ok_or_else(|| Error::code(Code::E6001, format!("{text} is not a registered file")))
+    row.ok_or_else(|| Error::code(Code::E3007, format!("{text} is not a registered file")))
 }
 
 const VERSION_COLUMNS: &str = "version, fingerprint, origin_kind, origin_run, content_label, size, kept_object, fingerprint_only, decompressed_fingerprint, event_id";

@@ -6,8 +6,9 @@
 //! outside it (the record path and the repository roots it serves). Both
 //! are canonical JSON plus one newline (11.3's small-file form). `tm`
 //! refuses to run when the IDs in the two files and in `record.json`
-//! disagree (`E2004`), or when the current repository root is not in the
-//! binding (`E2005`); a bound path with no `record.json` is `E2007`, and a
+//! disagree (`E2004`), when either file is present but not canonical JSON
+//! or not of its shape (`E2010`), or when the current repository root is not
+//! in the binding (`E2005`); a bound path with no `record.json` is `E2007`, and a
 //! record whose format is above this binary's opens read-only (`E2008` on
 //! every write, which the Record enforces).
 
@@ -112,7 +113,7 @@ impl ProjectFile {
     /// Read it; `Ok(None)` when absent.
     ///
     /// # Errors
-    /// `E2004` when it is present but malformed; `Error::Io`.
+    /// `E2010` when it is present but malformed; `Error::Io`.
     pub fn read(repo_root: &Path) -> Result<Option<ProjectFile>> {
         let path = Self::path(repo_root);
         let Some(v) = read_small(&path)? else {
@@ -128,7 +129,7 @@ impl ProjectFile {
                 project_id: id.to_owned(),
             })),
             None => Err(Error::code(
-                Code::E2004,
+                Code::E2010,
                 format!("{} is not a project file", path.display()),
             )),
         }
@@ -160,13 +161,13 @@ impl Binding {
     /// Read the binding for `project_id`; `Ok(None)` when absent.
     ///
     /// # Errors
-    /// `E2004` when it is present but malformed; `Error::Io`.
+    /// `E2010` when it is present but malformed; `Error::Io`.
     pub fn read(dirs: &Dirs, project_id: &str) -> Result<Option<Binding>> {
         let path = dirs.binding_path(project_id);
         let Some(v) = read_small(&path)? else {
             return Ok(None);
         };
-        let bad = || Error::code(Code::E2004, format!("{} is not a binding", path.display()));
+        let bad = || Error::code(Code::E2010, format!("{} is not a binding", path.display()));
         if v.get("binding").and_then(Value::as_u64) != Some(1) {
             return Err(bad());
         }
@@ -223,7 +224,7 @@ fn read_small(path: &Path) -> Result<Option<Value>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(canonical::parse_bytes(&bytes).map_err(|e| {
             Error::code(
-                Code::E2004,
+                Code::E2010,
                 format!("{} is not canonical JSON: {e}", path.display()),
             )
         })?)),
@@ -288,7 +289,7 @@ impl Project {
     ///
     /// # Errors
     /// `E2004` when `.toulmin/project.json` or the binding is missing or
-    /// the IDs disagree; `E2005` when the repository root is not in the
+    /// the IDs disagree; `E2010` when either is malformed; `E2005` when the repository root is not in the
     /// binding; `E2007` when the bound path has no `record.json`;
     /// `E2103` on a malformed record header; `Error::Io`.
     pub fn open(repo_root: &Path, dirs: Dirs) -> Result<Project> {
@@ -476,7 +477,20 @@ mod tests {
         // No project file: E2004.
         let bare = tmp.path().join("bare");
         std::fs::create_dir_all(&bare).unwrap();
-        let e = Project::open(&bare, dirs).unwrap_err();
+        let e = Project::open(&bare, dirs.clone()).unwrap_err();
         assert_eq!(e.catalog_code(), Some(Code::E2004));
+        // A project file present but malformed: E2010, not E2004.
+        let broken = tmp.path().join("broken");
+        std::fs::create_dir_all(broken.join(".toulmin")).unwrap();
+        std::fs::write(ProjectFile::path(&broken), "{\"project\":2}\n").unwrap();
+        let e = Project::open(&broken, dirs.clone()).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E2010));
+        std::fs::write(ProjectFile::path(&broken), "not json").unwrap();
+        let e = Project::open(&broken, dirs.clone()).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E2010));
+        // A binding present but malformed: E2010.
+        std::fs::write(dirs.binding_path("p-3"), "{\"binding\":1}\n").unwrap();
+        let e = Binding::read(&dirs, "p-3").unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E2010));
     }
 }

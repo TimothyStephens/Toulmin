@@ -19,6 +19,8 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E2007` | record | A | no record.json at the record path |
 | `E2008` | record | A | record format newer than this binary |
 | `E2009` | record | A | project root not a git repository |
+| `E2010` | record | A | malformed project file or binding |
+| `E2011` | record | A | repository already initialized |
 | `E2101` | record | A | torn tail |
 | `E2102` | record | A | fork |
 | `E2103` | record | A | corruption |
@@ -29,6 +31,7 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E3004` | files | A | checksum mismatch |
 | `E3005` | files | A | already hashed |
 | `E3006` | files | A | checksum list unreadable |
+| `E3007` | files | A | unknown file or version |
 | `E3101` | files | A | duplicate key |
 | `E3102` | files | A | type parse failure |
 | `E3103` | files | A | unknown column |
@@ -87,5 +90,6 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E8101` | front ends | A | outdated action |
 | `E8102` | front ends | A | action not available in this gate |
 | `E8103` | front ends | A | malformed action file |
+| `E8104` | front ends | A | chain head not on this chain |
 | `E8201` | front ends | D | bad code |
 | `E8202` | front ends | D | origin mismatch |

@@ -83,7 +83,8 @@ pub fn check_record_filesystem(
 /// # Errors
 /// `E2009` the project root is not a git repository; `E2001` record
 /// exists; `E2002` path inside repository; `E2003` filesystem unsuitable;
-/// `E2004` the repository already has a project file; `E2006` binding conflicts or config directory unwritable;
+/// `E2011` the repository already has a project file; `E2010` a malformed
+/// one; `E2006` binding conflicts or config directory unwritable;
 /// `Error::Io`.
 pub fn init(
     cap: &OwnerCap,
@@ -104,7 +105,7 @@ pub fn init(
     }
     if let Some(existing) = ProjectFile::read(&repo_root)? {
         return Err(Error::code(
-            Code::E2004,
+            Code::E2011,
             format!(
                 "{} already belongs to project {}; use `tm init --attach`",
                 repo_root.display(),

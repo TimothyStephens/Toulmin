@@ -147,8 +147,8 @@ fn pending_item(
 /// Read and check an action file (11.15), without writing.
 ///
 /// # Errors
-/// `E1003` not I-JSON; `E1001` a float; `E8101` the target changed since
-/// `chain_head`, or `chain_head` is not on the chain; `E8102` a
+/// `E1003` not I-JSON; `E1001` a float; `E8104` `chain_head` not on this
+/// chain; `E8101` the target changed since `chain_head`; `E8102` a
 /// `draft.promote` or `run.approve` item; `E8103` a file not of 11.15's
 /// shape or an item that is not a well-formed `claim.review`; `E6201`
 /// unknown ref; `Error::Io`.
@@ -181,7 +181,7 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
         .is_empty();
     if !on_chain {
         return Err(Error::code(
-            Code::E8101,
+            Code::E8104,
             format!("chain_head {chain_head} is not on this chain; export the view again"),
         ));
     }
