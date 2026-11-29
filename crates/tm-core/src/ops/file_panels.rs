@@ -46,7 +46,7 @@ pub fn set(core: &mut Core, cap: &OwnerCap, version: &str, names: &[String]) -> 
     let mut state = identity.state();
     state.latest = Some(row.kept());
     let ev = tm_files::image::set_panels(state, &row.handle, is_image, names)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok(committed.own()[0].clone())

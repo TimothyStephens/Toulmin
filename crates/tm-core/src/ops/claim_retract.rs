@@ -32,7 +32,7 @@ pub fn retract(
         ));
     }
     let ev = retracted_event(claim_ref, reason)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     rescan(locked.core)?;
     locked.release()?;

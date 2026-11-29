@@ -3,8 +3,8 @@
 use tm_owner_cap::OwnerCap;
 use tm_record::LockHolder;
 
+use crate::Result;
 use crate::ops::{Core, owner};
-use crate::{Result, index};
 
 /// `tm lock status`: the holder, if any.
 ///
@@ -27,13 +27,8 @@ pub fn break_lock(
 ) -> Result<Option<LockHolder>> {
     let opts = core.settings.lock_options();
     let lock = core.project.record.break_lock(&opts, on_wait)?;
-    index::sync(&mut core.index, &core.project.record)?;
     let displaced = lock.taken_over().cloned();
-    let mut locked = super::Locked {
-        core,
-        read_in: super::read_in::ReadIn::default(),
-        lock,
-    };
+    let mut locked = super::Locked::new(core, cap, lock)?;
     locked.commit(&owner(cap), &[])?;
     locked.release()?;
     Ok(displaced)

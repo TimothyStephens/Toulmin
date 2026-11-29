@@ -24,6 +24,8 @@ pub mod project;
 pub mod read;
 pub mod settings;
 pub mod stat_cache;
+#[cfg(test)]
+pub(crate) mod testutil;
 
 use std::fmt;
 use std::path::{Path, PathBuf};

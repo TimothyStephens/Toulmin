@@ -22,6 +22,8 @@ pub mod file_hash;
 pub mod file_panels;
 pub mod file_register;
 pub mod lock;
+#[cfg(test)]
+mod locked_tests;
 pub mod project_init;
 pub mod read_in;
 pub mod report_add;
@@ -169,21 +171,20 @@ impl Core {
 
     /// Take the main-chain lock (3.1) with the settings' heartbeat and
     /// takeover, waiting for a live holder (`on_wait` is told who holds it
-    /// and the time until a takeover is allowed), and run read-in.
+    /// and the time until a takeover is allowed), and run read-in. `cap` is
+    /// the command's capability: the [`Locked`] it returns writes the
+    /// lock's queued events with it when the command is refused (item 75).
     ///
     /// # Errors
     /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record.
-    pub fn lock(&mut self, on_wait: impl FnMut(&LockHolder, Duration)) -> Result<Locked<'_>> {
+    pub fn lock<'a>(
+        &'a mut self,
+        cap: &'a OwnerCap,
+        on_wait: impl FnMut(&LockHolder, Duration),
+    ) -> Result<Locked<'a>> {
         let opts = self.settings.lock_options();
         let lock = self.project.record.lock(&opts, on_wait)?;
-        // Another writer may have appended before the lock was ours.
-        index::sync(&mut self.index, &self.project.record)?;
-        let queued = read_in::read_in(self, &lock)?;
-        Ok(Locked {
-            core: self,
-            lock,
-            read_in: queued,
-        })
+        Locked::new(self, cap, lock)
     }
 }
 
@@ -228,16 +229,53 @@ pub fn split(core: &mut Core) -> (Env<'_>, &mut Index) {
 }
 
 /// A command holding the lock.
+///
+/// The lock's queued events (a `chain.torn_tail_truncated`, a
+/// `lock.taken_over`; 3.1) go first in the command's batch. A command that
+/// writes no batch, because it was refused after acquisition or had nothing
+/// to write, still puts them on the chain: [`Locked::release`] commits them
+/// alone when nothing was committed, and so does dropping a `Locked` on an
+/// error path, as `tm lock break` writes them (item 75).
 pub struct Locked<'a> {
     /// The context.
     pub core: &'a mut Core,
-    /// The lock.
-    pub lock: Lock,
     /// What read-in produced (gate A: nothing beyond the lock's queue).
     pub read_in: read_in::ReadIn,
+    /// The lock; `None` once released.
+    lock: Option<Lock>,
+    /// The command's capability, for the queued events' own batch.
+    cap: &'a OwnerCap,
+    /// A batch was appended under this lock (so the queued events are on
+    /// the chain), or there was nothing queued to write.
+    committed: bool,
 }
 
-impl Locked<'_> {
+impl<'a> Locked<'a> {
+    /// Bring the index to the head (another writer may have appended before
+    /// the lock was ours), run read-in, and hold `lock` for `cap`'s command.
+    ///
+    /// # Errors
+    /// `Error::Index`; `Error::Record`; `E1002` from read-in.
+    pub(crate) fn new(core: &'a mut Core, cap: &'a OwnerCap, lock: Lock) -> Result<Locked<'a>> {
+        index::sync(&mut core.index, &core.project.record)?;
+        let queued = read_in::read_in(core, &lock)?;
+        Ok(Locked {
+            core,
+            read_in: queued,
+            lock: Some(lock),
+            cap,
+            committed: false,
+        })
+    }
+
+    /// The lock.
+    #[must_use]
+    pub fn lock(&self) -> &Lock {
+        self.lock
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("the lock is taken only by `release`"))
+    }
+
     /// Append `events` as one batch (the lock's queued events first) and
     /// fold it into the index. With nothing to write (no events, nothing
     /// queued) nothing is appended.
@@ -246,7 +284,8 @@ impl Locked<'_> {
     /// The Record's append errors; `Error::Index`.
     pub fn commit(&mut self, actor: &Actor<'_>, events: &[KnownEvent]) -> Result<Committed> {
         let record = &self.core.project.record;
-        if events.is_empty() && batch::queued(&self.lock)?.is_empty() {
+        if events.is_empty() && batch::queued(self.lock())?.is_empty() {
+            self.committed = true;
             return Ok(Committed {
                 ids: Vec::new(),
                 queued: 0,
@@ -257,12 +296,14 @@ impl Locked<'_> {
         let committed = batch::commit(
             record,
             actor.cap(),
-            &self.lock,
+            self.lock(),
             &self.core.at,
             &actor.envelope_actor(&owner_id),
             &self.core.source.envelope_source(),
             events,
         )?;
+        // The batch is on the chain whatever the index does next.
+        self.committed = true;
         index::sync(&mut self.core.index, &self.core.project.record)?;
         Ok(committed)
     }
@@ -277,7 +318,7 @@ impl Locked<'_> {
         let owner_id = record.header().owner_id.clone();
         batch::preview_ids(
             record,
-            &self.lock,
+            self.lock(),
             &self.core.at,
             &actor.envelope_actor(&owner_id),
             &self.core.source.envelope_source(),
@@ -285,13 +326,42 @@ impl Locked<'_> {
         )
     }
 
-    /// Release the lock.
+    /// The lock's queued events as a batch of their own (3.1; item 75),
+    /// when no batch was committed under this lock. A no-op when nothing
+    /// is queued.
+    fn commit_queued_alone(&mut self) -> Result<()> {
+        if !self.committed {
+            let actor = Actor::Owner(self.cap);
+            self.commit(&actor, &[])?;
+        }
+        Ok(())
+    }
+
+    /// Release the lock, after putting the lock's queued events on the
+    /// chain when no batch was committed under it.
     ///
     /// # Errors
-    /// `Error::Io`.
-    pub fn release(self) -> Result<()> {
-        self.lock.release()?;
+    /// The Record's append errors; `Error::Index`; `Error::Io`.
+    pub fn release(mut self) -> Result<()> {
+        self.commit_queued_alone()?;
+        if let Some(lock) = self.lock.take() {
+            lock.release()?;
+        }
         Ok(())
+    }
+}
+
+impl Drop for Locked<'_> {
+    /// A command refused after acquisition drops its `Locked` on the error
+    /// path: the lock's queued events are committed alone before the lock
+    /// goes (3.1; item 75). A failure here cannot be reported from a drop;
+    /// the next locked command finds the chain as the failed append left
+    /// it, which 3.1 already covers.
+    fn drop(&mut self) {
+        if self.lock.is_none() || std::thread::panicking() {
+            return;
+        }
+        let _ = self.commit_queued_alone();
     }
 }
 

@@ -144,7 +144,7 @@ pub fn register(core: &mut Core, cap: &OwnerCap, args: &Args<'_>) -> Result<Regi
         }
         tx.rollback()?;
     }
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let handle = {
         let mut tx = locked.core.tx()?;
         let h = next_file_handle(&mut tx)?;

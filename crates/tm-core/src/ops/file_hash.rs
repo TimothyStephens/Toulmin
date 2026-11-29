@@ -38,7 +38,7 @@ pub fn hash(
 ) -> Result<Hashed> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let identity = row.identity.clone();
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let latest = {
         let mut tx = locked.core.tx()?;
         let l = latest_version(&mut tx, identity.file)?;

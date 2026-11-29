@@ -166,7 +166,7 @@ fn hand_edit(
 /// The lock's and the append's; `Error::Io` for a path that stats but does
 /// not read; `Error::Index`.
 pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Result<Status> {
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let read_in = locked.read_in.clone();
     let context = if hash { Context::Run } else { Context::Scan };
     let rows = {

@@ -370,7 +370,7 @@ pub fn recheck(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Result<R
     let revision = EventId::parse(&row.current_revision)
         .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
     let checked = check(core, claim_ref, &revision, row.kind, &content, limit)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), std::slice::from_ref(&checked.event))?;
     locked.release()?;
     Ok(Rechecked {

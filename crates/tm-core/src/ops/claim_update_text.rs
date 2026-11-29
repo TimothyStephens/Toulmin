@@ -72,7 +72,7 @@ pub fn update_text(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Resu
     let mut next = content;
     next.sentence = span.text;
     let revised = revised_event(claim_ref, &next)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let actor = owner(cap);
     let ids = locked.preview_ids(&actor, std::slice::from_ref(&revised))?;
     let limit = locked.core.settings.rows_per_page();

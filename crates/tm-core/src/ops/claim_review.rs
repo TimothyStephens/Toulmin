@@ -48,7 +48,7 @@ pub fn review(
         report_fingerprint: fp,
     }
     .event(Some(row.state))?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok(committed.own()[0].clone())

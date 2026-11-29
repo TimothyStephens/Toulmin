@@ -229,7 +229,7 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
 pub fn commit(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventId>> {
     core.source.source = SourceKind::StaticView;
     let events: Vec<KnownEvent> = plan.items.iter().map(|i| i.event.clone()).collect();
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &events)?;
     locked.release()?;
     core.source.source = SourceKind::Cli;

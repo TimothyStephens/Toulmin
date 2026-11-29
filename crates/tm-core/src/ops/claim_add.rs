@@ -371,7 +371,7 @@ pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Added> {
     let report = report_by_handle_or_path(core, &args.report)?;
     let content = build_content(core, args)?;
     validate(core, &content)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let added = add_locked(
         &mut locked,
         cap,

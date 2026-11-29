@@ -35,7 +35,7 @@ fn changed(core: &Core, key: &str, value: Option<&TypedValue>) -> Result<KnownEv
 pub fn set(core: &mut Core, cap: &OwnerCap, key: &str, values: &[String]) -> Result<TypedValue> {
     let value = settings::parse_value(key, values)?;
     let ev = changed(core, key, Some(&value))?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     core.reload_settings()?;
@@ -49,7 +49,7 @@ pub fn set(core: &mut Core, cap: &OwnerCap, key: &str, values: &[String]) -> Res
 pub fn unset(core: &mut Core, cap: &OwnerCap, key: &str) -> Result<()> {
     settings::def(key)?;
     let ev = changed(core, key, None)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     core.reload_settings()

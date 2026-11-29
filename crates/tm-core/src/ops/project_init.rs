@@ -152,7 +152,7 @@ pub fn init(
             "repo_root_hash": root_hash.as_str(),
         }),
     )?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[created])?;
     locked.release()?;
     let created_event = committed.own().first().map(|id| id.as_str().to_owned());

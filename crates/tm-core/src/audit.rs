@@ -170,7 +170,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         Some(s) => Some(since_audit(core, s)?),
         None => None,
     };
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let at = locked.core.at.clone();
     let mut counts = Counts::default();
 

@@ -95,7 +95,7 @@ pub fn keep(
             ));
         }
     }
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let compressed_size = if fingerprint_only {
         0
     } else {
@@ -167,7 +167,7 @@ pub fn removable(
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let (identity, ev) = row.identity.mark_removable()?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
@@ -185,7 +185,7 @@ pub fn restore(
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let (identity, ev) = row.identity.restore()?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
@@ -218,7 +218,7 @@ pub fn rename(
         tx.rollback()?;
     }
     let (identity, ev) = row.identity.rename(&to_rel)?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     let at = locked.core.at.clone();
     let mut tx = locked.core.tx()?;

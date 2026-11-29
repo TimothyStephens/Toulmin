@@ -86,7 +86,7 @@ pub fn set(
             "spec_fingerprint": fp.as_str(),
         }),
     )?;
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok(SpecSet {
