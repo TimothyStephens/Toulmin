@@ -336,14 +336,15 @@ fn span_flags(
     Ok(())
 }
 
-/// `flags.list` with its filters: a 5.6 name and a subject.
+/// `flags.list` with its filters: `name`, a 5.6 name, and a subject. (The
+/// returned `kind` is `label` or `flag`, 5.6's Kind column; section 10.)
 ///
 /// # Errors
 /// As [`compute`].
-pub fn flags_list(core: &mut Core, kind: Option<&str>, subject: Option<&str>) -> Result<Vec<Flag>> {
+pub fn flags_list(core: &mut Core, name: Option<&str>, subject: Option<&str>) -> Result<Vec<Flag>> {
     Ok(compute(core)?
         .into_iter()
-        .filter(|f| kind.is_none_or(|k| f.name == k))
+        .filter(|f| name.is_none_or(|n| f.name == n))
         .filter(|f| subject.is_none_or(|s| f.subject == s))
         .collect())
 }
