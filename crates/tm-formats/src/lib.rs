@@ -7,6 +7,7 @@
 // would buy nothing measurable.
 #![allow(clippy::result_large_err)]
 
+pub mod action_file;
 pub mod assertion;
 pub mod canonical;
 mod catalog;

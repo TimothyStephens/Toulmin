@@ -1,6 +1,7 @@
 //! `apply` (section 9; 11.15; 11.20; item 74): read an action file the
-//! static view produced, refuse an item whose target changed since the
-//! file's `chain_head` (`E8101`), list one line per item for the CLI's
+//! static view produced, refuse a file whose `chain_head` is not on this
+//! chain (`E8104`) and an item whose target changed since the file's
+//! `chain_head` (`E8101`), list one line per item for the CLI's
 //! confirmation, and commit the actions' events with `source:
 //! static-view`. Gate A applies `claim.review` items only: a
 //! `draft.promote` or `run.approve` item is `E8102`; a file that is I-JSON
@@ -9,9 +10,8 @@
 
 use std::path::Path;
 
-use serde_json::Value;
 use tm_claims::reviews::{Review, ReviewOutcome};
-use tm_formats::canonical;
+use tm_formats::action_file::{self, ActionFile};
 use tm_formats::envelope::SourceKind;
 use tm_formats::events::KnownEvent;
 use tm_formats::id::{ClaimRef, EventId};
@@ -69,16 +69,8 @@ impl Plan {
     }
 }
 
-/// The 11.15 actions gate A does not apply.
-const NOT_IN_GATE_A: [&str; 2] = ["draft.promote", "run.approve"];
-
-fn e8103(why: impl std::fmt::Display) -> Error {
-    Error::code(Code::E8103, format!("malformed action file: {why}"))
-}
-
 /// What one item needs from the index before its report file is hashed.
 struct Pending {
-    op: String,
     claim_ref: ClaimRef,
     revision: EventId,
     outcome: ReviewOutcome,
@@ -87,37 +79,34 @@ struct Pending {
     report_path: Option<String>,
 }
 
-/// Check item `i` (`E8102`, `E8103`, `E6201`, `E8101`) and read what it
-/// needs from the index.
+/// Check item `i` against the index (`E8102`, `E6201`, `E8101`) and read
+/// what it needs; the shape was item 19a's (`E8103`).
 fn pending_item(
     tx: &mut tm_index::IndexTx<'_>,
     i: usize,
-    item: &Value,
+    item: &action_file::Item,
     report_paths: &[crate::ops::ReportRow],
 ) -> Result<Pending> {
-    let op = item.get("op").and_then(Value::as_str).unwrap_or_default();
-    if NOT_IN_GATE_A.contains(&op) {
-        return Err(Error::code(
-            Code::E8102,
-            format!("item {i} is {op}; gate A applies claim.review items only"),
-        ));
-    }
-    if op != "claim.review" {
-        return Err(e8103(format!(
-            "item {i} has op {op:?}, not an 11.15 action"
-        )));
-    }
-    let s = |k: &str| item.get(k).and_then(Value::as_str);
-    let claim_ref = s("ref")
-        .and_then(ClaimRef::parse)
-        .ok_or_else(|| e8103(format!("item {i} has no valid `ref`")))?;
-    let revision = s("revision")
-        .and_then(EventId::parse)
-        .ok_or_else(|| e8103(format!("item {i} has no valid `revision`")))?;
-    let outcome = s("outcome")
-        .and_then(ReviewOutcome::parse)
-        .ok_or_else(|| e8103(format!("item {i} has no valid `outcome`")))?;
-    let note = s("note").map(str::to_owned);
+    let (claim_ref, revision, outcome, note) = match item {
+        action_file::Item::HeldBack { op } => {
+            return Err(Error::code(
+                Code::E8102,
+                format!("item {i} is {op}; gate A applies claim.review items only"),
+            ));
+        }
+        action_file::Item::ClaimReview {
+            claim_ref,
+            revision,
+            outcome,
+            note,
+        } => (*claim_ref, revision.clone(), outcome, note.clone()),
+    };
+    let outcome = ReviewOutcome::parse(outcome).ok_or_else(|| {
+        Error::code(
+            Code::E8103,
+            format!("item {i}: {outcome:?} is not a review outcome"),
+        )
+    })?;
     let row = claim_row(tx, claim_ref)?
         .ok_or_else(|| Error::code(Code::E6201, format!("item {i}: no claim {claim_ref}")))?;
     if row.current_revision != revision.as_str() {
@@ -134,7 +123,6 @@ fn pending_item(
         .find(|r| Some(r.report) == row.report)
         .map(|r| r.path.clone());
     Ok(Pending {
-        op: op.to_owned(),
         claim_ref,
         revision,
         outcome,
@@ -147,31 +135,15 @@ fn pending_item(
 /// Read and check an action file (11.15), without writing.
 ///
 /// # Errors
-/// `E1003` not I-JSON; `E1001` a float; `E8104` `chain_head` not on this
-/// chain; `E8101` the target changed since `chain_head`; `E8102` a
-/// `draft.promote` or `run.approve` item; `E8103` a file not of 11.15's
-/// shape or an item that is not a well-formed `claim.review`; `E6201`
-/// unknown ref; `Error::Io`.
+/// `E1003` not I-JSON; `E1001` a float; `E8103` a file not of 11.15's
+/// shape or an item that is not a well-formed instance of its `op` (item
+/// 19a's codes, passed through); `E8104` `chain_head` not on this chain;
+/// `E8101` the target changed since `chain_head`; `E8102` a
+/// `draft.promote` or `run.approve` item; `E6201` unknown ref; `Error::Io`.
 pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
     let bytes = crate::read_file(file)?;
-    let v = canonical::parse_bytes(&bytes)?;
-    if v.get("actions").and_then(Value::as_u64) != Some(tm_formats::version::ACTIONS) {
-        return Err(e8103("`actions` is not 1"));
-    }
-    let exported_at = v
-        .get("exported_at")
-        .and_then(Value::as_str)
-        .ok_or_else(|| e8103("no `exported_at`"))?
-        .to_owned();
-    let chain_head = v
-        .get("chain_head")
-        .and_then(Value::as_str)
-        .ok_or_else(|| e8103("no `chain_head`"))?
-        .to_owned();
-    let items_json = v
-        .get("items")
-        .and_then(Value::as_array)
-        .ok_or_else(|| e8103("no `items` list"))?;
+    let parsed = ActionFile::from_bytes(&bytes)?;
+    let chain_head = parsed.chain_head.as_str().to_owned();
     let mut tx = core.index.begin()?;
     let on_chain = !tx
         .query_rows(
@@ -189,7 +161,7 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
     // What each item needs from the index, read first so the transaction
     // ends before the report files are hashed.
     let mut pending = Vec::new();
-    for (i, item) in items_json.iter().enumerate() {
+    for (i, item) in parsed.items.iter().enumerate() {
         pending.push(pending_item(&mut tx, i, item, &report_paths)?);
     }
     tx.rollback()?;
@@ -208,7 +180,7 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
         }
         .event(Some(p.state))?;
         items.push(Item {
-            op: p.op,
+            op: "claim.review".to_owned(),
             target: p.claim_ref.to_string(),
             revision: p.revision.as_str().to_owned(),
             override_: None,
@@ -216,7 +188,7 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
         });
     }
     Ok(Plan {
-        exported_at,
+        exported_at: parsed.exported_at,
         chain_head,
         items,
     })

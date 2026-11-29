@@ -1748,3 +1748,11 @@ The clippy list: three `struct_field_names` findings are allowed with the reason
 - Borderline, reported and not changed: `table.spec` on a registered file with no version yet, and on a tracked (not registered) file, is `E6001` "version not citable"; the row's Permission column states both conditions and lists no code, and nothing about such a file is citable. `E6001` for a `files.rows` of a table with no parse spec is the same judgment.
 
 No further mismatch found.
+
+## 2026-11-28 P7 review m7: the action-file validator lives in `tm-formats` (item 19a)
+
+**What.** `crates/tm-formats/src/action_file.rs` (item 19a, ac3f0ad): `ActionFile::from_bytes` (I-JSON, `E1003`, `E1001`) and `from_json` (`E8103` with `field` at the member: `actions` 1, `exported_at` non-empty, `chain_head` an ID, `items` a list; a `claim.review` item read in full with `ref`, `revision`, `outcome` one of `confirmed`, `disputed`, `question`, optional `note`, and no other key; a `draft.promote` or `run.approve` item read as its `op` alone, gate B's shape; any other `op` `E8103`). `tm-core`'s `apply.rs` calls it and passes its code through, maps a held-back item to `E8102`, and keeps its own checks (`E8104`, `E6201`, `E8101`). The runbook row is marked done at P7, where it surfaced (item 74 gives `apply.rs` to P7); the Python cross-check and the `conformance/formats/` cases for the action file remain for P8 (owner ruling 8 on reviews/2026-11-28-p7-core-design-decisions.md m7).
+
+**Why.** 11.11 lists the action file among the versioned formats, the gate B held-back list presumes a gate A `action_file.rs`, and gate D's `viewer.confirm_action` applies the same checks: one validator for two front ends.
+
+**Checked.** `cargo test -p tm-formats --locked`: the module's four tests (a review item in full, the two held-back ops, sixteen shape faults each at its member, and the formats codes from bytes) pass with the rest of the crate.
