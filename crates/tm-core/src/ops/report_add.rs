@@ -38,8 +38,9 @@ pub fn is_markdown(rel: &str) -> bool {
 /// `tm report add PATH`.
 ///
 /// # Errors
-/// `E6601` not a Markdown file (or not a file in the repository); `E3001`
-/// outside the project; the lock's and the append's.
+/// `E6601` not a Markdown file; `E3001` outside the project, or not a file
+/// inside it (item 44's existence check, as `file.register` makes it); the
+/// lock's and the append's.
 pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> {
     let rel = core.relative(path)?;
     if !is_markdown(&rel) {
@@ -50,11 +51,11 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
     }
     if !core.project.abs(&rel).is_file() {
         return Err(Error::code(
-            Code::E6601,
-            format!("{rel} is not a file in the repository"),
+            Code::E3001,
+            format!("{rel} is not a file inside the repository"),
         ));
     }
-    let mut locked = core.lock(|_, _| {})?;
+    let mut locked = core.lock(cap, |_, _| {})?;
     let existing = {
         let mut tx = locked.core.tx()?;
         let r = reports(&mut tx)?.into_iter().find(|r| r.path == rel);
@@ -88,4 +89,33 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
         registered,
         spans,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test")]
+
+    use std::path::Path;
+
+    use super::*;
+    use crate::testutil::{Fixture, code_of};
+
+    /// n7 of the P7 core review: a path under the repository that is not a
+    /// file is `E3001`; a file whose name is not Markdown is `E6601`.
+    #[test]
+    fn not_a_file_is_e3001_and_not_markdown_is_e6601() {
+        let mut fx = Fixture::init();
+        std::fs::create_dir_all(fx.repo.join("notes.md")).unwrap();
+        let e = add(&mut fx.core, &fx.cap, Path::new("notes.md")).unwrap_err();
+        assert_eq!(code_of(&e), Some(Code::E3001), "{e}");
+        let e = add(&mut fx.core, &fx.cap, Path::new("absent.md")).unwrap_err();
+        assert_eq!(code_of(&e), Some(Code::E3001), "{e}");
+        fx.write("notes.txt", "text\n");
+        let e = add(&mut fx.core, &fx.cap, Path::new("notes.txt")).unwrap_err();
+        assert_eq!(code_of(&e), Some(Code::E6601), "{e}");
+        fx.write("report.md", "# Report\n");
+        let added = add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
+        assert!(added.registered);
+        assert!(is_markdown("a/b.MD") && is_markdown("x.markdown") && !is_markdown("x.md.txt"));
+    }
 }

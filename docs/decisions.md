@@ -1776,3 +1776,9 @@ No further mismatch found.
 **What.** Item 80 (db69dc9) says the report's `files` holds one entry per registered file whose re-hash disagrees with its latest version plus one per registered file absent from disk, the latter with `observed` `null`, `last_confirmed` as the stat cache has it, and its `dependents`, counted in neither `files_rehashed` nor `mismatches` (the `counts` shape of 11.16's `audit.completed` is frozen and gains no member); a cited version of an absent file also fails the verdict comparison through 7.3's missing column. `audit.rs` does so (reviews/2026-11-28-p7-core-design-decisions.md n3).
 
 **Test written, not run here** (DuckDB): a registered file removed from disk appears once in `files` with `observed` null and no dependents; both counts stay 0.
+
+## 2026-11-28 P7 review n7: `report.add` on a path that is not a file is `E3001`
+
+**What.** Section 9's `report.add` row (3c31c57) lists `E6601` for a name that does not end in `.md` or `.markdown` and `E3001` for a path under the repository that is not a file (item 44's existence check, as `file.register` makes it); `report_add.rs` returns `E3001` there instead of `E6601` (reviews/2026-11-28-p7-core-design-decisions.md n7).
+
+**Test written, not run here** (DuckDB): a directory named `notes.md` and an absent `absent.md` are `E3001`; `notes.txt` is `E6601`; `report.md` registers.
