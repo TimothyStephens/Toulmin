@@ -233,7 +233,11 @@ pub fn attach(
     drop(record);
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
-    index::sync(&mut core.index, &core.project.record)?;
+    index::sync(
+        &mut core.index,
+        &core.project.record,
+        index::MainLock::NotHeld,
+    )?;
     Ok((
         core,
         Initialized {

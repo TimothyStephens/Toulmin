@@ -88,7 +88,7 @@ impl Core {
     /// `Error::Index`; `Error::Record`.
     pub fn with_project(project: Project, source: SourceKind) -> Result<Core> {
         let mut idx = index::open(&project.index_path())?;
-        index::sync(&mut idx, &project.record)?;
+        index::sync(&mut idx, &project.record, index::MainLock::NotHeld)?;
         let settings = {
             let mut tx = idx.begin()?;
             let s = Settings::load(&mut tx)?;
@@ -267,7 +267,11 @@ impl<'a> Locked<'a> {
             cap,
             committed: false,
         };
-        index::sync(&mut locked.core.index, &locked.core.project.record)?;
+        index::sync(
+            &mut locked.core.index,
+            &locked.core.project.record,
+            index::MainLock::Held,
+        )?;
         let Some(lock) = locked.lock.as_ref() else {
             unreachable!("the lock is taken only by `release`")
         };
@@ -312,7 +316,11 @@ impl<'a> Locked<'a> {
         )?;
         // The batch is on the chain whatever the index does next.
         self.committed = true;
-        index::sync(&mut self.core.index, &self.core.project.record)?;
+        index::sync(
+            &mut self.core.index,
+            &self.core.project.record,
+            index::MainLock::Held,
+        )?;
         Ok(committed)
     }
 

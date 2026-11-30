@@ -33,7 +33,8 @@ fn main() {
     let record = tm_record::Record::open(&record).expect("open the record");
     let mut idx = tm_core::index::open(&index).expect("open the index");
     let start = Instant::now();
-    let folded = tm_core::index::rebuild(&mut idx, &record).expect("rebuild");
+    let folded = tm_core::index::rebuild(&mut idx, &record, tm_core::index::MainLock::NotHeld)
+        .expect("rebuild");
     let elapsed = start.elapsed().as_secs_f64();
     println!(
         "index-rebuild: {folded} events folded in {elapsed:.2}s into {}",

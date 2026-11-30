@@ -35,6 +35,18 @@ pub const SCHEMA_VERSION: u64 = 1;
 /// The tables a rebuild keeps (11.17).
 pub const KEPT_ON_REBUILD: &[&str] = &["stat_cache", "spans"];
 
+/// Whether the caller holds the main-chain lock (3.1). A rebuild under
+/// the lock first removes the side files earlier runs left behind; one
+/// outside it (`Core::open`) leaves them, since another command may be
+/// writing one (3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainLock {
+    /// The caller holds the main-chain lock.
+    Held,
+    /// The caller does not.
+    NotHeld,
+}
+
 /// Every table 11.17 creates, in schema order.
 #[must_use]
 pub fn tables() -> Vec<String> {
@@ -136,7 +148,7 @@ pub enum Sync {
 ///
 /// # Errors
 /// `Error::Index`; `Error::Record` for a chain that does not read.
-pub fn sync(index: &mut Index, record: &Record) -> Result<Sync> {
+pub fn sync(index: &mut Index, record: &Record, lock: MainLock) -> Result<Sync> {
     let head = {
         let mut tx = index.begin()?;
         let h = tx.head("main")?;
@@ -146,12 +158,12 @@ pub fn sync(index: &mut Index, record: &Record) -> Result<Sync> {
     let record_head = record.head()?;
     let Some(h) = head else {
         return Ok(Sync::Rebuilt {
-            events: rebuild(index, record)?,
+            events: rebuild(index, record, lock)?,
         });
     };
     if h.schema_version != SCHEMA_VERSION || h.seq > record_head.seq {
         return Ok(Sync::Rebuilt {
-            events: rebuild(index, record)?,
+            events: rebuild(index, record, lock)?,
         });
     }
     if h.seq == 0 {
@@ -172,7 +184,7 @@ pub fn sync(index: &mut Index, record: &Record) -> Result<Sync> {
         .is_ok_and(|e| e.id().as_str() == h.last_id);
     if !on_chain {
         return Ok(Sync::Rebuilt {
-            events: rebuild(index, record)?,
+            events: rebuild(index, record, lock)?,
         });
     }
     if h.seq == record_head.seq {
@@ -192,13 +204,16 @@ pub fn sync(index: &mut Index, record: &Record) -> Result<Sync> {
 /// memory and `synchronous` off, since nothing reads the side file until it
 /// is complete; the side file is then synced and renamed over the index, so
 /// a crash at any point leaves the old index in place, and `index` is
-/// reopened on the new file. An in-memory index replays in place.
+/// reopened on the new file. A rebuild under the main-chain lock first
+/// removes the side files earlier runs left behind, and a rebuild that
+/// fails before its rename removes its own (3.4). An in-memory index
+/// replays in place.
 ///
 /// # Errors
 /// `Error::Index`; `Error::Record`; `Error::Io` for the side file.
-pub fn rebuild(index: &mut Index, record: &Record) -> Result<u64> {
+pub fn rebuild(index: &mut Index, record: &Record, lock: MainLock) -> Result<u64> {
     match index.path().map(Path::to_path_buf) {
-        Some(path) => rebuild_into_side_file(index, &path, record),
+        Some(path) => rebuild_into_side_file(index, &path, record, lock),
         None => rebuild_in_place(index, record),
     }
 }
@@ -224,6 +239,30 @@ fn side_path(path: &Path) -> std::path::PathBuf {
         &tm_fsfacts::racy::random_hex()[..12]
     ));
     std::path::PathBuf::from(name)
+}
+
+/// Remove every `<index>.rebuild-*` beside `path` (3.4): the side files,
+/// and their SQLite companions, that earlier runs left behind. Only under
+/// the main-chain lock, so no locked rebuild is writing one; a failure to
+/// read the directory or remove a file leaves it for the next rebuild.
+fn remove_stale_side_files(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let mut prefix = name.to_owned();
+    prefix.push(".rebuild-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Remove a database file and SQLite's companions beside it.
@@ -269,28 +308,36 @@ fn fsync_path(path: &Path) -> Result<()> {
         .map_err(|e| Error::io(path, e))
 }
 
-fn rebuild_into_side_file(index: &mut Index, path: &Path, record: &Record) -> Result<u64> {
+fn rebuild_into_side_file(
+    index: &mut Index,
+    path: &Path,
+    record: &Record,
+    lock: MainLock,
+) -> Result<u64> {
+    if lock == MainLock::Held {
+        remove_stale_side_files(path);
+    }
     let side = side_path(path);
     remove_db_files(&side);
-    let folded = {
+    // Every failure before the rename removes the side file; the old index
+    // is intact throughout.
+    let built = (|| -> Result<u64> {
         let mut fresh = Index::open(&side)?;
         fresh.execute_batch(&schema_if_not_exists())?;
         carry_kept_tables(&mut fresh, path)?;
         fresh.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;")?;
-        let folded = fold_after(&mut fresh, record, None);
-        // The side file is left behind on failure; the old index is intact.
-        let folded = match folded {
-            Ok(n) => n,
-            Err(e) => {
-                drop(fresh);
-                remove_db_files(&side);
-                return Err(e);
-            }
-        };
+        let folded = fold_after(&mut fresh, record, None)?;
         fresh.execute_batch("PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;")?;
-        folded
+        Ok(folded)
+    })()
+    .and_then(|folded| fsync_path(&side).map(|()| folded));
+    let folded = match built {
+        Ok(n) => n,
+        Err(e) => {
+            remove_db_files(&side);
+            return Err(e);
+        }
     };
-    fsync_path(&side)?;
     // A hot journal of the old file would be rolled into the new one by the
     // next open; the old file is being replaced, companions included.
     for suffix in ["-journal", "-wal", "-shm"] {
@@ -298,7 +345,10 @@ fn rebuild_into_side_file(index: &mut Index, path: &Path, record: &Record) -> Re
         companion.push(suffix);
         let _ = std::fs::remove_file(companion);
     }
-    std::fs::rename(&side, path).map_err(|e| Error::io(&side, e))?;
+    if let Err(e) = std::fs::rename(&side, path) {
+        remove_db_files(&side);
+        return Err(Error::io(&side, e));
+    }
     if let Some(dir) = path.parent() {
         fsync_path(dir)?;
     }
@@ -444,7 +494,7 @@ mod tests {
                  INSERT INTO files (file, kind, path, level) VALUES ('F9', 'input', 'stale.tsv', 'registered');",
             )
             .unwrap();
-        let folded = rebuild(&mut index, &record).unwrap();
+        let folded = rebuild(&mut index, &record, MainLock::Held).unwrap();
         assert_eq!(folded, 0, "an empty record folds nothing");
         let mut tx = index.begin().unwrap();
         let n = |tx: &mut IndexTx<'_>, sql: &str| {
@@ -469,5 +519,40 @@ mod tests {
         // A second open sees the new file.
         let again = open(&path).unwrap();
         assert!(again.integrity_ok().unwrap());
+    }
+
+    /// n8 of the P7 core re-audit: a rebuild under the lock removes the
+    /// side files earlier runs left behind; one outside the lock leaves
+    /// them.
+    #[test]
+    fn a_rebuild_under_the_lock_removes_stale_side_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record =
+            Record::create(&tmp.path().join("record"), "p-1", "o-1", &crate::now_at()).unwrap();
+        let dir = tmp.path().join("cache");
+        let path = dir.join("index.sqlite");
+        let mut index = open(&path).unwrap();
+        let stale = [
+            dir.join("index.sqlite.rebuild-00000000dead"),
+            dir.join("index.sqlite.rebuild-00000000dead-journal"),
+        ];
+        let other = dir.join("index.sqlite-other");
+        for p in stale.iter().chain([&other]) {
+            std::fs::write(p, b"left by a crash").unwrap();
+        }
+        rebuild(&mut index, &record, MainLock::NotHeld).unwrap();
+        for p in &stale {
+            assert!(
+                p.exists(),
+                "{}: left by a rebuild outside the lock",
+                p.display()
+            );
+        }
+        rebuild(&mut index, &record, MainLock::Held).unwrap();
+        for p in &stale {
+            assert!(!p.exists(), "{}: gone", p.display());
+        }
+        assert!(other.exists(), "only `.rebuild-*` is swept");
+        assert!(index.integrity_ok().unwrap());
     }
 }

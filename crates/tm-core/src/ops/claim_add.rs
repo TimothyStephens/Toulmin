@@ -280,7 +280,11 @@ pub fn allocate(locked: &mut Locked<'_>) -> Result<ClaimRef> {
         match refs::allocate(highest, chain_last) {
             Ok(r) => return Ok(r),
             Err(m) if attempt == 0 => {
-                index::rebuild(&mut locked.core.index, &locked.core.project.record)?;
+                index::rebuild(
+                    &mut locked.core.index,
+                    &locked.core.project.record,
+                    index::MainLock::Held,
+                )?;
                 let _ = m;
             }
             Err(m) => {
