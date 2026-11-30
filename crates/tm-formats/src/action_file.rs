@@ -193,7 +193,9 @@ mod tests {
     const ID: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
 
     fn file(items: Value) -> Value {
-        json!({"actions": 1, "exported_at": "2026-11-28T10:00:00Z", "chain_head": ID, "items": items})
+        let mut v = json!({"actions": 1, "exported_at": "2026-11-28T10:00:00Z", "chain_head": ID});
+        v["items"] = items;
+        v
     }
 
     fn field_of(v: &Value) -> (Code, String) {
@@ -321,11 +323,9 @@ mod tests {
         let e = ActionFile::from_bytes(b"{\"actions\": 1.0}").unwrap_err();
         assert_eq!(e.code, Code::E1001);
         let text = serde_json::to_string(&file(json!([]))).unwrap();
-        assert!(
-            ActionFile::from_bytes(text.as_bytes())
-                .unwrap()
-                .items
-                .is_empty()
+        assert_eq!(
+            ActionFile::from_bytes(text.as_bytes()).unwrap().items,
+            Vec::<Item>::new()
         );
     }
 }
