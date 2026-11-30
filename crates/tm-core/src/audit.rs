@@ -555,6 +555,6 @@ mod tests {
         assert_eq!(files[0]["version"], "F1@v1");
         assert!(files[0]["observed"].is_null());
         assert_eq!(files[0]["dependents"].as_array().unwrap().len(), 0);
-        assert!(report.findings.is_empty());
+        assert_eq!(report.findings, Vec::<Finding>::new());
     }
 }

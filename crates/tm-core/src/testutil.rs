@@ -2,8 +2,8 @@
 //! temporary directory (a repository root holding `.git`, the record beside
 //! it, item 73's config and cache directories under the same root) and the
 //! capability `tm-owner-cap`'s `test-support` feature gives tests (4.2 rule
-//! 4). Every test binary of this crate links DuckDB through `tm-checker`
-//! and `tm-files`, so these tests run where DuckDB links.
+//! 4). Every test binary of this crate links `DuckDB` through `tm-checker`
+//! and `tm-files`, so these tests run where `DuckDB` links.
 
 #![allow(
     clippy::unwrap_used,
@@ -66,8 +66,8 @@ impl Fixture {
             .record
             .events_of_type(ty)
             .unwrap()
-            .map(|e| e.unwrap())
-            .count()
+            .try_fold(0, |n, e| e.map(|_| n + 1))
+            .unwrap()
     }
 
     /// The open segment's plain file (`main/seg-000001.jsonl` before any

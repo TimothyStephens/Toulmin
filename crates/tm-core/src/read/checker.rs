@@ -104,7 +104,7 @@ fn input_keys(from_key: &[String], ops: &[Op]) -> Vec<Vec<String>> {
     for op in ops {
         out.push(key.clone());
         if let Op::Group { by, .. } = op {
-            key = by.clone();
+            key.clone_from(by);
         }
     }
     out

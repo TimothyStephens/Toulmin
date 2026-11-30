@@ -485,7 +485,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(evidence_moved_flags(&mut fx).is_empty());
+        assert_eq!(evidence_moved_flags(&mut fx), Vec::<Flag>::new());
 
         // Re-sorted: the same table by key (item 45's second equivalence).
         fx.write("samples.tsv", RESORTED);
