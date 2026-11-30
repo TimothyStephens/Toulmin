@@ -51,7 +51,7 @@ pub fn tables() -> Vec<String> {
 
 /// `CREATE TABLE IF NOT EXISTS` for every statement of the schema, so the
 /// kept tables survive a rebuild and a first open creates everything.
-fn schema_if_not_exists() -> String {
+pub(crate) fn schema_if_not_exists() -> String {
     let mut out = String::new();
     for stmt in SCHEMA_SQL.split(';') {
         let s = stmt.trim();

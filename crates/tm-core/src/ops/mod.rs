@@ -251,21 +251,29 @@ pub struct Locked<'a> {
 }
 
 impl<'a> Locked<'a> {
-    /// Bring the index to the head (another writer may have appended before
-    /// the lock was ours), run read-in, and hold `lock` for `cap`'s command.
+    /// Hold `lock` for `cap`'s command, bring the index to the head
+    /// (another writer may have appended before the lock was ours), and run
+    /// read-in. The `Locked` exists before either step runs, so a failure
+    /// of either drops a `Locked`, whose `Drop` commits the lock's queued
+    /// events, and not a bare `Lock` (item 75; re-audit m9).
     ///
     /// # Errors
     /// `Error::Index`; `Error::Record`; `E1002` from read-in.
     pub(crate) fn new(core: &'a mut Core, cap: &'a OwnerCap, lock: Lock) -> Result<Locked<'a>> {
-        index::sync(&mut core.index, &core.project.record)?;
-        let queued = read_in::read_in(core, &lock)?;
-        Ok(Locked {
+        let mut locked = Locked {
             core,
-            read_in: queued,
+            read_in: read_in::ReadIn::default(),
             lock: Some(lock),
             cap,
             committed: false,
-        })
+        };
+        index::sync(&mut locked.core.index, &locked.core.project.record)?;
+        let Some(lock) = locked.lock.as_ref() else {
+            unreachable!("the lock is taken only by `release`")
+        };
+        let queued = read_in::read_in(&mut *locked.core, lock)?;
+        locked.read_in = queued;
+        Ok(locked)
     }
 
     /// The lock.

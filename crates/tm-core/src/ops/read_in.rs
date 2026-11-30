@@ -32,6 +32,8 @@ pub struct ReadIn {
 /// # Errors
 /// `E1002` if a queued body does not validate (never for the lock's own).
 pub fn read_in(_core: &mut super::Core, lock: &Lock) -> Result<ReadIn> {
+    #[cfg(test)]
+    fail::take()?;
     // Validate the queued bodies now, so a failure surfaces before the
     // command does its own work.
     let _ = batch::queued(lock)?;
@@ -41,4 +43,34 @@ pub fn read_in(_core: &mut super::Core, lock: &Lock) -> Result<ReadIn> {
         journal_lines: 0,
         receipts: 0,
     })
+}
+
+/// A failure of read-in on demand, for the tests of the error path inside
+/// `Core::lock` (item 75): the lock's own bodies never fail validation, so
+/// nothing in gate A makes read-in fail by itself.
+#[cfg(test)]
+pub(crate) mod fail {
+    use std::cell::Cell;
+
+    use crate::{Code, Error, Result};
+
+    thread_local! {
+        static NEXT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Make the next `read_in` on this thread fail with `E1002`.
+    pub(crate) fn next() {
+        NEXT.with(|c| c.set(true));
+    }
+
+    /// The injected failure, consumed.
+    pub(crate) fn take() -> Result<()> {
+        if NEXT.with(Cell::take) {
+            return Err(Error::code(
+                Code::E1002,
+                "read-in failure injected by a test",
+            ));
+        }
+        Ok(())
+    }
 }

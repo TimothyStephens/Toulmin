@@ -1,7 +1,9 @@
 //! M1 of the P7 core review (3.1; item 75): a locked command refused after
 //! acquisition still puts the lock's queued events on the chain. A refused
 //! `file.register` after a torn tail records `chain.torn_tail_truncated`;
-//! a refused command after a takeover records `lock.taken_over`.
+//! a refused command after a takeover records `lock.taken_over`. Re-audit
+//! m9: so does a failure inside `Core::lock` itself, of the index catch-up
+//! or of read-in.
 
 #![allow(
     clippy::unwrap_used,
@@ -98,4 +100,59 @@ fn a_release_without_a_commit_records_the_queue() {
     assert!(locked.read_in.torn_tail.is_some());
     locked.release().unwrap();
     assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1);
+}
+
+/// The chain after a `Core::lock` that failed inside the Core, after the
+/// Record truncated a torn tail: the truncation is recorded once, and the
+/// next lock has nothing to add.
+fn lock_failed_after_a_torn_tail(fx: &mut Fixture, e: &crate::Error) {
+    assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1, "{e}");
+    assert!(
+        fx.core.project.record.verify().unwrap().is_empty(),
+        "the chain verifies clean"
+    );
+    let locked = fx.core.lock(&fx.cap, |_, _| {}).unwrap();
+    assert!(locked.read_in.torn_tail.is_none());
+    locked.release().unwrap();
+    assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1);
+}
+
+#[test]
+fn a_failing_index_sync_inside_lock_records_the_torn_tail() {
+    let mut fx = Fixture::init();
+    fx.tear_tail(b"{\"torn\":true}\n");
+    // `index::sync` reads `head` first; without the table it fails, after
+    // the Record has truncated the tail and before read-in.
+    fx.core.index.execute_batch("DROP TABLE head;").unwrap();
+    let e = fx
+        .core
+        .lock(&fx.cap, |_, _| {})
+        .err()
+        .expect("`Core::lock` fails");
+    assert!(matches!(e, crate::Error::Index(_)), "{e}");
+    assert!(
+        !fx.core.project.record.main_dir().join("lock").exists(),
+        "the lock is released"
+    );
+    // The next lock rebuilds the index (3.4) and finds the chain whole.
+    fx.core
+        .index
+        .execute_batch(&crate::index::schema_if_not_exists())
+        .unwrap();
+    lock_failed_after_a_torn_tail(&mut fx, &e);
+}
+
+#[test]
+fn a_failing_read_in_inside_lock_records_the_torn_tail() {
+    let mut fx = Fixture::init();
+    fx.tear_tail(b"garbage\n");
+    crate::ops::read_in::fail::next();
+    let e = fx
+        .core
+        .lock(&fx.cap, |_, _| {})
+        .err()
+        .expect("`Core::lock` fails");
+    assert_eq!(code_of(&e), Some(Code::E1002), "{e}");
+    assert!(!fx.core.project.record.main_dir().join("lock").exists());
+    lock_failed_after_a_torn_tail(&mut fx, &e);
 }
