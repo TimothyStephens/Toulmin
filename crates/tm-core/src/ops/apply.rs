@@ -101,6 +101,10 @@ fn pending_item(
             note,
         } => (*claim_ref, revision.clone(), outcome, note.clone()),
     };
+    // Unreachable: `ActionFile::from_json` (tm-formats, item 19a) accepted
+    // the item, and it admits only `REVIEW_OUTCOMES`, the three values
+    // `ReviewOutcome::parse` accepts. Kept as an error, not a panic, inside
+    // a locked command (re-audit n11).
     let outcome = ReviewOutcome::parse(outcome).ok_or_else(|| {
         Error::code(
             Code::E8103,

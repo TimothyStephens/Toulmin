@@ -158,6 +158,9 @@ pub fn register(core: &mut Core, cap: &OwnerCap, args: &Args<'_>) -> Result<Regi
     let mut cached: Option<Candidate> = None;
     if !args.defer_hash {
         let cand = candidate(locked.core.env(), &abs)?;
+        // Unreachable: `Version::next` is `None` only when the candidate has
+        // `previous`'s fingerprint, and `previous` is `None` here. Kept as
+        // an error, not a panic, inside a locked command (re-audit n11).
         let (v, ev) = Version::next(
             handle,
             None,

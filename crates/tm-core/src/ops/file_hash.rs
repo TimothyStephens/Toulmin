@@ -88,6 +88,10 @@ pub fn hash(
         fp
     } else {
         // Same bytes as the latest version: a touch is not a version.
+        // Unreachable: `Version::next` is `None` only when the candidate has
+        // `previous`'s fingerprint, so `previous` is `Some` on this branch.
+        // Kept as an error, not a panic, inside a locked command (re-audit
+        // n11).
         let p = previous
             .as_ref()
             .ok_or_else(|| Error::code(Code::E3203, "no version and no change"))?;
