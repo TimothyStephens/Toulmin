@@ -1841,3 +1841,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Pragmas in force.** The side-file connection (`index/mod.rs`, `rebuild_into_side_file`) replays with `PRAGMA journal_mode = MEMORY` and `PRAGMA synchronous = OFF`, set after the carry and restored to `DELETE` and `FULL` before the `fsync` (the 2026-11-28 host-run and m8 entries), and `tm-index` prepares statements through `prepare_cached`. So the cost is not per-batch sync and not statement parsing.
 
 **Unmeasured.** The cause of the per-event cost, about 27 microseconds in CI and 63 on the host, is unmeasured: nothing times the phases apart. The candidates are the record scan's per-line parse and the fold's statements (four per `file.registered` event, in one transaction per main-chain batch). The P8 row's instrumentation is what measures it.
+
+## 2026-12-01 P8: the rebuild's phases are measured apart (items 8 and 76; runbook section 6)
+
+**What.** `index::rebuild_timed` returns the events folded and a `Phases` (carry, scan, fold, sync, rename); `rebuild` keeps its signature over it. The scan and the fold run in one pass that interleaves them, so they are measured apart by timing the record iterator's `next` against `apply_batch`, which the design (item 76 as edited in 50d3ecc) names as the way to read the per-event cost off. `examples/index-rebuild.rs` prints the total and then the phases; `scripts/ci/bench-index.sh` reuses the chain under `TM_BENCH_CHAIN` when the directory holds a `record.json`, generates into it otherwise, and leaves it. The per-event cost is not reduced: the runbook row's condition (CI's margin under 60 s below 25 percent) is not met.
+
+**Unverified in the sandbox.** The phases test in `index/mod.rs` links DuckDB; `bench-index.sh` runs on the host.

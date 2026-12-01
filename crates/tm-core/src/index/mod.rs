@@ -15,6 +15,7 @@ pub mod locate;
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use tm_index::{Index, IndexTx, Param};
 use tm_record::{Position, Record, StoredEvent};
@@ -195,8 +196,51 @@ pub fn sync(index: &mut Index, record: &Record, lock: MainLock) -> Result<Sync> 
     })
 }
 
+/// The time each phase of a rebuild took (item 76; runbook section 6), so
+/// the per-event cost can be read off: the scan and the fold run in one
+/// pass that interleaves them, and are measured apart by timing the reads
+/// and the statements separately.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Phases {
+    /// Carrying `stat_cache` and `spans` into the side file (zero in place).
+    pub carry: Duration,
+    /// Reading the record: the scan's reads and line parses.
+    pub scan: Duration,
+    /// The folds: each batch's statements and its transaction.
+    pub fold: Duration,
+    /// Syncing the side file (zero in place).
+    pub sync: Duration,
+    /// Renaming the side file over the index and syncing the directory
+    /// (zero in place).
+    pub rename: Duration,
+}
+
+impl Phases {
+    /// One line for a report: each phase in seconds.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "carry {:.2}s, scan {:.2}s, fold {:.2}s, sync {:.2}s, rename {:.2}s",
+            self.carry.as_secs_f64(),
+            self.scan.as_secs_f64(),
+            self.fold.as_secs_f64(),
+            self.sync.as_secs_f64(),
+            self.rename.as_secs_f64()
+        )
+    }
+}
+
+/// What a timed rebuild did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rebuilt {
+    /// Events folded.
+    pub events: u64,
+    /// The time of each phase.
+    pub phases: Phases,
+}
+
 /// Rebuild the index from the first segment (3.4; 11.17). Returns the
-/// number of events folded.
+/// number of events folded; [`rebuild_timed`] also returns the phase times.
 ///
 /// An index on disk is never rebuilt in place: the replay goes into a side
 /// file beside it (`index.sqlite.rebuild-<random>`) that carries
@@ -212,14 +256,24 @@ pub fn sync(index: &mut Index, record: &Record, lock: MainLock) -> Result<Sync> 
 /// # Errors
 /// `Error::Index`; `Error::Record`; `Error::Io` for the side file.
 pub fn rebuild(index: &mut Index, record: &Record, lock: MainLock) -> Result<u64> {
-    match index.path().map(Path::to_path_buf) {
-        Some(path) => rebuild_into_side_file(index, &path, record, lock),
-        None => rebuild_in_place(index, record),
-    }
+    Ok(rebuild_timed(index, record, lock)?.events)
+}
+
+/// [`rebuild`], with the time of each phase (item 76).
+///
+/// # Errors
+/// As [`rebuild`].
+pub fn rebuild_timed(index: &mut Index, record: &Record, lock: MainLock) -> Result<Rebuilt> {
+    let mut phases = Phases::default();
+    let events = match index.path().map(Path::to_path_buf) {
+        Some(path) => rebuild_into_side_file(index, &path, record, lock, &mut phases)?,
+        None => rebuild_in_place(index, record, &mut phases)?,
+    };
+    Ok(Rebuilt { events, phases })
 }
 
 /// The in-memory case: drop every rebuildable table and replay.
-fn rebuild_in_place(index: &mut Index, record: &Record) -> Result<u64> {
+fn rebuild_in_place(index: &mut Index, record: &Record, phases: &mut Phases) -> Result<u64> {
     let mut drops = String::new();
     for t in tables() {
         if !KEPT_ON_REBUILD.contains(&t.as_str()) {
@@ -228,7 +282,7 @@ fn rebuild_in_place(index: &mut Index, record: &Record) -> Result<u64> {
     }
     index.execute_batch(&drops)?;
     index.execute_batch(&schema_if_not_exists())?;
-    fold_after(index, record, None)
+    fold_after_timed(index, record, None, phases)
 }
 
 /// The side file's path: `<index>.rebuild-<random>`.
@@ -313,6 +367,7 @@ fn rebuild_into_side_file(
     path: &Path,
     record: &Record,
     lock: MainLock,
+    phases: &mut Phases,
 ) -> Result<u64> {
     if lock == MainLock::Held {
         remove_stale_side_files(path);
@@ -324,13 +379,20 @@ fn rebuild_into_side_file(
     let built = (|| -> Result<u64> {
         let mut fresh = Index::open(&side)?;
         fresh.execute_batch(&schema_if_not_exists())?;
+        let started = Instant::now();
         carry_kept_tables(&mut fresh, path)?;
+        phases.carry = started.elapsed();
         fresh.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;")?;
-        let folded = fold_after(&mut fresh, record, None)?;
+        let folded = fold_after_timed(&mut fresh, record, None, phases)?;
         fresh.execute_batch("PRAGMA synchronous = FULL; PRAGMA journal_mode = DELETE;")?;
         Ok(folded)
-    })()
-    .and_then(|folded| fsync_path(&side).map(|()| folded));
+    })();
+    let built = built.and_then(|folded| {
+        let started = Instant::now();
+        let r = fsync_path(&side).map(|()| folded);
+        phases.sync = started.elapsed();
+        r
+    });
     let folded = match built {
         Ok(n) => n,
         Err(e) => {
@@ -345,6 +407,7 @@ fn rebuild_into_side_file(
         companion.push(suffix);
         let _ = std::fs::remove_file(companion);
     }
+    let started = Instant::now();
     if let Err(e) = std::fs::rename(&side, path) {
         remove_db_files(&side);
         return Err(Error::io(&side, e));
@@ -352,6 +415,7 @@ fn rebuild_into_side_file(
     if let Some(dir) = path.parent() {
         fsync_path(dir)?;
     }
+    phases.rename = started.elapsed();
     // The old connection holds the unlinked inode; reopen on the new file.
     *index = Index::open(path)?;
     Ok(folded)
@@ -360,23 +424,42 @@ fn rebuild_into_side_file(
 /// Fold every committed event after `after` (all of them for `None`),
 /// one transaction per batch.
 fn fold_after(index: &mut Index, record: &Record, after: Option<Position>) -> Result<u64> {
-    let scan = match after {
+    fold_after_timed(index, record, after, &mut Phases::default())
+}
+
+/// [`fold_after`], adding the time of the record's reads to `phases.scan`
+/// and the time of the folds to `phases.fold` (item 76).
+fn fold_after_timed(
+    index: &mut Index,
+    record: &Record,
+    after: Option<Position>,
+    phases: &mut Phases,
+) -> Result<u64> {
+    let mut clock = Instant::now();
+    let mut scan = match after {
         Some(p) => record.events_after(p)?,
         None => record.events()?,
     };
     let mut folded = 0u64;
     let mut batch: Vec<StoredEvent> = Vec::new();
-    for e in scan {
+    loop {
+        let next = scan.next();
+        phases.scan += clock.elapsed();
+        clock = Instant::now();
+        let Some(e) = next else { break };
         let e = e?;
         if batch.first().is_some_and(|f| f.batch != e.batch) {
             folded += apply_batch(index, &batch)?;
             batch.clear();
         }
         batch.push(e);
+        phases.fold += clock.elapsed();
+        clock = Instant::now();
     }
     if !batch.is_empty() {
         folded += apply_batch(index, &batch)?;
     }
+    phases.fold += clock.elapsed();
     Ok(folded)
 }
 
@@ -519,6 +602,31 @@ mod tests {
         // A second open sees the new file.
         let again = open(&path).unwrap();
         assert!(again.integrity_ok().unwrap());
+    }
+
+    /// Item 76 (P8): a timed rebuild reports its phases.
+    #[test]
+    fn a_timed_rebuild_reports_its_phases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record =
+            Record::create(&tmp.path().join("record"), "p-1", "o-1", &crate::now_at()).unwrap();
+        let mut index = in_memory().unwrap();
+        let r = rebuild_timed(&mut index, &record, MainLock::NotHeld).unwrap();
+        assert_eq!(r.events, 0);
+        assert_eq!(
+            r.phases.carry,
+            Duration::ZERO,
+            "nothing is carried in place"
+        );
+        let summary = r.phases.summary();
+        for phase in ["carry", "scan", "fold", "sync", "rename"] {
+            assert!(summary.contains(phase), "{summary}");
+        }
+        let path = tmp.path().join("cache").join("index.sqlite");
+        let mut on_disk = open(&path).unwrap();
+        let r = rebuild_timed(&mut on_disk, &record, MainLock::NotHeld).unwrap();
+        assert_eq!(r.events, 0);
+        assert!(r.phases.rename > Duration::ZERO || r.phases.sync > Duration::ZERO);
     }
 
     /// n8 of the P7 core re-audit: a rebuild under the lock removes the
