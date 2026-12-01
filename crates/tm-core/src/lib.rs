@@ -9,7 +9,8 @@
 //! so does the main-chain append it ends in. The index fold writes through
 //! `tm-index`; each library's fold writes its own 11.17 tables and the Core
 //! writes `head`, `events`, `opaque_events`, `settings`, and `audits`
-//! (rule 6). P7 builds the Core without the static view (item 79, P8).
+//! (rule 6). The static view (item 79; `view`) reads only through the read
+//! interface and is written by `ops::view_export`.
 
 // The 11.12 error shape is fixed and errors are the cold path, as in every
 // other crate; boxing it would buy nothing measurable.
@@ -26,6 +27,7 @@ pub mod settings;
 pub mod stat_cache;
 #[cfg(test)]
 pub(crate) mod testutil;
+pub mod view;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -59,6 +61,8 @@ pub enum Error {
     Index(tm_index::Error),
     /// `DuckDB` refused (the engine facts a verdict records).
     Engine(tm_duckdb::Error),
+    /// A static view template did not render (item 79).
+    Render(String),
 }
 
 /// Alias for results in this crate.
@@ -88,7 +92,7 @@ impl Error {
             Error::Record(e) => e.catalog_code(),
             Error::Files(e) => e.catalog_code(),
             Error::Claims(e) => e.catalog_code(),
-            Error::Io { .. } | Error::Index(_) | Error::Engine(_) => None,
+            Error::Io { .. } | Error::Index(_) | Error::Engine(_) | Error::Render(_) => None,
         }
     }
 
@@ -115,6 +119,7 @@ impl fmt::Display for Error {
             Error::Claims(e) => write!(f, "claims: {e}"),
             Error::Index(e) => write!(f, "index: {e}"),
             Error::Engine(e) => write!(f, "DuckDB: {e}"),
+            Error::Render(e) => write!(f, "render: {e}"),
         }
     }
 }

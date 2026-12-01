@@ -1,0 +1,8 @@
+{#- 11.20 `flags.html`: every open flag grouped by kind. -#}
+<h1>Flags and labels</h1>
+{% if groups.is_empty() %}<p>No open flags and no labels.</p>{% endif %}
+{% for g in groups %}<h2>{{ g.kind }}: {{ g.name }} ({{ g.flags.len() }})</h2>
+<table><thead><tr><th>On</th><th>Reason</th><th>{% if g.kind == "label" %}Permanent{% else %}Clearing action{% endif %}</th></tr></thead><tbody>
+{% for f in g.flags %}<tr><td>{{ f.subject_kind }} {% if let Some(h) = f.subject_href %}<a href="{{ h }}">{{ f.subject }}</a>{% else %}{{ f.subject }}{% endif %}</td><td>{{ f.reason }}</td><td>{{ f.next }}</td></tr>
+{% endfor %}</tbody></table>
+{% endfor %}

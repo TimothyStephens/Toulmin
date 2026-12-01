@@ -31,6 +31,7 @@ pub mod report_check;
 pub mod settings_set;
 pub mod status;
 pub mod table_spec;
+pub mod view_export;
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};

@@ -306,6 +306,7 @@ fn verdict_summary(v: &VerdictRow) -> Value {
         "against": v.against,
         "evidence": v.evidence_outcome,
         "assertion": v.assertion_outcome,
+        "error": v.body.get("error").cloned().unwrap_or(Value::Null),
         "at": v.at,
     })
 }

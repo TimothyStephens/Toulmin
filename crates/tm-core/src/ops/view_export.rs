@@ -1,0 +1,426 @@
+//! `view.export` (section 9's row; 11.20; item 79; D18): `tm view --out
+//! DIR` writes the gate A page set from the read interface alone. `DIR`
+//! must be absent, or empty apart from an `audit/` directory that `tm audit
+//! --out DIR` left (`E8001` otherwise); the pages, the two static files,
+//! and, when `DIR/audit/` lacks them, a copy of the last audit's report
+//! files are written under it. The capability is taken for section 9's
+//! row (reads only); nothing is written to the record.
+
+use std::path::{Path, PathBuf};
+
+use tm_formats::id::{ClaimRef, FileHandle, ReportHandle};
+use tm_owner_cap::OwnerCap;
+
+use crate::ops::Core;
+use crate::view::actions::{ACTIONS_JS, Export, STYLE_CSS};
+use crate::view::{Page, pages};
+use crate::{Code, Error, Result};
+
+/// What `tm view --out DIR` wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// The export directory.
+    pub dir: PathBuf,
+    /// The chain head the pages were exported at.
+    pub chain_head: String,
+    /// When.
+    pub exported_at: String,
+    /// Every page written, relative to `dir`, in the order written.
+    pub pages: Vec<String>,
+    /// The last audit's report files copied into `dir/audit/`, if any.
+    pub audit_copied: Vec<String>,
+}
+
+/// `DIR` is usable: absent, or a directory holding nothing but `audit/`.
+///
+/// # Errors
+/// `E8001` output dir not empty; `Error::Io`.
+pub fn check_dir(dir: &Path) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if !dir.is_dir() {
+        return Err(Error::code(
+            Code::E8001,
+            format!("{} exists and is not a directory", dir.display()),
+        ));
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(dir, e))?;
+        let name = entry.file_name();
+        if name == "audit" && entry.path().is_dir() {
+            continue;
+        }
+        return Err(Error::code(
+            Code::E8001,
+            format!(
+                "{} is not empty ({} is in it); export into an empty directory, or one holding only audit/",
+                dir.display(),
+                name.to_string_lossy()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn write(dir: &Path, rel: &str, text: &str) -> Result<()> {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    std::fs::write(&path, text).map_err(|e| Error::io(&path, e))
+}
+
+fn write_page(dir: &Path, page: &Page, written: &mut Written) -> Result<()> {
+    write(dir, &page.path, &page.html)?;
+    written.pages.push(page.path.clone());
+    Ok(())
+}
+
+/// The handles the index page's calls listed, so the exporter iterates
+/// what the read interface returned and makes no call of its own.
+fn listed<'a>(index: &'a Page, query: &str) -> impl Iterator<Item = &'a serde_json::Value> {
+    index
+        .calls
+        .iter()
+        .find(|c| c.query == query)
+        .and_then(|c| c.result.as_array())
+        .into_iter()
+        .flatten()
+}
+
+/// Copy the last audit's report files (`audit/<hash>.html` and `.json`)
+/// from the record into `DIR/audit/` when they are not there yet (11.20).
+fn copy_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Written) -> Result<()> {
+    let Some(last) = index
+        .calls
+        .iter()
+        .find(|c| c.query == "audit.last")
+        .map(|c| &c.result)
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(());
+    };
+    let Some(html_rel) = last.get("path").and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    let json_rel = html_rel
+        .strip_suffix(".html")
+        .map(|stem| format!("{stem}.json"));
+    for rel in std::iter::once(html_rel.to_owned()).chain(json_rel) {
+        let target = dir.join(&rel);
+        if target.exists() {
+            continue;
+        }
+        let source = core.project.record.root().join(&rel);
+        if !source.is_file() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        std::fs::copy(&source, &target).map_err(|e| Error::io(&target, e))?;
+        written.audit_copied.push(rel);
+    }
+    Ok(())
+}
+
+/// `tm view --out DIR`.
+///
+/// # Errors
+/// `E8001`; the read interface's; `Error::Render`; `Error::Io`.
+pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
+    check_dir(dir)?;
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    let head = core.record().head()?;
+    let export = Export {
+        chain_head: head.last_id.as_str().to_owned(),
+        exported_at: core.at.clone(),
+    };
+    let mut written = Written {
+        dir: dir.to_path_buf(),
+        chain_head: export.chain_head.clone(),
+        exported_at: export.exported_at.clone(),
+        pages: Vec::new(),
+        audit_copied: Vec::new(),
+    };
+    write(dir, "static/style.css", STYLE_CSS)?;
+    write(dir, "static/actions.js", ACTIONS_JS)?;
+    let index = pages::index(core, &export)?;
+    write_page(dir, &index, &mut written)?;
+    write_page(dir, &pages::flags_page(core)?, &mut written)?;
+    write_page(dir, &pages::audit_page(core)?, &mut written)?;
+    let reports: Vec<(ReportHandle, String)> = listed(&index, "reports.list")
+        .filter_map(|r| {
+            Some((
+                ReportHandle::parse(r.get("report")?.as_str()?)?,
+                r.get("path")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    for (report, path) in &reports {
+        write_page(dir, &pages::report(core, *report, path)?, &mut written)?;
+    }
+    let claims: Vec<ClaimRef> = listed(&index, "claims.list")
+        .filter_map(|c| ClaimRef::parse(c.get("ref")?.as_str()?))
+        .collect();
+    for claim_ref in &claims {
+        write_page(dir, &pages::claim(core, *claim_ref, &export)?, &mut written)?;
+    }
+    let files: Vec<FileHandle> = listed(&index, "files.list")
+        .filter_map(|f| FileHandle::parse(f.get("file")?.as_str()?))
+        .collect();
+    for file in &files {
+        write_page(dir, &pages::file(core, *file)?, &mut written)?;
+    }
+    copy_audit_report(core, dir, &index, &mut written)?;
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "a test harness: panics report setup failures"
+    )]
+
+    use std::path::Path;
+
+    use serde_json::{Value, json};
+    use tm_claims::claim::Kind;
+    use tm_files::Registration;
+
+    use super::*;
+    use crate::ops::{claim_add, file_register, report_add, table_spec};
+    use crate::testutil::Fixture;
+
+    const TABLE: &str = "gene_id\tlfc\nG1\t2.5\nG2\t-1.0\nG3\t<b>\n";
+
+    /// A project with a keyed table, a report, a qualitative claim that
+    /// holds, and a quantitative claim whose assertion fails; the table's
+    /// last key holds `<b>` so a cell reaches the pages as text.
+    fn project() -> Fixture {
+        let mut fx = Fixture::init();
+        fx.write("de.tsv", TABLE);
+        fx.write(
+            "report.md",
+            "[Three genes]{.claim ref=C1}. [Two are up]{.claim ref=C2}.\n",
+        );
+        file_register::register(
+            &mut fx.core,
+            &fx.cap,
+            &file_register::Args {
+                path: Path::new("de.tsv"),
+                registration: Registration {
+                    title: "DE *table*".into(),
+                    description: "Fold changes <script>alert(1)</script>".into(),
+                    source: None,
+                },
+                checksums: None,
+                defer_hash: false,
+            },
+        )
+        .unwrap();
+        let draft = json!({
+            "spec": 1, "format": "tsv", "delimiter": "\t", "header": true,
+            "nan": "missing", "inf": "missing", "encoding": "utf-8",
+            "columns": [
+                {"name": "gene_id", "type": "str", "missing": []},
+                {"name": "lfc", "type": "dec", "missing": ["NA"]}
+            ],
+            "key": ["gene_id"]
+        });
+        table_spec::set(&mut fx.core, &fx.cap, "F1", &draft).unwrap();
+        report_add::add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
+        claim_add::add(
+            &mut fx.core,
+            &fx.cap,
+            &claim_add::Args {
+                report: "T1".into(),
+                expected_ref: None,
+                sentence: "Three genes".into(),
+                cited: vec!["F1@v1".into()],
+                steps_file: None,
+                assert_file: None,
+                kind: Kind::Qualitative,
+                qualifiers: Some("in this dataset".into()),
+            },
+        )
+        .unwrap();
+        let steps = fx.write(
+            "steps.json",
+            &json!({
+                "steps": 1, "tables": {"de": "F1@v1"}, "from": "de",
+                "ops": [{"op": "filter", "v": 1, "where": "lfc > 0"}]
+            })
+            .to_string(),
+        );
+        let assert = fx.write(
+            "assert.json",
+            &json!({"assert": 1, "kind": "count", "op": "eq", "expected": {"t": "int", "v": "99"}})
+                .to_string(),
+        );
+        claim_add::add(
+            &mut fx.core,
+            &fx.cap,
+            &claim_add::Args {
+                report: "T1".into(),
+                expected_ref: None,
+                sentence: "Two are up".into(),
+                cited: vec!["F1@v1".into()],
+                steps_file: Some(steps),
+                assert_file: Some(assert),
+                kind: Kind::Quantitative,
+                qualifiers: None,
+            },
+        )
+        .unwrap();
+        fx
+    }
+
+    fn tm_data(html: &str) -> Vec<Value> {
+        let start = html.find("id=\"tm-data\">").unwrap() + "id=\"tm-data\">".len();
+        let end = start + html[start..].find("</script>").unwrap();
+        serde_json::from_str(&html[start..end]).unwrap()
+    }
+
+    fn queries(calls: &[Value]) -> Vec<&str> {
+        calls.iter().map(|c| c["query"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn the_export_writes_the_gate_a_page_set_from_the_read_interface() {
+        let mut fx = project();
+        let out = fx.tmp.path().join("review");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            written.pages,
+            vec![
+                "index.html",
+                "flags.html",
+                "audit.html",
+                "reports/T1.html",
+                "claims/C1.html",
+                "claims/C2.html",
+                "files/F1.html",
+            ]
+        );
+        assert!(out.join("static/style.css").is_file());
+        assert!(out.join("static/actions.js").is_file());
+        assert_eq!(written.audit_copied, Vec::<String>::new());
+
+        // 11.20's query list per page, in call order.
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let calls = tm_data(&index);
+        assert_eq!(
+            queries(&calls),
+            [
+                "files.list",
+                "claims.list",
+                "reports.list",
+                "flags.list",
+                "audit.last",
+                "settings.show"
+            ]
+        );
+        for c in &calls {
+            assert!(
+                c.get("params").is_some() && c.get("result").is_some(),
+                "{c}"
+            );
+        }
+        let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
+        assert_eq!(queries(&tm_data(&report)), ["reports.spans", "claims.list"]);
+        assert_eq!(tm_data(&report)[1]["params"]["report"], "T1");
+        let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
+        assert_eq!(queries(&tm_data(&file)), ["files.show", "claims.list"]);
+        assert_eq!(tm_data(&file)[1]["params"]["cited"], "F1@v1");
+        let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
+        let c2_calls = tm_data(&c2);
+        assert_eq!(
+            queries(&c2_calls),
+            [
+                "claims.show",
+                "claims.evidence",
+                "claims.citing_rows",
+                "claims.history",
+                "files.lineage"
+            ]
+        );
+        assert_eq!(c2_calls[1]["params"]["limit"], 500);
+        let c1 = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+        assert_eq!(
+            queries(&tm_data(&c1)),
+            [
+                "claims.show",
+                "claims.evidence",
+                "claims.history",
+                "files.lineage"
+            ],
+            "a qualitative claim has no key map, so no citing_rows call"
+        );
+    }
+
+    #[test]
+    fn pages_escape_untrusted_text_and_never_show_holds_for_another_outcome() {
+        let mut fx = project();
+        let out = fx.tmp.path().join("review");
+        export(&mut fx.core, &fx.cap, &out).unwrap();
+        let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
+        assert!(file.contains("DE <em>table</em>"), "the title is Markdown");
+        assert!(
+            !file.contains("<script>alert"),
+            "the description is sanitized"
+        );
+        let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
+        assert!(c2.contains("&lt;b&gt;"), "the cell is text");
+        assert!(!c2.contains("<td><b></td>"));
+        assert!(c2.contains("verdict fails"), "the assertion fails");
+        assert!(!c2.contains(">holds<"), "G1: nothing shows holds");
+        assert!(c2.contains("id=\"tm-review\""));
+        assert!(c2.contains("static/actions.js"));
+        assert!(c2.contains("Step 0: the cited table"));
+        assert!(c2.contains("Step 1: filter"));
+        assert!(c2.contains("Keep rows where lfc &gt; 0"), "{c2}");
+        let c1 = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+        assert!(c1.contains("no system check"));
+        assert!(c1.contains(">holds<"), "the evidence of C1 holds");
+        assert!(c1.contains("in this dataset"));
+        // The `tm-data` block of every page holds no raw `<`.
+        for rel in [
+            "index.html",
+            "claims/C1.html",
+            "claims/C2.html",
+            "files/F1.html",
+        ] {
+            let html = std::fs::read_to_string(out.join(rel)).unwrap();
+            let start = html.find("id=\"tm-data\">").unwrap() + "id=\"tm-data\">".len();
+            let end = start + html[start..].find("</script>").unwrap();
+            assert!(!html[start..end].contains('<'), "{rel}");
+        }
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(index.contains("promoted, not reviewed"));
+        assert!(index.contains("assertion fails"));
+        assert!(!index.contains("onclick"));
+    }
+
+    #[test]
+    fn the_output_directory_must_be_empty_apart_from_audit() {
+        let mut fx = project();
+        let out = fx.tmp.path().join("review");
+        std::fs::create_dir_all(out.join("audit")).unwrap();
+        export(&mut fx.core, &fx.cap, &out).unwrap();
+        let again = export(&mut fx.core, &fx.cap, &out).unwrap_err();
+        assert_eq!(again.catalog_code(), Some(Code::E8001));
+        let file = fx.tmp.path().join("afile");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(
+            export(&mut fx.core, &fx.cap, &file)
+                .unwrap_err()
+                .catalog_code(),
+            Some(Code::E8001)
+        );
+    }
+}

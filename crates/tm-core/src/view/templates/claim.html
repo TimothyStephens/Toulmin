@@ -1,0 +1,81 @@
+{#- 11.20 `claims/<ref>.html`: sentence, kind, qualifiers; the steps from step 0, each collapsible; highlighting on the final step; assertion and verdict with version block; flags; reviews; other claims citing these rows; analysis tree; review tick boxes. -#}
+<h1>Claim {{ claim_ref }}</h1>
+<p class="sentence">{{ sentence_html|safe }}</p>
+<table>
+<tr><th>Kind</th><td>{{ kind }}</td></tr>
+<tr><th>State</th><td>{{ state }}</td></tr>
+{% if let Some(q) = qualifiers_html %}<tr><th>Qualifiers</th><td>{{ q|safe }}</td></tr>{% endif %}
+{% if let Some(r) = report %}<tr><th>Report</th><td><a href="{{ r.href }}">{{ r.name }}</a></td></tr>{% endif %}
+{% if let Some(r) = supersedes %}<tr><th>Supersedes</th><td><a href="{{ r.href }}">{{ r.name }}</a></td></tr>{% endif %}
+{% if let Some(r) = superseded_by %}<tr><th>Superseded by</th><td><a href="{{ r.href }}">{{ r.name }}</a></td></tr>{% endif %}
+<tr><th>Cited versions</th><td>{% for v in cited %}<a href="{{ v.href }}">{{ v.name }}</a> {% endfor %}</td></tr>
+<tr><th>Citations</th><td>{% for c in citations %}<div>{{ c }}</div>{% endfor %}</td></tr>
+{% if let Some(a) = assertion_words %}<tr><th>Assertion</th><td>{{ a }}</td></tr>{% endif %}
+<tr><th>Current revision</th><td><code>{{ revision }}</code></td></tr>
+</table>
+
+<h2>Verdict</h2>
+{% if let Some(v) = verdict %}
+<table>
+<tr><th>Evidence exists</th><td>{{ v.evidence_html|safe }}{% if let Some(d) = v.evidence_detail %} <span class="muted">{{ d }}</span>{% endif %}</td></tr>
+<tr><th>Assertion</th><td>{{ v.assertion_html|safe }}{% if let Some(a) = v.assertion_text %} <span class="muted">{{ a }}</span>{% endif %}</td></tr>
+{% if let Some(e) = v.error %}<tr><th>Error</th><td>{{ e }}</td></tr>{% endif %}
+<tr><th>Checked</th><td>{{ v.at }} against {{ v.against }} (event <code>{{ v.event }}</code>)</td></tr>
+{% for p in v.versions %}<tr><th>{{ p.name }}</th><td>{{ p.value }}</td></tr>{% endfor %}
+</table>
+{% if !v.sql.is_empty() %}<details><summary>Generated SQL</summary><pre>{{ v.sql }}</pre></details>{% endif %}
+{% else %}<p>No recorded verdict for the current revision.</p>{% endif %}
+
+<h2>Evidence</h2>
+{% if let Some(e) = evidence_error %}<p class="verdict error">The evidence could not be recomputed: {{ e }}</p>{% endif %}
+{% if steps.is_empty() %}<p>{{ no_steps_text }}</p>{% else %}
+<p class="muted">Each step's table is capped at {{ rows_per_page }} rows (<code>view.rows_per_page</code>); the true row count is stated, and <code>{{ evidence_cmd }}</code> returns the rest. The final step's rows are the cited rows; the rows and columns the assertion names are emphasized.</p>
+{% for s in steps %}<details{% if s.is_final %} open{% endif %}><summary>{{ s.title }}: {{ s.row_count }} rows{% if s.capped %} (first {{ s.shown }} shown){% endif %}</summary>
+{% if let Some(d) = s.description %}<p>{{ d }}</p>{% endif %}
+{{ s.table_html|safe }}
+</details>
+{% endfor %}
+{% if !beyond_cap.is_empty() %}<h3>Rows the assertion names beyond the cap</h3>
+{% for b in beyond_cap %}<p>{{ b.role }}: row {{ b.position }} of {{ b.of }}</p>{{ b.table_html|safe }}{% endfor %}{% endif %}
+{% if let Some(a) = recomputed %}<p class="muted">Recomputed now: assertion {{ a|safe }}.</p>{% endif %}
+{% endif %}
+
+<h2>Flags</h2>
+{% if flags.is_empty() %}<p>None.</p>{% else %}<table><thead><tr><th>Kind</th><th>Name</th><th>Reason</th><th>Clearing action</th></tr></thead><tbody>
+{% for f in flags %}<tr><td>{{ f.kind }}</td><td><span class="flag{% if f.kind == "label" %} label{% endif %}">{{ f.name }}</span></td><td>{{ f.reason }}</td><td>{{ f.next }}</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+
+<h2>Reviews</h2>
+{% if reviews.is_empty() %}<p>No review yet.</p>{% else %}<table><thead><tr><th>At</th><th>Outcome</th><th>Note</th><th>Revision</th></tr></thead><tbody>
+{% for r in reviews %}<tr><td>{{ r.at }}</td><td>{{ r.outcome }}</td><td>{{ r.note_html|safe }}</td><td><code>{{ r.revision }}</code></td></tr>
+{% endfor %}</tbody></table>{% endif %}
+
+<h2>Other claims citing these rows</h2>
+{% if citing.is_empty() %}<p>None.</p>{% else %}<table><thead><tr><th>Row</th><th>Claims</th></tr></thead><tbody>
+{% for c in citing %}<tr><td>{{ c.key }}</td><td>{% for l in c.claims %}<a href="{{ l.href }}">{{ l.claim_ref }}</a> <span class="muted">({{ l.state }})</span> {{ l.sentence_html|safe }}<br>{% endfor %}</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+
+<h2>Analysis tree</h2>
+{% for t in trees %}<div class="tree"><p>{{ t.version }}</p><ul>{% for n in t.nodes %}<li>{{ n.kind }}: <a href="{{ n.href }}">{{ n.name }}</a> <code>{{ n.fingerprint }}</code>{% for l in n.labels %} <span class="flag label">{{ l }}</span>{% endfor %}</li>{% endfor %}</ul></div>
+{% endfor %}
+
+<h2>History</h2>
+<table><thead><tr><th>Seq</th><th>Event</th><th>At</th><th>ID</th></tr></thead><tbody>
+{% for h in history %}<tr><td>{{ h.seq }}</td><td>{{ h.ty }}</td><td>{{ h.at }}</td><td><code>{{ h.event }}</code></td></tr>
+{% endfor %}</tbody></table>
+<details><summary>Revisions ({{ revisions.len() }})</summary><table><thead><tr><th>At</th><th>Sentence</th><th>Event</th></tr></thead><tbody>
+{% for r in revisions %}<tr><td>{{ r.at }}</td><td>{{ r.sentence_html|safe }}</td><td><code>{{ r.event }}</code></td></tr>
+{% endfor %}</tbody></table></details>
+
+<h2>Review</h2>
+<form class="tm-review" data-ref="{{ claim_ref }}" data-revision="{{ revision }}">
+<fieldset><legend>Tick an outcome; the file holds every tick made against this export</legend>
+<label><input type="radio" name="outcome" value=""> no review</label>
+<label><input type="radio" name="outcome" value="confirmed"> confirm</label>
+<label><input type="radio" name="outcome" value="disputed"> dispute</label>
+<label><input type="radio" name="outcome" value="question"> question</label>
+<br><label>Note <input type="text" name="note" maxlength="2000"></label>
+<p><button type="button" id="tm-download">Download actions.json (<span id="tm-count">0</span> items)</button> <button type="button" id="tm-clear">Clear every tick</button></p>
+<p class="muted">Then run <code>tm apply actions.json</code>.</p>
+</fieldset>
+</form>
