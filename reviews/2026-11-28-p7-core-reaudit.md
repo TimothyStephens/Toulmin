@@ -300,3 +300,171 @@ Ready to send:
 >
 > Do not run `cargo test -p tm-core` in the sandbox (DuckDB); say what you
 > could not run. Do not touch `conformance/`.
+
+## Addendum
+
+Reviewer session, 2026-12-01. Scope: the eight commits after this re-audit,
+`bdb98d6..HEAD` (aada50a to 6add0f2), against the owner's rulings on m9, n8,
+n9, n10, n11, and the index bench. Per the request I ran no tests, no
+build, and no bench; the owner reports the workspace tests, clippy, and CI
+passed, and that is recorded here **as reported by the owner**. What I ran
+was `git log`, `git show`, `git diff`, greps, and `scripts/ci/spec-drift.sh`
+(a document check, not a test; see the spec line below).
+
+- **m9, fixed as ruled.** [Certain] `Core::lock` (`ops/mod.rs:180-189`) is
+  `record.lock(..)?` then `Locked::new(self, cap, lock)` with nothing between;
+  `Locked::new` (`:262-282`) builds the `Locked` (`committed: false`, an
+  empty `ReadIn`) as its first statement, and `index::sync` and `read_in`
+  run through it, so each `?` drops a `Locked`, whose `Drop` (`:374-384`)
+  calls `commit_queued_alone`; `lock.break` (`ops/lock.rs:29-31`) has only an
+  infallible `taken_over().cloned()` between the Record's lock and the same
+  constructor. Two tests in `locked_tests.rs:104-158` (index `head` dropped;
+  a `#[cfg(test)]` read-in hook) count the event on the Record, not the
+  index (`testutil.rs:63-71`), so the first test's broken index does not
+  mask the result. Item 75 (aada50a) now names both steps and calls a panic a
+  crash. Written, not run (DuckDB). One path remains, inside the Record, not
+  the Core: n12 below.
+- **n8, fixed as ruled.** [Certain] `rebuild_into_side_file`
+  (`index/mod.rs:311-357`) sweeps `<index>.rebuild-*` only when its
+  `MainLock` is `Held`; the three `Held` callers are `Locked::new`,
+  `Locked::commit`, and `claim_add::allocate`, each on a `Locked` whose
+  `lock` is `Some`, so the lock is held first; the `NotHeld` callers are
+  `Core::with_project`, `project_init::attach`, and the bench example. Every
+  failure before the rename, and a failed rename, remove the side file
+  (`:321-348`). 3.4 and `docs/spec/record.md` (3f8d643) state it. Can the
+  sweep delete a side file another live process is writing? Yes, in one
+  case: another command's rebuild on open, outside the lock (3.4's
+  integrity or missing-head case). The decisions entry (15abcee) says so and
+  accepts it; the other rebuild fails at its `fsync_path(&side)` (the path is
+  gone; the fd writes to an unlinked inode) with the old index intact, and
+  that command reports an I/O error. 3.4 does not say this: n13 below.
+- **n9, done as ruled.** [Certain] 6e972d7's entry says what 80c5f93 changed,
+  why (the NFS `paused_holder_is_fenced_out_nfs` failure), and that 3.1's
+  two-reads rule stands; the code it describes is what `lock.rs:388-440`
+  does today (one `Instant::now()` per poll, `start` and `since` from the
+  first read), and `LockOptions::wait`'s doc (`lock.rs:30-33`) says where the
+  wait is measured from.
+- **n10, done as ruled.** [Certain] 588234d: section 9's `table.spec` row and
+  the read-interface row list `E6001` with the condition; item 73 says a
+  repository with no `.toulmin/project.json` is `E2004` with the `tm init`
+  message, which `project.rs:301` prints. Decisions entry present. The
+  catalog and `docs/errors.md` are untouched in the range.
+- **n11, declined as ruled.** [Certain] f535ebc: the three guards keep their
+  codes; each comment names the earlier check, and the checks are as
+  stated: `Version::next` (`tm-files/src/version.rs:297-308`) returns `None`
+  only when `previous` is `Some`, so `file_register.rs` (`previous` is
+  `None`) never sees it and `file_hash.rs`'s no-change branch always has
+  `previous`; `REVIEW_OUTCOMES` (`action_file.rs:30`) and
+  `ReviewOutcome::parse` (`tm-claims/src/reviews.rs:39-46`) are the same three
+  strings. Decisions entry present.
+- **Bench, the design.** [Certain] Five places: 3.4 (`:307`) states the
+  budget and names no place; the Risks row (`:1273`) says "measured in CI on a
+  generated chain"; the Verification Plan row (`:1399`) says "CI on a
+  generated chain" with the target "on a laptop-class disk"; the budget
+  table (`:1623`) says "on the CI runner class named in the script"; the P7
+  phase row (`:1452`) names `scripts/ci/bench-index.sh`. Every place that
+  names a method names CI, and the script names the runner class
+  (`ubuntu-24.04`, 4 vCPU) and says the laptop-class disk is the reference
+  the runner's SSD meets. The owner's reading is the design's. The host VM is
+  not characterised in the entry (disk class, vCPU), so nothing says whether
+  it is laptop-class; its generation ran 3.8 times slower than CI's and its
+  rebuild 2.4 times, which fits a slower machine overall, not a slower disk
+  alone. Not a design question for P7: the P8 row is where the figure goes.
+- **Bench, the gate.** [Certain] The `bench-index` job (`ci.yml:333-342`) has
+  no `continue-on-error` and no `if`; the script runs under
+  `set -euo pipefail`, its only no-op guard is the example's absence (present
+  since P7), and it exits 1 over the limit (`bench-index.sh:36-37`). One
+  qualification: the workflow's triggers (`ci.yml:15-21`) are `push` to
+  `main`, `pull_request` to `main`, the weekly schedule, and
+  `workflow_dispatch`, so a push to `p7-core` runs no job; the run the entry
+  cites (46549957643 at f535ebc) was therefore a dispatch or a pull request
+  to `main`. I could not check which: no `gh` in the sandbox, and the remote
+  is a local path. The job is a real gate on `main` and on every pull request
+  into it; on a phase branch it runs only when asked.
+- **Bench, the P8 row.** [Certain] `runbook-to-p1.md:157` names the five
+  phases to time, the `TM_BENCH_CHAIN` directory reuse, the figures and
+  their commit and run, and the threshold (reduce the cost only if CI's
+  margin falls below 25 percent; 54 percent now, which the figures give:
+  1 - 27.35/60). Enough to act on. The decisions entry (6add0f2) carries the
+  same, both figure sets, the pragmas in force, and the unmeasured cause.
+- **Design before code.** [Certain, `git log --reverse`] aada50a (item 75,
+  20:18:57) before 40ed842 (20:20:19); 3f8d643 (3.4, 20:20:32) before
+  15abcee (20:22:02). 588234d, 6e972d7, and 6add0f2 are documents only;
+  f535ebc adds comments and a decisions entry and depends on no design edit.
+- **Spec mirror.** [Certain] `scripts/ci/spec-drift.sh`: the four `docs/spec/`
+  files match their sections (record.md carries the new 3.4 sentences). Its
+  last check, `docs/errors.md` against the build's output, did not run here
+  (it needs `TM_ERRORS_OUT` from a build); `docs/errors.md` is not in the
+  range's diff.
+- **Files touched since the re-audit.** [Certain, `git diff --stat
+  bdb98d6..HEAD`] Fourteen, each explained by a ruling: `ops/mod.rs`,
+  `ops/locked_tests.rs`, `ops/read_in.rs` (m9); `index/mod.rs` (m9's
+  `pub(crate)` and n8); `examples/index-rebuild.rs`, `ops/claim_add.rs`,
+  `ops/project_init.rs` (n8's `MainLock` argument, nothing else); `ops/apply.rs`,
+  `ops/file_hash.rs`, `ops/file_register.rs` (n11 comments only);
+  `docs/decisions.md` (six entries); `docs/design/toulmin_v1_design.md`
+  (item 75, 3.4, section 9 rows, item 73); `docs/spec/record.md` (3.4 mirror);
+  `docs/design/runbook-to-p1.md` (the P8 row). None unexplained.
+- **Conformance.** [Certain] `git diff --stat dc8ce89..HEAD -- conformance`
+  is empty.
+- **Tests.** Not run here, per the request. The owner reports the workspace
+  tests, clippy, and CI passed; recorded as reported by the owner. The m9
+  and n8 tests are written and, per their decisions entries, not run in the
+  sandbox (DuckDB); `cargo check --all-targets` and `cargo fmt --check` ran
+  there.
+
+### New, neither blocking
+
+- **n12 (Nit).** [Certain] `Record::finish_lock` (`tm-record/src/lock.rs:
+  524-549`) has one fallible step after the epoch write and the truncation:
+  the heartbeat thread's `spawn(..).map_err(cleanup)?`. On that failure
+  (`EAGAIN`: thread or memory limit) `cleanup` removes the lock file, no
+  `Lock` and no `Locked` exists, and the truncation and the epoch increment
+  are recorded by nothing. This is the one path left between the Record's
+  truncation and a value whose drop commits the queue; it is in the Record,
+  not the Core, and the m9 ruling did not reach it. Resource exhaustion at
+  that instant is as rare as a crash and item 75's wording ("a panic is a
+  crash") nearly covers it, but it is an error return, not a panic. Fix for
+  P8, two choices: spawn the heartbeat thread before the `HEAD` write (the
+  lock file already holds the holder, so the heartbeat may start; `cleanup`
+  then also stops the thread), or add to 3.1 or item 75 that a failure to
+  start the heartbeat is treated as a crash.
+- **n13 (Nit).** [Certain] 3.4's new sentence gives the reason the open-time
+  rebuild does not sweep ("another command may be writing one") but does not
+  say that the locked sweep can still unlink the side file of an open-time
+  rebuild in progress, or what follows (that rebuild fails at its sync with
+  the old index intact; the command reports an I/O error; the next command
+  rebuilds). The decisions entry says both. One clause in 3.4, mirrored into
+  `docs/spec/record.md`.
+
+### Verdict
+
+**Merge.** m9, n8, n9, n10 are closed as ruled; n11 is declined as ruled with
+the comments in place; the bench ruling matches the design's five sentences
+and the CI job is an unconditional, failing gate within a workflow that runs
+on `main` and on pull requests into it. The two new Nits (n12, n13) are a
+Record-side path resource exhaustion alone reaches and one missing clause in
+3.4; neither blocks.
+
+### Builder prompt
+
+Ready to send:
+
+> Follow-ups from the 2026-12-01 addendum to
+> reviews/2026-11-28-p7-core-reaudit.md (merge; two Nits). Design first,
+> one decisions.md entry per item, in the same commit as its code.
+>
+> 1. n12: `Record::finish_lock` (`tm-record/src/lock.rs`) spawns the
+>    heartbeat thread after the `HEAD` write and `truncate_torn_tail`; a
+>    spawn failure runs `cleanup`, removes the lock file, and loses both
+>    facts. Either spawn the thread before the `HEAD` write (and make
+>    `cleanup` stop it), or add to 3.1 or item 75 that a failure to start
+>    the heartbeat is a crash, not an error path. Owner picks.
+> 2. n13: add to 3.4, mirrored in `docs/spec/record.md`, that a rebuild
+>    under the lock can remove the side file of an open-time rebuild in
+>    progress, which then fails at its sync with the old index intact and
+>    is retried by the next command (the words of the 15abcee decisions
+>    entry).
+>
+> Do not run `cargo test -p tm-core` in the sandbox (DuckDB); say what you
+> could not run. Do not touch `conformance/`.
