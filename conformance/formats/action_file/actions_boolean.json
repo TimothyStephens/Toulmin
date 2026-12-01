@@ -1,0 +1,13 @@
+{
+  "description": "actions written as a boolean is not an integer",
+  "input": {
+    "actions": true,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": []
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/actions"
+  }
+}

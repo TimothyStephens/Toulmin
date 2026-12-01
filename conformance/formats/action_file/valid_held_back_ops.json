@@ -1,0 +1,28 @@
+{
+  "description": "draft.promote and run.approve items are read as their op alone; their members are gate B's and not checked",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "draft.promote",
+        "targets": [
+          "S4.12@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+        ],
+        "allow_unapproved": false
+      },
+      {
+        "op": "run.approve",
+        "code_version": "sha256:ff"
+      }
+    ]
+  },
+  "expect": {
+    "valid": true,
+    "items": [
+      "draft.promote",
+      "run.approve"
+    ]
+  }
+}

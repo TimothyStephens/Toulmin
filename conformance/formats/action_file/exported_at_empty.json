@@ -1,0 +1,13 @@
+{
+  "description": "exported_at is empty",
+  "input": {
+    "actions": 1,
+    "exported_at": "",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": []
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/exported_at"
+  }
+}

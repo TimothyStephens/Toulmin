@@ -14,6 +14,7 @@ optional `TM_ERROR_LOG` append when an error is constructed.
 | `parse_spec` | 11.7 | Parse spec schema and fingerprint; `E3103`, `E3104`, `E3105` |
 | `steps`, `expr` | 11.8, 11.18.1, 11.18.2, 11.18.4 | Ops, expression parser and `{expr}` serializer, column and type checks; `E6002`, `E6004`, `E6005`, `E6006` |
 | `assertion` | 11.9, 11.18.3 | Assertion schema and comparison rules |
+| `action_file` | 11.15 | The action file's gate A half: the shape and a `claim.review` item in full; `E8103` |
 | `citation` | 11.23 | Citation objects and the CLI spelling; `E6007` |
 | `errors` | 11.12 | The catalog (`src/catalog.rs`) and error values |
 | `version` | 11.11 | Version constants and the reader policy |
@@ -50,6 +51,7 @@ applies).
 | `expr/` | `input`: expression string; `columns`: column name to spec type | `{"render","type"}` (`type` `null` for an untyped `missing`) or `{"code","field"}` |
 | `parse_spec/` | `input`: an 11.7 spec; optionally `header`: a file's column names | `{"valid": true, "fingerprint"}`; with `header`, `{"valid": true}` or `{"code","field"}` from the header check; or `{"code","field"}` |
 | `citations/` | `case: "json"` with `input` an 11.23 object; or `case: "cli"` with `input` the CLI spelling and `spec` a parse spec or `null` | `json`: `{"valid": true}` (the object round-trips) or `{"code","field"}`; `cli`: `{"citation": <object>}` or `{"code": "E6007", "field": null}` |
+| `action_file/` | `input`: an 11.15 action file as parsed JSON (item 19a's gate A half) | `{"valid": true, "items"}` with `items` the ops read in order (a held-back op as its `op` alone), or `{"code","field"}`; `reference/formats/action_file.py` gives the same answer |
 | `assertions/schema/` | `input`: an assertion; optionally `table`: `{"columns": [[name, type], ...], "key": [names]}`, the final table's schema | `{"valid": true}` or `{"code","field"}`; with `table`, the 11.9 schema check runs after the shape check |
 | `conformance/checker/assertions/eval/<name>/` (item 92, not read by this crate's tests) | `case.json`: `description`, `input` (an assertion), `observed` | `observed.p1.json`: `{"outcome"}` or `{"code","field"}`, the P1 Rust outcome, kept for comparison only; `expected.json` is written at P4 by the independent session |
 
