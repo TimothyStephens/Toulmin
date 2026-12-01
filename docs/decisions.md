@@ -1814,3 +1814,30 @@ No further mismatch found.
 ## 2026-11-30 P7 re-audit n11: the three unreachable guards stay as error returns, each with the check that makes it unreachable
 
 **What.** Owner ruling 5 on reviews/2026-11-28-p7-core-reaudit.md n11 declines the proposed `unreachable!` or internal-error wording: the three guards for states the code cannot reach stay as the error returns they are, since an error fails more safely than a panic inside a locked command (a panic drops the `Locked` without the queued events' batch; item 75). Each now carries a comment naming the earlier check that makes it unreachable: `file_register.rs`'s `E3203` "a first version always exists" (`Version::next` is `None` only when the candidate has `previous`'s fingerprint, and `previous` is `None` there); `file_hash.rs`'s `E3203` "no version and no change" (the same rule, so `previous` is `Some` on the no-change branch); `apply.rs`'s `E8103` for an outcome `ReviewOutcome::parse` rejects (`ActionFile::from_json` accepted the item, and it admits only `REVIEW_OUTCOMES`, the same three values). Codes and messages are unchanged; no test changes.
+
+## 2026-12-01 P7: the 60 s index rebuild budget is measured by the CI job; the host figure does not block P7
+
+**What.** Owner ruling: the 60 s budget for a full rebuild at one million events (3.4; NFR Budgets) is measured by CI's `bench-index` job, as the design states: the Risks row says the folds "are measured in CI on a generated chain; the budget is a gate A exit criterion", the Verification Plan's index rebuild row says "CI on a generated chain; gate A exit criterion", and its budget table says "Under 60 s on the CI runner class named in the script", which `scripts/ci/bench-index.sh` names as GitHub-hosted `ubuntu-24.04`. The job has no `continue-on-error` and no `if`, and the script exits 1 above the limit, so a green job proves the budget was met. It passed on `p7-core` at f535ebc (run 46549957643). The owner's host VM, at the same commit, is over the budget; that figure does not block P7. Runbook section 6 gains a P8 row: `index-rebuild` prints the time of each phase (carrying `stat_cache` and `spans`, the record scan, the fold, the sync, the rename), `bench-index.sh` reuses a chain when `TM_BENCH_CHAIN` names a directory, and the per-event cost is reduced only if CI's margin under the budget falls below 25 percent; it is 54 percent now. No code change.
+
+**Figures.** CI, `ubuntu-24.04`, 4 vCPU:
+
+```
+gen-chain: 1000000 events in 10001 batches, 7 segments, 536.8 s
+index-rebuild: 1000000 events folded in 27.27s
+bench-index: 1000000 events rebuilt in 27.35s (limit 60s)
+```
+
+The owner's host VM, same commit:
+
+```
+gen-chain: 1000000 events in 10001 batches, 7 segments, 2052.0 s
+index-rebuild: 1000000 events folded in 62.75s
+bench-index: 1000000 events rebuilt in 64.49s (limit 60s)
+FAIL: over budget
+```
+
+The host is 2.4 times slower than CI on the rebuild.
+
+**Pragmas in force.** The side-file connection (`index/mod.rs`, `rebuild_into_side_file`) replays with `PRAGMA journal_mode = MEMORY` and `PRAGMA synchronous = OFF`, set after the carry and restored to `DELETE` and `FULL` before the `fsync` (the 2026-11-28 host-run and m8 entries), and `tm-index` prepares statements through `prepare_cached`. So the cost is not per-batch sync and not statement parsing.
+
+**Unmeasured.** The cause of the per-event cost, about 27 microseconds in CI and 63 on the host, is unmeasured: nothing times the phases apart. The candidates are the record scan's per-line parse and the fold's statements (four per `file.registered` event, in one transaction per main-chain batch). The P8 row's instrumentation is what measures it.
