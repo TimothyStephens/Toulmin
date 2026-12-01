@@ -27,9 +27,10 @@ pub struct LockOptions {
     /// `lock.takeover_seconds` (default 300 s, OQ2): a heartbeat unchanged
     /// for this long allows a takeover.
     pub takeover: Duration,
-    /// How long to wait for a live holder before giving up with `E2201`;
-    /// `None` waits as long as the holder is alive and takes over when it
-    /// goes stale (an automatic takeover, 3.1).
+    /// How long to wait for a live holder before giving up with `E2201`,
+    /// measured from the first read of the holder (as the takeover timeout
+    /// is, 3.1); `None` waits as long as the holder is alive and takes over
+    /// when it goes stale (an automatic takeover, 3.1).
     pub wait: Option<Duration>,
     /// How often to re-read the lock while waiting.
     pub poll: Duration,
@@ -386,7 +387,10 @@ impl Record {
         self.writable()?;
         let main = self.main_dir();
         let path = main.join("lock");
-        let start = Instant::now();
+        // The wait budget runs from the first read of a holder, as the
+        // takeover timeout does: on a slow mount the call's own first read
+        // must not eat into it.
+        let mut start: Option<Instant> = None;
         let mut observed: Option<(Vec<u8>, Instant)> = None;
         let mut taken_over: Option<LockHolder> = None;
         loop {
@@ -403,15 +407,19 @@ impl Record {
             // this acquisition's takeover.
             taken_over = None;
             let holder = parse_holder(&raw);
+            // One clock reading per poll: a holder unchanged since the first
+            // read reaches the takeover before it exhausts a wait of one
+            // takeover period plus one poll (`break_lock`).
+            let now = Instant::now();
+            let start = *start.get_or_insert(now);
             let since = match &observed {
                 Some((prev, since)) if *prev == raw => *since,
                 _ => {
-                    let now = Instant::now();
                     observed = Some((raw.clone(), now));
                     now
                 }
             };
-            let unchanged_for = since.elapsed();
+            let unchanged_for = now.duration_since(since);
             if unchanged_for >= opts.takeover {
                 // Stale. Break it only if it is still exactly what we observed,
                 // by renaming it aside: exactly one waiter wins the rename.
@@ -429,7 +437,7 @@ impl Record {
             }
             on_wait(&holder, opts.takeover.saturating_sub(unchanged_for));
             if let Some(wait) = opts.wait
-                && start.elapsed() >= wait
+                && now.duration_since(start) >= wait
             {
                 return Err(Error::code(
                     Code::E2201,

@@ -1612,3 +1612,232 @@ No other `int()` call in the two directories takes text (`ops._is_int` is an `is
 ## 2026-11-24 P7 review nit 3: AMBIGUITIES 39 and 43 keep the case writer's wording
 
 **What.** Owner ruling, 2026-11-24, on nit 3 of reviews/2026-11-24-p7-context.md: `conformance/checker/cases/AMBIGUITIES.md` items 39 and 43 end "Superseded by the decimal128 context (Emax 6144, Emin -6143)", and the review noted that only their numbers are superseded, since 39's reading (quantize exactly) still holds for `9.9e6144` and 43's reading (the scale is the General Decimal Arithmetic exponent) is the 11.18.2 Precision row's rule. The wording stays as the case writer wrote it; no change. The file belongs to the independent case writer, as the AMBIGUITIES 44 entry above records, and the review itself said there is nothing for the builder to do.
+
+## 2026-11-27 P7: owner ruling 2, three ruling-specified exceptions to the `reference/` no-edit rule (the p7-context review's second addendum)
+
+**What.** The three P7 core rows the P7 review's second addendum added to `docs/design/runbook-to-p1.md` section 6, each a change to `reference/` under a ruling-specified exception to its no-edit rule, as for D2, D5, D19, D20, and D22, in one commit:
+- `reference/checker/typed_values.py` imports `_decimal` before `decimal` and exits with a message naming the requirement when it is absent: the pure-Python `_pydecimal` fallback converts coefficients with `int()` and fails at CPython's int-string limit (4,300 digits), while ruling 56 puts values of up to 6,145 digits in range. `typed_values` is the module that defines the context and is imported by every entry point (`refcheck.py`, `validate.py`), so the check runs once at start.
+- `reference/checker/refcheck.py` loads `expected.json` with `json.loads(text, parse_int=canonical_json._parse_int)`, which checks a bare integer's digit count on the text before `int()` (the 2026-11-24 `E1001` entry), so an integer of more than 4,300 digits is `E1001` and not `ValueError`. Unreachable from a well-formed file, whose bare integers are canonical JSON within 2^53-1.
+- `reference/formats/canonical_json.py`'s `_serialize` formats the out-of-range integer in its `E1001` message through `_int_text`, the same rule as the checker's `typed_values.int_text` (`str(n)` below 10^4000, else `str(Decimal(n))`, exact and not bound by the limit), shortened by `_short`; a direct caller passing an int of more than 4,300 digits now gets `E1001` instead of `ValueError`. `canonical_json` imports `Decimal` for this and nothing else; it does not import the checker package.
+
+No other behaviour in `reference/` changes.
+
+**Checked.** `python3 -I reference/formats/test_formats.py` passes (5 tests); `validate.py --check` over `conformance/formats/steps/invalid/`, `steps/valid/`, and `assertions/schema/` reports 77 of 77; `refcheck.py --check` passes on all 167 directories under `conformance/checker/cases/`, `conformance/checker/assertions/eval/`, and `crates/tm-checker/tests/cases/`. `canonical({"a": 10**5000})` is `E1001` with the number shortened to its first 20 characters and its length.
+
+## 2026-11-27 P7: the Core's gap decisions made in code, and what the sandbox could not run
+
+**What.** `tm-core` (items 72 to 78, 80, 81) is built against the design as edited on 2026-11-27 (4055a76, dbbdcb6). Where a row said nothing, the code chose, each choice listed here (rule 2 of the P7 brief) and reported for a ruling where it picks a code the design does not list:
+- `tm init` on a directory with no `.git` is refused with `E2002` and a message naming the reason; the Assumptions table says `tm init` refuses when the project is not a repository and gives no code, and `E2002` is the init row's nearest. Reported.
+- `claim.retract`, `claim.supersede`, and `claim.update_text` on a claim already retracted or superseded are refused with `E6201` and a message naming the state (item 70 makes the two states final; section 9 lists only `E6201` for these rows). Reported.
+- `tm audit --since ID` naming an event that is not an `audit.completed` on the chain is `E6201`. Reported.
+- `tm apply` on an action file that is I-JSON but not of 11.15's shape, or whose item is anything but a well-formed `claim.review`, is `E8102` (11.20's code for a promote or approve item); `E8101` covers a `chain_head` not on the chain as well as a target revised since the export.
+- `login_node.pattern` (gate C) is accepted as any non-empty string: the workspace has no regex crate (D24) and nothing reads the setting before gate C, whose reader validates it. The other 11.19 validations are implemented, `manifest.ignore` through `tm-fsfacts`' `Excludes` and `files.agent_denied` through Files' input-path rule.
+- `AGENTBOX_AGENT`'s value is returned with the detected `src` facts for the command's output (the `possibly agent-issued` label) and is not stored: 11.2's `src` has no slot for it (item 72's wording).
+- A `stat_cache` row with a snapshot and no fingerprint records an unconfirmed observation (item 30's `Unconfirmed`), the source of the `possibly changed (unconfirmed)` flag; a row with a `NULL` snapshot records an absent path (11.17).
+- `tm status --refresh` ignores the cache's snapshots, so every registered input is decided as new; `--hash` scans in item 30's `Run` context, so a stat-changed file above `hashing.inline_threshold` is hashed instead of left unconfirmed. A `metadata_only` hand edit (same table by key) is detected only when the identity has a parse spec and the previous version is in the parse cache.
+- `checker.describe_steps` renders the 11.18.4 descriptions with row counts 0, since it has no data; `checker.preview_steps` runs the Checker with the trivially true assertion `count >= 0` and reports the step tables and any error, not the assertion.
+- `files.rows` returns rows in key order (11.18.2 Initial order), each with its 0-based position, and takes a key list or a position range; the range form serves "with neighbors".
+- `file.keep` above `keep.warn_mib` returns a needs-confirmation result unless the caller confirms (the prompt is the CLI's, 5.5); `keep.budget_mib` is compared with the kept versions' sizes plus this one's.
+- `claim.review` records the fingerprint of the report file on disk; a claim whose report is not registered (not reachable in gate A) records the fingerprint of empty bytes.
+- `index::open` removes and recreates a database that fails `PRAGMA integrity_check` (3.4's "triggers a rebuild"), and `sync` rebuilds when the recorded head is not on the chain, is ahead of it, or carries another `schema_version`.
+- Ref allocation confirms the index against the chain by scanning the chain's `claim.added` events (item 64), once per `claim add`.
+- `claim.add` makes section 9's refusals before the lock in this order: citability (`E6001`), a `cells` key absent at add time (`E6003`), a `page` citation on a file without a page tree (`E3302`), then `tm-checker`'s `rules::validate` for the first 11.8 or 11.9 error; the Checker's own verdict `error` is reserved for what those checks cannot see.
+- `files.lineage` returns the registered input as the only node and no edges (the gate A tree stub of the exit criteria).
+- The Checker's `versions.duckdb` for a claim it does not run comes from opening `tm-duckdb` once for its facts (11.16 as edited).
+
+**Also.** `tm-files`' fold sets `files.restored` (item 51) and its fold test's schema gains the column; `tm-claims`' fold clears `promoted, not reviewed` on `claim.retracted` and `claim.superseded` (item 70) and `tests/claims.rs` asserts it. `scripts/ci/bench-index.sh` builds `tm-record`'s `gen-chain` example and `tm-core`'s `index-rebuild` example (item 8).
+
+**Unverified in the sandbox.** Every test binary of `tm-core` links DuckDB (through `tm-checker` and `tm-files`), which the sandbox cannot link; `cargo check -p tm-core --all-targets --locked` is the check that ran. `cargo test -p tm-core`, `cargo test -p tm-files`, `bench-index.sh`'s 60 s budget (the fold runs about five prepared-per-call statements per event through `tm-index`), and the scenario behaviour of every operation over `fixtures/` are the owner's to run on the host.
+
+## 2026-11-27 P7 follow-up: codes used only for their catalog condition; describe_steps shows no count
+
+**What.** Owner ruling on the P7 report's four codes chosen in code (the entry above): a code is used only for the condition its catalog row states. None of the four rows stated the condition, so four codes are added, each the next free number in the hundreds block of its operation, written into section 9 and the catalog (125fa03, this commit), with `docs/errors.md` regenerated:
+- `E2009` project root not a git repository: `tm init` on a directory with no `.git` (was `E2002`, whose row is "record path inside repository").
+- `E6202` claim retracted or superseded: `claim.update_text`, `claim.retract`, and `claim.supersede` on a claim in one of item 70's final states, one code for all three (was `E6201`, "unknown ref", though the ref is known).
+- `E7201` unknown audit: `tm audit --since` naming no `audit.completed` (`LAST` before the first audit, or an ID that is not one). `--since` takes an event ID, not a claim ref, so `E6201` did not fit. The audit row had no block of its own in 11.12's core digit (`E70xx` is settings, `E71xx` sessions), so `E72xx` opens for audit; a decision the design did not make, logged here.
+- `E8103` malformed action file: an action file that is I-JSON but not of 11.15's shape, or an item that is not a well-formed instance of its `op`. `tm-formats` holds no validator for the action file (only `version::ACTIONS`), so there was no code to pass through. `E8102` now covers only an item whose `op` is `draft.promote` or `run.approve`, the 11.15 actions gate A does not apply (11.20).
+
+The two read-interface items:
+- `checker.describe_steps` rendered the 11.18.4 descriptions with counts of 0 it had not computed. Its output reaches the owner through `tm table describe --steps FILE` (item 83) and a session through the MCP `query` tool (section 10, Agent: Yes), so it now renders no count: section 10 and item 56 define the count-free form (the template's text before the `;` that precedes the counts, closed with the period), `tm-checker`'s `describe` is split into a head and a count clause so `describe` is unchanged byte for byte and `describe_without_counts` shares its head, and `read/checker.rs` calls the latter.
+- `checker.preview_steps` returns `steps` (each step's op, description, columns, key, rows capped at `limit`, and true `row_count`), `error` (the Checker's error when one stopped the run, else null), and `limit`. It returns no verdict and no assertion outcome: the `count >= 0` stand-in exists only because the Checker's request type requires an assertion, and its result is dropped. No change; the doc comment now says so.
+
+**Not reopened.** `E8101` still covers a `chain_head` that is not on the chain as well as a target revised since the export; the ruling named four cases and this is not one of them, so it is reported, not changed.
+
+**Unverified in the sandbox.** As in the entry above: `tm-core`'s and `tm-checker`'s tests (the new `with_and_without_counts` test included) link DuckDB. `cargo check -p tm-core --all-targets --locked`, `cargo test -p tm-formats --locked`, `cargo fmt --all --check`, and spec-drift ran.
+
+## 2026-11-28 P7 host run: the rebuild's statement path, and the clippy list
+
+**What.** The host's `scripts/ci/bench-index.sh` rebuilt the million-event chain in 67 s against the 60 s budget (item 8; gate A exit criterion), and `cargo clippy --workspace --all-targets -- -D warnings` listed 31 findings in `tm-core`, which the sandbox cannot run clippy over at the workspace shape. Two changes the design does not speak to, made in this commit:
+- `tm-index` prepares statements through `rusqlite`'s per-connection statement cache (`prepare_cached`, capacity 64) instead of parsing each statement on every call. The fold runs four statements per `file.registered` event (two idempotence lookups, the `files` row, the `events` row), so a replay parsed each of them a million times. Measured outside the repository on the sandbox's disk with the fold's exact statement pattern, 200,000 events in 100-event batches: 10.5 s with per-call `prepare`, 4.7 s cached, 2.8 s cached with the rebuild pragmas below. The design says nothing about statement preparation; `IndexTx`'s API is unchanged.
+- `index::rebuild` sets `PRAGMA journal_mode = MEMORY` and `PRAGMA synchronous = OFF` for the replay and restores `DELETE` and `FULL` afterwards, whether the replay succeeded or not. The index is derived and replayable (3.4), and a rebuild cut short by a crash leaves a file that the next `index::open` finds failing `integrity_check` and recreates, so the replay needs no durability of its own. Catch-up folds (`sync` after a batch) keep the default journal and `synchronous`.
+
+The clippy list: three `struct_field_names` findings are allowed with the reason that the field mirrors a design key (`Source.source` for 11.2's `src.source`, `Report.report_hash` for `audit.completed`'s and section 10's name, `Project.project_id` for project.json's and the binding's key); `Added.added` is renamed `event` (the `claim.added` event) beside `checked_event`; `add_locked`'s eight arguments are allowed with a reason (the claim's parts before its ref exists, plus the supersede link); `audit`, `apply::plan`, and `flags::compute` are split into named helpers with no change of order or behaviour; `Keep::Kept` boxes its `Version`; `is_markdown` compares the last extension case-insensitively through `rsplit_once` (the same answers as before, including a file named `.md`); the rest are the one-line rewrites clippy names.
+
+**Unverified in the sandbox.** `bench-index.sh` links DuckDB and runs on the host; the 60 s budget is predicted from the measurement above, not observed. `cargo test -p tm-index` runs here and did.
+
+## 2026-11-28 P7 review m5: `login_node.pattern` is checked as a non-empty string at gate A and as a regular expression at gate C
+
+**What.** 11.19's row and the sentence after the table now say so (owner ruling 6 on reviews/2026-11-28-p7-core-design-decisions.md m5), and runbook section 6 gains a gate C row: add a regex crate to item 1, validate the pattern in `settings.set` from then on, and decide what the reader does with an invalid pattern already stored (`E7002` naming the setting, or no login node and a warning); nothing rewrites the stored event. No regex crate enters gate A (D24). The code is unchanged: `settings.rs`'s `Check::Regex` is the non-empty check.
+
+**Why.** 11.19 said gate A applies every row's validation and the row said "valid regex"; the builder's choice (logged on 2026-11-27) deviated without the design recording it. Writing the split into 11.19 keeps the design the authority and names the gate that owes the rest.
+
+## 2026-11-28 P7 review m6: item 72 says the harness name is shown, not stored
+
+**What.** Item 72 now reads that `AGENTBOX_AGENT`'s value, when set, is shown with the `possibly agent-issued` label at the time of the command and not recorded, 11.2's `src` having no slot for it; the harness name is recorded per session by gate B's `session.confirmed` (owner ruling 7 on reviews/2026-11-28-p7-core-design-decisions.md m6). `actor.rs` already did this (the 2026-11-27 entry); the design was not edited then.
+
+**Why.** Two design sentences conflicted and the code had chosen 11.2, a frozen format. Nothing is foreclosed: gate B records the name where it belongs.
+
+## 2026-11-28 P7 review n4: the Risks row says one transaction per batch
+
+**What.** The rebuild-budget row of the Risks table read "folds are batched per segment"; 11.17's fold contract says one transaction per main-chain batch, which `index/mod.rs` follows (`apply_batch`). The row now says so (reviews/2026-11-28-p7-core-design-decisions.md n4). No code changes.
+
+## 2026-11-28 P7 review n6: the evidence-exists check hashes the cited version, not the stat cache
+
+**What.** 7.3's prose (and `docs/spec/claims.md`) now says that "disk differs" for an outcome is decided by hashing the on-disk file at check time, directory versions included, never from the stat cache; D19's stat-only tier serves `tm status` and the scan-derived flags, and `tm audit --since` is the one check that trusts a confirmation, for the files it skips (reviews/2026-11-28-p7-core-design-decisions.md n6). `claim_check.rs`'s `pinned_test` already hashes; no code changes.
+
+**Why.** A `claim.checked` is a recorded verdict. The stat cache is node-local and says only "unchanged since this node confirmed it"; a verdict that rested on it would differ between login nodes for the same bytes. The cost (one hash per cited version per check) is bounded by the cited versions, not the project, and `tm audit --since` already has the stat-cache tier where the design wants it.
+
+## 2026-11-28 P7 review n1 and n2: two unlisted decisions written into section 9
+
+**What.** Two choices the 2026-11-27 entry did not list, found in the code by the review, are now in section 9 (3c31c57): `table.spec` parses the latest version's bytes, the file on disk when it still matches that version's fingerprint and else the kept object, and is `E3203` when the disk differs and nothing is kept, with the advice to run `tm status` first (n1; the parse cache is keyed by file fingerprint and spec fingerprint, item 48, so the spec must be measured against a known version); `claim.add` adds every version `steps.tables` names to `cited` when `--cited` did not, each once, so 11.16's `against` covers each table the check read (n2). The code is as it was.
+
+## 2026-11-28 P7 review m4: `check-owner-cap.sh` reads the workspace manifest too
+
+**What.** Item 8 and 4.2 rule 4 (8b6eb7d) say the CI check also fails when the workspace manifest names `tm-owner-cap`'s `test-support` feature anywhere, and `scripts/ci/check-owner-cap.sh` check 2 now takes the root `Cargo.toml` with `crates/*/Cargo.toml`; for the root any mention of the feature fails, since a `features = ["test-support"]` on the `[workspace.dependencies]` entry reaches every `tm-owner-cap.workspace = true` user's normal build, `tm` included. The check is a shell function over its argument list, and the script tests itself: it writes a copy of the workspace manifest whose `tm-owner-cap` entry enables the feature to a temporary directory and fails if check 2 accepts it (owner ruling 5 on reviews/2026-11-28-p7-core-design-decisions.md m4).
+
+**Checked.** `scripts/ci/check-owner-cap.sh` passes in the sandbox, its self-test included; run by hand, the function refuses the root negative and a crate manifest enabling the feature under `[dependencies]`.
+
+## 2026-11-28 P7 review M1: a locked command refused after acquisition commits the lock's queued events alone
+
+**What.** 3.1 (Torn tail, Takeover) and item 75 now say that a command refused after `Core::lock` commits the queued `chain.torn_tail_truncated` and `lock.taken_over` as a batch of their own before the lock is released, as `tm lock break` writes them (owner ruling 1 on reviews/2026-11-28-p7-core-design-decisions.md M1). In `tm-core`, `Core::lock` takes the command's `&OwnerCap`, and `Locked` holds it: `release` commits the queued events alone when no batch was committed under the lock (so a command with nothing of its own to write, such as `tm report add` on a registered path, records them too), and dropping a `Locked` on an error path does the same, so every `?` after acquisition is covered without each operation naming the case. A failure of that fallback append cannot be reported from a drop; the chain is then as the failed append left it, which 3.1 covers. `Locked::lock` is a read accessor; `lock.break` builds its `Locked` through the same constructor.
+
+**Why.** The Record truncates the tail and increments the epoch at acquisition; the Core wrote the record of either only as the first events of a command's batch, so `E3004` from a checksum list, `E3005`, `E6201`, every Checker refusal inside the lock, and every other refusal after acquisition lost the fact, and the next lock found nothing to say. The design's order already accepts the loss on a crash in that window; a refusal is the Core's to handle.
+
+**Tests written, not run here.** `crates/tm-core/src/ops/locked_tests.rs`: a refused `file.register` (`E3004` from a wrong checksum list, compared inside the lock) after a torn tail records `chain.torn_tail_truncated` once and the chain verifies clean; a refused command after a takeover (a holder whose heartbeat stopped, `lock.takeover_seconds` forced to 1 in the index) records `lock.taken_over` naming the displaced holder; a release with no commit records the queue. `crates/tm-core/src/testutil.rs` is the shared fixture (`tm init` under one temporary directory). Every `tm-core` test binary links DuckDB, which the sandbox cannot link: `cargo check -p tm-core --all-targets --locked` is what ran.
+
+## 2026-11-28 P7 review n5: `flags.list` filters by `name`; `kind` is `label` or `flag`
+
+**What.** Section 10 (9157fe4) names the parameter `name` (a 5.6 name) and says every returned flag's `kind` is `label` or `flag`, 5.6's Kind column, and nothing else; the one-shape sentence lists kind, name, subject kind, subject, reason, and next command. `read/flags.rs`'s `flags_list` takes `name`; the JSON shape is unchanged (reviews/2026-11-28-p7-core-design-decisions.md n5). The P8 CLI and the G9 parity test meet one word with one meaning.
+
+## 2026-11-28 P7 review M2: `evidence moved` walks past `metadata_only` and `carried_forward` versions
+
+**What.** 5.6's `evidence moved` row (bdcbbba) says that for the newer-version and the disk-differs reasons a version labeled `metadata only` or `carried forward` is the version it equals (section 8 rule 2). `read/flags.rs` now computes, per cited version, the versions it stands for: itself and every later version with one of the two labels up to the first that has neither, which is the newer version when one exists; disk differs when the stat cache's confirmed fingerprint is none of theirs (owner ruling 2 on reviews/2026-11-28-p7-core-design-decisions.md M2). 7.3's outcome table is untouched: a claim's check still runs against the pinned bytes, and its re-check against the equivalent version gives the same verdict.
+
+**Why.** The P3 review's B1 ruling made a byte-different but equivalent candidate a new version labeled `metadata_only` so that a re-sorted table or a recompressed `.gz` would not flag every citing claim; the code raised the flag one level up, on any higher version number, with a clearing action (`tm claim accept`) that is gate C's.
+
+**Tests written, not run here** (DuckDB). `read/flags.rs`: a registered table with a spec and a qualitative claim citing `F1@v1`; the file re-sorted, `tm status` writes `F1@v2` as `metadata_only` and `flags.list` raises no `evidence moved`; a cell edited, `F1@v3` is `content_changed` and the claim is flagged with "newer version exists"; and a pure test of the walk over four labeled versions.
+
+## 2026-11-28 P7 review m1 and m2: four codes for conditions no row stated; every other code confirmed against its row
+
+**What.** Owner ruling 3 on reviews/2026-11-28-p7-core-design-decisions.md (the standing rule of 2026-11-27, now also written into 11.12): each condition gets the next free number in its operation's block, in section 9's row, the catalog, and `docs/errors.md` (design in 80b4228):
+- `E8104` chain head not on this chain: `tm apply` on a file whose `chain_head` is not in `events` (exported from another record, or from a chain since forked). `E8101` keeps "target changed since export".
+- `E2010` malformed project file or binding: `.toulmin/project.json` or the binding present but not canonical JSON or not of item 73's shape, from every command that resolves the project. `E2004` keeps "binding missing" and the three-way ID disagreement OQ6 gives it.
+- `E2011` repository already initialized: `tm init --record` on a root that has a project file. `E2001`'s row states a record that exists at the record path (the Record's own refusal), not this.
+- `E3007` unknown file or version: a handle or path that names no registered file, or an `F<n>@v<m>` the index does not hold, in `files.show`, `files.rows`, `files.lineage`, `files.bytes`, `file.hash`, `file.keep`, `file.removable`, `file.restore`, `file.rename`, `file.panels`, and `table.spec`. `E6001` keeps "version not citable" for citing: `citable()` (tracked, retired, or absent version named by a citation), `claim.add`'s and `claim.check`'s cited versions, a `steps.tables` entry that is not a cited version, and a `cells` citation or `files.rows` on a table with no parse spec (section 9's "parse specs present for cells"). `claims.citing_rows` answers an unknown version with an empty list and raises nothing.
+
+**Every other code the Core returns, against its row** (the grep of `Code::E` over `crates/tm-core/src`, `settings.rs`'s `E7001`/`E7002` table aside):
+- `E2002` record path inside the repository; `E2003` the two filesystem probes; `E2005` root not in the binding; `E2006` the binding cannot be written, or `--attach` names another record than the binding; `E2009` no `.git`: each its row.
+- `E2004`: the project file names another project than the binding or the record, `--attach` on a root whose project file names another project (OQ6's ID disagreement); also no `.toulmin/project.json` and no binding file (item 73: "binding missing" read as the repository being bound to no record). Borderline, reported: the no-project-file case is a repository with no binding at all, which the row's words cover but OQ6 does not name.
+- `E2103`: an index `current_revision` or revision row that does not read (item 64 sanctions it for the ref mismatch), an event ID the index does not place or places wrongly, an opaque event where a `file.version_added` was expected, a ref allocation that does not settle after one rebuild: corruption, its row.
+- `E3001`: a path outside the repository, the root itself, a registered path that does not exist or is neither file nor directory (item 44), and now `report.add` on a path that is not a file: its row. `E3003` non-UTF-8: its row.
+- `E3105`: a stored parse spec or its fingerprint that does not read: its row ("invalid parse spec"); unreachable from a chain the writer validated.
+- `E3201`: `register` on a registered path, `rename` onto one, `keep` of a directory version, `keep` or `panels` on a version-less identity, and item 46's transitions: its row. `E3202` keep above the budget: its row.
+- `E3203`: bytes neither on disk at the pinned fingerprint nor kept (`locate_bytes`, `table.spec`), `file.hash` on a path not on disk: its row; two `E3203`s in `file_register.rs` and `file_hash.rs` are unreachable guards ("a first version always exists", "no version and no change").
+- `E6002` a kind that does not match its inputs (`field` null, its row); `E6002`/`E6004` from `read/checker.rs` and `claim_check.rs` for a `tables` member that is not an object or a version handle, the codes `Steps::from_json` gives the same faults; `E6003`, `E6005` (`files.rows` `/columns`), `E6007`: their rows.
+- `E6201`: an unknown ref in `claim.review`, `claim.update_text`, `claim.retract`, `claim.supersede`, `claim.check`, `claims.show`, `claims.evidence`, `claims.history`, and an `apply` item; an unknown report in `claim.add`, `report.check`, `reports.spans`; a `--ref` that is not the next `C<n>`: section 9 lists each. `E6202` the three final-state refusals; `E6301` no span; `E6601` not `.md` or `.markdown`; `E7201`; `E8101` a revision that is not current; `E8102`; `E8103` (now `tm-formats`', passed through; one `E8103` in `apply.rs` for an outcome the validator accepted is unreachable): their rows.
+- Borderline, reported and not changed: `table.spec` on a registered file with no version yet, and on a tracked (not registered) file, is `E6001` "version not citable"; the row's Permission column states both conditions and lists no code, and nothing about such a file is citable. `E6001` for a `files.rows` of a table with no parse spec is the same judgment.
+
+No further mismatch found.
+
+## 2026-11-28 P7 review m7: the action-file validator lives in `tm-formats` (item 19a)
+
+**What.** `crates/tm-formats/src/action_file.rs` (item 19a, ac3f0ad): `ActionFile::from_bytes` (I-JSON, `E1003`, `E1001`) and `from_json` (`E8103` with `field` at the member: `actions` 1, `exported_at` non-empty, `chain_head` an ID, `items` a list; a `claim.review` item read in full with `ref`, `revision`, `outcome` one of `confirmed`, `disputed`, `question`, optional `note`, and no other key; a `draft.promote` or `run.approve` item read as its `op` alone, gate B's shape; any other `op` `E8103`). `tm-core`'s `apply.rs` calls it and passes its code through, maps a held-back item to `E8102`, and keeps its own checks (`E8104`, `E6201`, `E8101`). The runbook row is marked done at P7, where it surfaced (item 74 gives `apply.rs` to P7); the Python cross-check and the `conformance/formats/` cases for the action file remain for P8 (owner ruling 8 on reviews/2026-11-28-p7-core-design-decisions.md m7).
+
+**Why.** 11.11 lists the action file among the versioned formats, the gate B held-back list presumes a gate A `action_file.rs`, and gate D's `viewer.confirm_action` applies the same checks: one validator for two front ends.
+
+**Checked.** `cargo test -p tm-formats --locked`: the module's four tests (a review item in full, the two held-back ops, sixteen shape faults each at its member, and the formats codes from bytes) pass with the rest of the crate.
+
+## 2026-11-28 P7 review m3: `describe_steps` passes each op its input key
+
+**What.** `read/checker.rs` computes the key per op as the run does (`tm-checker`'s `run.rs` passes `cur.key`): the `from` table's key, which a `group` replaces with its `by` tuple for the ops after it (11.18.2 `group`, Key mapping); every other op keeps its input key, a `join`'s output key being the left key. So a `sort` after a `group` says "ties broken by condition", as the run does (owner ruling 4 on reviews/2026-11-28-p7-core-design-decisions.md m3). `tm-checker`'s `describe` and `describe_without_counts` are unchanged, so no output of the Checker's own `describe` changes; the walk is the Core's, over `Steps::check`'s rules, and no per-step schema is exposed from `tm-formats`.
+
+**Test written, not run here** (DuckDB): `sort`, `group by condition`, `sort` over a table keyed `(condition, batch)` gives keys `[condition, batch]`, `[condition, batch]`, `[condition]`, and the two sort sentences end "ties broken by condition and batch" and "ties broken by condition".
+
+## 2026-11-28 P7 review m8: the rebuild replays into a side file and renames it over the index
+
+**What.** 3.4 and 11.17 (f7d481f, 5b31a0d) say a rebuild never works in the live file. `index/mod.rs`: an index on disk is rebuilt into `index.sqlite.rebuild-<random>` beside it, a fresh database with the 11.17 schema that carries `stat_cache` and `spans` across through `ATTACH` (the two tables a rebuild never drops, neither rebuildable from the chain), replays the chain from the first segment with the journal in memory and `synchronous` off (nothing reads the side file until it is complete), is synced (`fsync` of the file, then of the directory after the rename), and is renamed over `index.sqlite`; the open connection is then reopened on the new file, and a replay that fails removes its side file. A crash at any point leaves the old index in place. An in-memory index (tests) replays in place as before. `tm-index`'s `Index` learns the path it was opened at (`Index::path`); its API is otherwise unchanged (owner ruling 9 on reviews/2026-11-28-p7-core-design-decisions.md m8).
+
+**Why.** The 2026-11-28 host-run entry put the pragmas on the live file, and a process crash inside a transaction under `journal_mode = MEMORY` very likely corrupts it; the next open would recreate the database empty and the node's stat cache (every confirmation on this node) would be lost. The side file keeps the pragmas' speed, which the 60 s budget needs, and the old file's safety.
+
+**Test written, not run here** (DuckDB): an index with a `stat_cache` row, a `spans` row, and a stale `files` row, rebuilt from an empty record, keeps the first two, loses the third, passes `integrity_check`, leaves no side file, and reopens at the same path. `cargo test -p tm-index` ran here and passes. The host's `bench-index.sh` measures the budget on the new path.
+
+## 2026-11-28 P7 review n3: `tm audit` lists a registered file absent from disk
+
+**What.** Item 80 (db69dc9) says the report's `files` holds one entry per registered file whose re-hash disagrees with its latest version plus one per registered file absent from disk, the latter with `observed` `null`, `last_confirmed` as the stat cache has it, and its `dependents`, counted in neither `files_rehashed` nor `mismatches` (the `counts` shape of 11.16's `audit.completed` is frozen and gains no member); a cited version of an absent file also fails the verdict comparison through 7.3's missing column. `audit.rs` does so (reviews/2026-11-28-p7-core-design-decisions.md n3).
+
+**Test written, not run here** (DuckDB): a registered file removed from disk appears once in `files` with `observed` null and no dependents; both counts stay 0.
+
+## 2026-11-28 P7 review n7: `report.add` on a path that is not a file is `E3001`
+
+**What.** Section 9's `report.add` row (3c31c57) lists `E6601` for a name that does not end in `.md` or `.markdown` and `E3001` for a path under the repository that is not a file (item 44's existence check, as `file.register` makes it); `report_add.rs` returns `E3001` there instead of `E6601` (reviews/2026-11-28-p7-core-design-decisions.md n7).
+
+**Test written, not run here** (DuckDB): a directory named `notes.md` and an absent `absent.md` are `E3001`; `notes.txt` is `E6601`; `report.md` registers.
+
+## 2026-11-30 P7 re-audit m9: `Locked::new` holds the lock before the index catch-up and read-in
+
+**What.** Item 75 (aada50a) says "on every error path" includes the index catch-up and read-in that run inside `Core::lock` after the Record has acquired the lock, and that a panic is a crash, not an error path. `ops/mod.rs`'s `Locked::new` now builds the `Locked` (`committed: false`, an empty `ReadIn`) around the `Lock` first and runs `index::sync` and `read_in` through it, so a failure of either drops a `Locked`, whose `Drop` commits the queued `chain.torn_tail_truncated` and `lock.taken_over` as a batch of their own, instead of a bare `Lock`, whose `Drop` only removes the lock file (owner ruling 1 on reviews/2026-11-28-p7-core-reaudit.md m9). `batch::commit` touches no index, so the fallback append succeeds when the index is what failed; the `index::sync` inside `commit` then fails again and the drop swallows it, with the batch already on the chain, and the next command's `sync` folds it.
+
+**Why.** The Record truncates the tail and increments the epoch at acquisition; before this change an index that did not open or fold at that moment (an I/O or SQLite error during the fold) lost the record of both, the loss M1 closed for every refusal after `Core::lock` returned.
+
+**Tests written, not run here** (every `tm-core` test binary links DuckDB). `ops/locked_tests.rs`: after a torn tail, a `Core::lock` whose `index::sync` fails (the index's `head` table dropped before the lock) and, separately, one whose read-in fails, each record `chain.torn_tail_truncated` once, release the lock, verify clean, and give the next lock nothing to record. Read-in cannot fail by itself in gate A (the lock's own bodies always validate), so `read_in.rs` gains a `#[cfg(test)]` thread-local hook (`read_in::fail::next`) that makes the next read-in on the test's thread return `E1002`; it compiles into no shipped binary. `index::schema_if_not_exists` is `pub(crate)` so the first test can restore the table. `cargo check -p tm-core --all-targets --locked` and `cargo fmt --all --check` ran.
+
+## 2026-11-30 P7 re-audit n8: a rebuild under the lock removes the side files earlier runs left; a failed rebuild removes its own
+
+**What.** 3.4 (3f8d643, `docs/spec/record.md` mirrored) says a rebuild under the main-chain lock first removes any `index.sqlite.rebuild-*` file an earlier run left behind, that a rebuild on open, outside the lock, leaves them, and that a rebuild failing before its rename removes its own side file (owner ruling 2 on reviews/2026-11-28-p7-core-reaudit.md n8). `index/mod.rs`: `sync` and `rebuild` take a `MainLock` (`Held` from `Locked::new`, `Locked::commit`, and `claim.add`'s ref-mismatch rebuild; `NotHeld` from `Core::with_project`, `attach`, and the `index-rebuild` example), and `rebuild_into_side_file` sweeps every directory entry named `<index>.rebuild-*` (SQLite companions included) when it is `Held`. Every failure of the side file's build, from its open through the carry, the fold, the closing pragmas, and the `fsync`, and a failed rename, now removes the side file; before, only the fold's did.
+
+**Why.** The random suffix (5b31a0d) means a later rebuild never reuses a leftover, and nothing swept them, so the cache directory grew by one index per crash or failed rebuild. The sweep runs only under the lock because the rebuild also runs at `Core::open` without it (3.4's integrity and missing-head cases), where two commands may be rebuilding at once into two side files and a sweep would unlink a live one. A locked sweep still removes the side file of a concurrent unlocked rebuild in progress; that rebuild then fails at its `fsync` or rename with the old index intact, the command reports the I/O error, and the next command rebuilds again. Accepted: the window is one rebuild long and both commands must start one at once.
+
+**Tests.** `index/mod.rs`: two stale side files (one a `-journal`) and an unrelated `index.sqlite-other` beside the index survive a `NotHeld` rebuild; a `Held` rebuild removes the two and leaves the third, and the index passes `integrity_check`. The existing m8 test rebuilds `Held`. Written, not run here (every `tm-core` test binary links DuckDB); `cargo check -p tm-core --all-targets --locked` and `cargo fmt --all --check` ran.
+
+## 2026-11-30 P7 re-audit n9: the Record's lock wait budget runs from the first read of the holder (80c5f93)
+
+**What.** Commit 80c5f93 of 2026-11-29 changed `tm-record`'s `Record::lock` (a P2 crate, on the P7 branch) without an entry here; this is it (owner ruling 3 on reviews/2026-11-28-p7-core-reaudit.md n9). `LockOptions::wait`, the time to wait for a live holder before `E2201`, was measured from the call, while the stale window (the heartbeat unchanged for `lock.takeover_seconds`) was measured from the first read of the holder. `break_lock` waits one takeover period plus one poll, so when the first read of the lock file was slow the budget ran out before the takeover was allowed. Now both run from the first read of the holder, and each poll reads the clock once and uses that reading for both the stale window and the budget, so a holder unchanged since the first read reaches the takeover before a wait of one takeover period plus one poll ends. No code outside `lock.rs` changed; `LockOptions`' doc says where the wait is measured from.
+
+**Why.** CI's NFS loopback mount: `paused_holder_is_fenced_out_nfs` failed with `E2201` while the paused holder's heartbeat never changed, because the first read on that mount took long enough to spend the margin.
+
+**Design.** 3.1's Takeover rule, the heartbeat unchanged for the timeout "measured on the local monotonic clock between two reads", is unchanged: the stale window still runs between the first read and a later one. The wait budget is the caller's option, which 3.1 does not place; it now starts where the stale window does. No design edit.
+
+## 2026-11-30 P7 re-audit n10: section 9 lists `E6001` for `table.spec` and `files.rows`; item 73 names the unbound repository
+
+**What.** Three sentences the code already met, written into the design (owner ruling 4 on reviews/2026-11-28-p7-core-reaudit.md n10): section 9's `table.spec` row lists `E6001` version not citable for a registered file with no version yet and for a tracked file (`table_spec.rs`); the read-interface row lists `E6001` for `files.rows` on a table with no parse spec (`table_of` in `ops/mod.rs`), which until now rested on `claim.add`'s Permission column; item 73 says a repository with no `.toulmin/project.json` is bound to no record, `E2004`, the message saying to run `tm init` (`project.rs`). The two `E6001` cases were the borderline uses the 2026-11-28 m1 and m2 entry reported and did not change; the `E2004` case was its third. No code change; the catalog is unchanged, so `docs/errors.md` is as it was, and section 9 and item 73 are in no `docs/spec/` file.
+
+## 2026-11-30 P7 re-audit n11: the three unreachable guards stay as error returns, each with the check that makes it unreachable
+
+**What.** Owner ruling 5 on reviews/2026-11-28-p7-core-reaudit.md n11 declines the proposed `unreachable!` or internal-error wording: the three guards for states the code cannot reach stay as the error returns they are, since an error fails more safely than a panic inside a locked command (a panic drops the `Locked` without the queued events' batch; item 75). Each now carries a comment naming the earlier check that makes it unreachable: `file_register.rs`'s `E3203` "a first version always exists" (`Version::next` is `None` only when the candidate has `previous`'s fingerprint, and `previous` is `None` there); `file_hash.rs`'s `E3203` "no version and no change" (the same rule, so `previous` is `Some` on the no-change branch); `apply.rs`'s `E8103` for an outcome `ReviewOutcome::parse` rejects (`ActionFile::from_json` accepted the item, and it admits only `REVIEW_OUTCOMES`, the same three values). Codes and messages are unchanged; no test changes.
+
+## 2026-12-01 P7: the 60 s index rebuild budget is measured by the CI job; the host figure does not block P7
+
+**What.** Owner ruling: the 60 s budget for a full rebuild at one million events (3.4; NFR Budgets) is measured by CI's `bench-index` job, as the design states: the Risks row says the folds "are measured in CI on a generated chain; the budget is a gate A exit criterion", the Verification Plan's index rebuild row says "CI on a generated chain; gate A exit criterion", and its budget table says "Under 60 s on the CI runner class named in the script", which `scripts/ci/bench-index.sh` names as GitHub-hosted `ubuntu-24.04`. The job has no `continue-on-error` and no `if`, and the script exits 1 above the limit, so a green job proves the budget was met. It passed on `p7-core` at f535ebc (run 46549957643). The owner's host VM, at the same commit, is over the budget; that figure does not block P7. Runbook section 6 gains a P8 row: `index-rebuild` prints the time of each phase (carrying `stat_cache` and `spans`, the record scan, the fold, the sync, the rename), `bench-index.sh` reuses a chain when `TM_BENCH_CHAIN` names a directory, and the per-event cost is reduced only if CI's margin under the budget falls below 25 percent; it is 54 percent now. No code change.
+
+**Figures.** CI, `ubuntu-24.04`, 4 vCPU:
+
+```
+gen-chain: 1000000 events in 10001 batches, 7 segments, 536.8 s
+index-rebuild: 1000000 events folded in 27.27s
+bench-index: 1000000 events rebuilt in 27.35s (limit 60s)
+```
+
+The owner's host VM, same commit:
+
+```
+gen-chain: 1000000 events in 10001 batches, 7 segments, 2052.0 s
+index-rebuild: 1000000 events folded in 62.75s
+bench-index: 1000000 events rebuilt in 64.49s (limit 60s)
+FAIL: over budget
+```
+
+The host is 2.4 times slower than CI on the rebuild.
+
+**Pragmas in force.** The side-file connection (`index/mod.rs`, `rebuild_into_side_file`) replays with `PRAGMA journal_mode = MEMORY` and `PRAGMA synchronous = OFF`, set after the carry and restored to `DELETE` and `FULL` before the `fsync` (the 2026-11-28 host-run and m8 entries), and `tm-index` prepares statements through `prepare_cached`. So the cost is not per-batch sync and not statement parsing.
+
+**Unmeasured.** The cause of the per-event cost, about 27 microseconds in CI and 63 on the host, is unmeasured: nothing times the phases apart. The candidates are the record scan's per-line parse and the fold's statements (four per `file.registered` event, in one transaction per main-chain batch). The P8 row's instrumentation is what measures it.

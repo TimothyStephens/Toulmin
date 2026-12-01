@@ -6,7 +6,7 @@
 //! dependency lives only here. The schema itself (`schema.sql`) is the
 //! Core's (item 76); this crate knows only the `head` table's shape.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use rusqlite::Error;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
@@ -149,9 +149,16 @@ pub struct Head {
     pub schema_version: u64,
 }
 
+/// Prepared statements kept per connection: the folds run a few dozen
+/// distinct statements, each once per event, so a statement is parsed once
+/// and reused across the replay (`scripts/ci/bench-index.sh`'s budget).
+const STATEMENT_CACHE: usize = 64;
+
 /// The index database: one SQLite file per machine and project (3.4).
 pub struct Index {
     conn: Connection,
+    /// Where the database is; `None` in memory.
+    path: Option<PathBuf>,
 }
 
 impl Index {
@@ -167,7 +174,17 @@ impl Index {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        Ok(Index { conn })
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        Ok(Index {
+            conn,
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// The file this index was opened at; `None` for an in-memory one.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// An in-memory database, for tests and for commands that need no cache.
@@ -175,9 +192,9 @@ impl Index {
     /// # Errors
     /// Any `rusqlite` error.
     pub fn in_memory() -> Result<Index, Error> {
-        Ok(Index {
-            conn: Connection::open_in_memory()?,
-        })
+        let conn = Connection::open_in_memory()?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        Ok(Index { conn, path: None })
     }
 
     /// `PRAGMA integrity_check` (3.4): `Ok(true)` when SQLite reports `ok`.
@@ -222,7 +239,8 @@ impl IndexTx<'_> {
     /// Any `rusqlite` error.
     pub fn execute(&mut self, sql: &str, params: &[Param]) -> Result<usize, Error> {
         let refs: Vec<&dyn ToSql> = params.iter().map(|p| p as &dyn ToSql).collect();
-        self.tx.execute(sql, refs.as_slice())
+        let mut stmt = self.tx.prepare_cached(sql)?;
+        stmt.execute(refs.as_slice())
     }
 
     /// Run one query and collect every row.
@@ -231,7 +249,7 @@ impl IndexTx<'_> {
     /// Any `rusqlite` error.
     pub fn query_rows(&mut self, sql: &str, params: &[Param]) -> Result<Vec<Row>, Error> {
         let refs: Vec<&dyn ToSql> = params.iter().map(|p| p as &dyn ToSql).collect();
-        let mut stmt = self.tx.prepare(sql)?;
+        let mut stmt = self.tx.prepare_cached(sql)?;
         let width = stmt.column_count();
         let rows = stmt.query_map(refs.as_slice(), |row| {
             let mut cells = Vec::with_capacity(width);
