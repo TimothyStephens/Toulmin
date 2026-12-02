@@ -367,54 +367,173 @@ mod tests {
         );
     }
 
+    /// A short excerpt of `page` around the first occurrence of `needle`,
+    /// or its opening when the needle is absent, so a failure reads from
+    /// the host output alone.
+    fn excerpt(page: &str, needle: &str) -> String {
+        let window = 160;
+        if let Some(at) = page.find(needle) {
+            let lo = page[..at]
+                .char_indices()
+                .rev()
+                .nth(window)
+                .map_or(0, |(i, _)| i);
+            let hi = page[at..]
+                .char_indices()
+                .nth(needle.len() + window)
+                .map_or(page.len(), |(i, _)| at + i);
+            format!("...{}...", &page[lo..hi])
+        } else {
+            let hi = page
+                .char_indices()
+                .nth(window)
+                .map_or(page.len(), |(i, _)| i);
+            format!("(absent) page opens: {}...", &page[..hi])
+        }
+    }
+
+    /// `page` holds `needle`.
+    fn has(page: &str, needle: &str, why: &str) {
+        assert!(
+            page.contains(needle),
+            "{why}: looked for {needle:?}; {}",
+            excerpt(page, needle)
+        );
+    }
+
+    /// `page` does not hold `needle`.
+    fn lacks(page: &str, needle: &str, why: &str) {
+        assert!(
+            !page.contains(needle),
+            "{why}: found {needle:?}; {}",
+            excerpt(page, needle)
+        );
+    }
+
+    /// The pages escape every untrusted value and show an outcome word only
+    /// for that outcome (G1, 7.3): C2's recorded verdict is evidence holds
+    /// and assertion fails, so its page says holds once, in the "Evidence
+    /// exists" row, and fails in the "Assertion" row and the recomputation.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one assertion per rendered value, each with its excerpt"
+    )]
     fn pages_escape_untrusted_text_and_never_show_holds_for_another_outcome() {
         let mut fx = project();
         let out = fx.tmp.path().join("review");
         export(&mut fx.core, &fx.cap, &out).unwrap();
         let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
-        assert!(file.contains("DE <em>table</em>"), "the title is Markdown");
-        assert!(
-            !file.contains("<script>alert"),
-            "the description is sanitized"
+        has(&file, "DE <em>table</em>", "the title is Markdown");
+        lacks(&file, "<script>alert", "the description is sanitized");
+        has(
+            &file,
+            "G3&lt;b&gt;",
+            "the key cell is text on the file page",
         );
+        lacks(
+            &file,
+            "G3<b>",
+            "the key cell's markup never reaches the file page raw",
+        );
+
         let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
-        assert!(c2.contains("G3&lt;b&gt;"), "the cell is text: {c2}");
-        assert!(
-            !c2.contains("G3<b>"),
-            "the cell's markup never reaches the page raw"
+        has(&c2, "G3&lt;b&gt;", "the cell is text");
+        lacks(&c2, "G3<b>", "the cell's markup never reaches the page raw");
+        has(
+            &c2,
+            "<th>Evidence exists</th><td><span class=\"verdict holds\">holds</span>",
+            "C2's evidence exists (7.3: the whole file is on disk and matches)",
         );
-        assert!(c2.contains("verdict fails"), "the assertion fails");
-        assert!(!c2.contains(">holds<"), "G1: nothing shows holds");
-        assert!(c2.contains("id=\"tm-review\""));
-        assert!(c2.contains("static/actions.js"));
-        assert!(c2.contains("Step 0: the cited table"));
-        assert!(c2.contains("Step 1: filter"));
-        assert!(c2.contains("Keep rows where lfc &gt; 0"), "{c2}");
+        has(
+            &c2,
+            "<th>Assertion</th><td><span class=\"verdict fails\">fails</span>",
+            "C2's assertion fails (count 2, expected 99)",
+        );
+        lacks(
+            &c2,
+            "<th>Assertion</th><td><span class=\"verdict holds\">",
+            "G1: a failing assertion is never shown as holds",
+        );
+        has(
+            &c2,
+            "Recomputed now: assertion <span class=\"verdict fails\">fails</span> (check <span class=\"verdict fails\">fails</span>)",
+            "the recomputed assertion fails",
+        );
+        assert_eq!(
+            c2.matches(">holds<").count(),
+            1,
+            "G1: holds appears once on C2, in the Evidence exists row; {}",
+            excerpt(&c2, ">holds<")
+        );
+        has(
+            &c2,
+            "id=\"tm-review\"",
+            "the review block is on a claim page",
+        );
+        has(&c2, "static/actions.js", "the review script is linked");
+        has(&c2, "Step 0: the cited table", "step 0 is the cited table");
+        has(&c2, "Step 1: filter", "the filter step follows");
+        has(
+            &c2,
+            "Keep rows where lfc &gt; 0",
+            "the step description is escaped text",
+        );
+        has(&c2, "G3&lt;b&gt;", "the key cell is in the step tables");
+
         let c1 = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
-        assert!(c1.contains("no system check"));
-        assert!(c1.contains(">holds<"), "the evidence of C1 holds");
-        assert!(c1.contains("in this dataset"));
-        assert!(
-            !c1.contains("<script>alert(2)"),
-            "the qualifier is sanitized: {c1}"
+        has(
+            &c1,
+            "no system check",
+            "a qualitative claim has no assertion check",
         );
-        // The `tm-data` block of every page holds no raw `<`.
+        has(
+            &c1,
+            "<th>Evidence exists</th><td><span class=\"verdict holds\">holds</span>",
+            "C1's evidence exists",
+        );
+        has(&c1, "in this dataset", "the qualifier is shown");
+        lacks(&c1, "<script>alert(2)", "the qualifier is sanitized");
+        lacks(&c1, "onclick", "no inline event handler on a claim page");
+
+        // The `tm-data` and `tm-review` blocks of every page hold no raw `<`.
         for rel in [
             "index.html",
+            "reports/T1.html",
             "claims/C1.html",
             "claims/C2.html",
             "files/F1.html",
         ] {
             let html = std::fs::read_to_string(out.join(rel)).unwrap();
-            let start = html.find("id=\"tm-data\">").unwrap() + "id=\"tm-data\">".len();
-            let end = start + html[start..].find("</script>").unwrap();
-            assert!(!html[start..end].contains('<'), "{rel}");
+            for id in ["tm-data", "tm-review"] {
+                let marker = format!("id=\"{id}\">");
+                let Some(at) = html.find(&marker) else {
+                    continue;
+                };
+                let start = at + marker.len();
+                let end = start + html[start..].find("</script>").unwrap();
+                let block = &html[start..end];
+                assert!(
+                    !block.contains('<') && !block.contains('>') && !block.contains('&'),
+                    "{rel}: the {id} block holds a raw character; {}",
+                    excerpt(block, "<")
+                );
+            }
+            lacks(
+                &html,
+                "G3<b>",
+                &format!("{rel}: the key cell's markup reaches no page raw"),
+            );
         }
         let index = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(index.contains("promoted, not reviewed"));
-        assert!(index.contains("assertion fails"));
-        assert!(!index.contains("onclick"));
+        has(&index, "promoted, not reviewed", "the open flag is listed");
+        has(&index, "assertion fails", "C2's flag is listed");
+        has(
+            &index,
+            "evidence <span class=\"verdict holds\">holds</span>; assertion <span class=\"verdict fails\">fails</span>",
+            "the index shows C2's two outcomes",
+        );
+        lacks(&index, "onclick", "no inline event handler on the index");
     }
 
     #[test]
