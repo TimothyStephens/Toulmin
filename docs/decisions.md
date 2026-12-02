@@ -2008,3 +2008,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Owner ruling on the re-audit's N10: 11.20's one-cell sentence listed "a report page" among the pages where one cell lists a claim's checks, but the report page shows the two checks in two columns, each headed with its check ("Evidence", "Assertion"). The sentence now names the index and a file page and says the report page uses two columns. The report page is unchanged; the owner's choice was the wording, not the one cell.
 
 **Why.** The sentence and the page disagreed (the re-audit's N10); the report row's own text already said "evidence outcome, assertion outcome", and each column head names its check, so the M3 rule that no outcome word appears without its check holds there without the cell.
+
+## 2026-12-02 P8 re-audit N12: item 83's `claim show`, `claim evidence`, and `claim citing-rows` need `--limit`; recorded for the CLI half
+
+**What.** Owner ruling on the re-audit's N12: not built here, since it is the CLI half's (p8-cli). Section 6 of docs/design/runbook-to-p1.md gains one row: item 83's `claim show REF`, `claim evidence REF`, and `claim citing-rows REF` carry no `--limit`, while section 10 gives the three queries `limit` (default `view.rows_per_page`) and every claim page passes it as an explicit `params.limit` (11.20); the fix is `[--limit N]` on the three verbs, default `view.rows_per_page`, with the G9 parity test passing each `tm-data` entry's `params.limit`, so the test can run with a non-default `view.rows_per_page`. Item 83 is not edited in this branch; the row says it is edited when the verbs are built. No code change.
+
+**Why.** The G9 parity test compares a page's block with the CLI's `--json` for the same query and parameters (11.20); without `--limit` the CLI could only reproduce a page exported under the default setting (the re-audit's N12).
