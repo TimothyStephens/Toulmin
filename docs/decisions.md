@@ -1964,3 +1964,9 @@ The host is 2.4 times slower than CI on the rebuild.
 ## 2026-12-02 P8 review N4: the rebuild's phase timing is always on
 
 **What.** N4, recorded as the review asks and with no code change: `index::fold_after` calls `fold_after_timed`, so every rebuild and every incremental `sync` takes two `Instant::now()` per event, and `bench-index.sh` measures the instrumentation with the rebuild. Against about 27 microseconds per event in CI the cost is noise [likely; a monotonic clock read is well under a microsecond]. The timing moves behind a flag only if the bench moves (the runbook row's condition: CI's margin under the 60 s budget below 25 percent).
+
+## 2026-12-02 P8 review N5: ticks for earlier chain heads stay in the browser
+
+**What.** N5: 11.20 gains the sentence that ticks made against an earlier chain head stay in the browser's local storage under that head until cleared there, and that an export at a new head neither reads nor removes them. No code change: `static/actions.js` keys ticks by `tm-actions:<chain_head>` and clears only the current head's key.
+
+**Why.** The behaviour was unstated; a reviewer who exports twice should know the old ticks are still there and harmless.
