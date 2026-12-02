@@ -2000,3 +2000,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** 11.20 says a claim has no overall verdict word (M3); a column headed "Verdict" named one over a cell that lists two checks (the re-audit's N9).
 
 **Unverified in the sandbox.** The page test links DuckDB; `cargo check -p tm-core --all-targets --locked`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 re-audit N10: 11.20's one-cell sentence names the index and the file page, not the report page
+
+**What.** Owner ruling on the re-audit's N10: 11.20's one-cell sentence listed "a report page" among the pages where one cell lists a claim's checks, but the report page shows the two checks in two columns, each headed with its check ("Evidence", "Assertion"). The sentence now names the index and a file page and says the report page uses two columns. The report page is unchanged; the owner's choice was the wording, not the one cell.
+
+**Why.** The sentence and the page disagreed (the re-audit's N10); the report row's own text already said "evidence outcome, assertion outcome", and each column head names its check, so the M3 rule that no outcome word appears without its check holds there without the cell.
