@@ -17,7 +17,7 @@
 <p>All flags and labels: <a href="flags.html">flags.html</a>.</p>
 <h2>Claims</h2>
 {% if claims.is_empty() %}<p>No claims.</p>{% else %}
-<table><thead><tr><th>Ref</th><th>State</th><th>Sentence</th><th>Verdict</th></tr></thead><tbody>
+<table><thead><tr><th>Ref</th><th>State</th><th>Sentence</th><th>Checks</th></tr></thead><tbody>
 {% for c in claims %}<tr><td><a href="{{ c.href }}">{{ c.claim_ref }}</a></td><td>{{ c.state }}</td><td>{{ c.sentence_html|safe }}</td><td>{{ c.verdict_html|safe }}</td></tr>
 {% endfor %}</tbody></table>{% endif %}
 <h2>Reports</h2>

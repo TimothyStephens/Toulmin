@@ -21,7 +21,7 @@
 <tr><th>Event</th><td><code>{{ v.event }}</code></td></tr>
 </table>
 <h4>Claims citing {{ v.handle }}</h4>
-{% if v.claims.is_empty() %}<p>None.</p>{% else %}<table><thead><tr><th>Ref</th><th>State</th><th>Sentence</th><th>Verdict</th></tr></thead><tbody>
+{% if v.claims.is_empty() %}<p>None.</p>{% else %}<table><thead><tr><th>Ref</th><th>State</th><th>Sentence</th><th>Checks</th></tr></thead><tbody>
 {% for c in v.claims %}<tr><td><a href="{{ c.href }}">{{ c.claim_ref }}</a></td><td>{{ c.state }}</td><td>{{ c.sentence_html|safe }}</td><td>{{ c.verdict_html|safe }}</td></tr>
 {% endfor %}</tbody></table>{% endif %}
 {% endfor %}

@@ -877,6 +877,20 @@ mod tests {
             "<th>Evidence</th><th>Assertion</th>",
             "the report page names both checks in its column heads",
         );
+        // 11.20: a claim has no overall verdict word, so the one cell that
+        // lists its checks is headed "Checks" on the index and file pages.
+        for (name, page) in [("index", &index), ("file", &file)] {
+            has(
+                page,
+                "<th>Sentence</th><th>Checks</th>",
+                &format!("the {name} page heads the checks column Checks"),
+            );
+            lacks(
+                page,
+                "<th>Verdict</th>",
+                &format!("the {name} page has no column headed Verdict"),
+            );
+        }
         lacks(&index, "onclick", "no inline event handler on the index");
     }
 

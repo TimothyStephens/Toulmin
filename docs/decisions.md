@@ -1992,3 +1992,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The join matched a grouped subject's `by` tuples against other claims' row keys for the same version, and section 10 called the result "rows another claim cites", which a `by` tuple is not (the re-audit's N8); an empty list would have read as a finding. This is the symmetric rule to 11.17's listing rule for the other claims. No 2026-12-01 gap-decision bullet is changed: the citing-rows bullet was superseded by M5's entry, and the grouped-subject case was not in it.
 
 **Unverified in the sandbox.** The test `a_grouped_claim_gets_no_citing_rows_and_the_not_applicable_text` (a fourth claim grouping `F1@v1` by `gene_id`, so its `by` tuples equal C2's and C3's row keys) links DuckDB; `cargo check -p tm-core --all-targets --locked`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 re-audit N9: the index and file pages head the checks column "Checks"
+
+**What.** Owner ruling on the re-audit's N9: `index.html` and `file.html` headed the one cell that lists a claim's checks "Verdict"; both now read "Checks", the cell's class. 11.20 names no heading, so no design edit; the page test asserts the heading on both pages and that neither has a column headed "Verdict". No `view_export` assertion matched the old heading.
+
+**Why.** 11.20 says a claim has no overall verdict word (M3); a column headed "Verdict" named one over a cell that lists two checks (the re-audit's N9).
+
+**Unverified in the sandbox.** The page test links DuckDB; `cargo check -p tm-core --all-targets --locked`, clippy, and `cargo fmt --check` ran.
