@@ -563,9 +563,12 @@ mod tests {
         has(&file, "DE <em>table</em>", "the title is Markdown");
         lacks(&file, "<script>alert(4)", "the title is sanitized");
         lacks(&file, "<script>alert(1)", "the description is sanitized");
+        // The template's escaper writes `<` and `>` as `&#60;` and `&#62;`
+        // (the step tables on the claim page, written by the table renderer,
+        // use `&lt;` and `&gt;`); either is the character escaped.
         has(
             &file,
-            "<td>note&lt;b&gt;</td>",
+            "<td>note&#60;b&#62;</td>",
             "the parse spec lists the column name as text",
         );
         lacks(
