@@ -207,29 +207,37 @@ mod tests {
     use tm_claims::claim::Kind;
     use tm_files::Registration;
 
+    use tm_claims::reviews::ReviewOutcome;
+
     use super::*;
-    use crate::ops::{claim_add, file_register, report_add, table_spec};
+    use crate::ops::{claim_add, claim_review, file_register, report_add, table_spec};
     use crate::read::claims;
     use crate::testutil::Fixture;
     use crate::view::escape;
 
     /// Every cell is legal for its column (11.7): the markup sits in the
     /// `str` key column, where any text is a value; `lfc` holds decimals.
-    const TABLE: &str = "gene_id\tlfc\nG1\t2.5\nG2\t-1.0\nG3<b>\t0.5\n";
+    /// The third column's name carries markup (11.7 and the parse spec put
+    /// no rule on a header's characters beyond matching the spec, and the
+    /// Checker quotes every identifier), so a column name reaches the pages
+    /// escaped.
+    const TABLE: &str = "gene_id\tlfc\tnote<b>\nG1\t2.5\ta\nG2\t-1.0\tb\nG3<b>\t0.5\tc\n";
 
     /// A project with a keyed table, a report, a qualitative claim that
     /// holds (C1), a quantitative claim whose assertion fails (C2), and a
     /// quantitative claim that holds over the same two rows (C3, so each
     /// of C2 and C3 cites rows the other cites); the table's last key holds
-    /// `<b>` so a cell reaches the pages as text, and the description and
-    /// a qualifier hold a script element so owner prose reaches them
-    /// sanitized.
+    /// `<b>` so a cell reaches the pages as text, a column is named with
+    /// `<b>`, and the title, the description, C1's sentence, a qualifier,
+    /// and C1's review note hold a script element so owner prose reaches
+    /// every page sanitized (11.20's rule for every owner- or agent-written
+    /// string).
     fn project() -> Fixture {
         let mut fx = Fixture::init();
         fx.write("de.tsv", TABLE);
         fx.write(
             "report.md",
-            "[Three genes]{.claim ref=C1}. [Two are up]{.claim ref=C2}. [Both up genes]{.claim ref=C3}.\n",
+            "[Three genes <script>alert(3)</script>]{.claim ref=C1}. [Two are up]{.claim ref=C2}. [Both up genes]{.claim ref=C3}.\n",
         );
         file_register::register(
             &mut fx.core,
@@ -237,7 +245,7 @@ mod tests {
             &file_register::Args {
                 path: Path::new("de.tsv"),
                 registration: Registration {
-                    title: "DE *table*".into(),
+                    title: "DE *table* <script>alert(4)</script>".into(),
                     description: "Fold changes <script>alert(1)</script>".into(),
                     source: None,
                 },
@@ -251,7 +259,8 @@ mod tests {
             "nan": "missing", "inf": "missing", "encoding": "utf-8",
             "columns": [
                 {"name": "gene_id", "type": "str", "missing": []},
-                {"name": "lfc", "type": "dec", "missing": ["NA"]}
+                {"name": "lfc", "type": "dec", "missing": ["NA"]},
+                {"name": "note<b>", "type": "str", "missing": []}
             ],
             "key": ["gene_id"]
         });
@@ -263,7 +272,7 @@ mod tests {
             &claim_add::Args {
                 report: "T1".into(),
                 expected_ref: None,
-                sentence: "Three genes".into(),
+                sentence: "Three genes <script>alert(3)</script>".into(),
                 cited: vec!["F1@v1".into()],
                 steps_file: None,
                 assert_file: None,
@@ -274,6 +283,14 @@ mod tests {
         .unwrap();
         add_up_count_claim(&mut fx, "Two are up", "99");
         add_up_count_claim(&mut fx, "Both up genes", "2");
+        claim_review::review(
+            &mut fx.core,
+            &fx.cap,
+            ClaimRef::parse("C1").unwrap(),
+            ReviewOutcome::Confirmed,
+            Some("looks <script>alert(5)</script> *fine*".into()),
+        )
+        .unwrap();
         fx
     }
 
@@ -544,7 +561,18 @@ mod tests {
         export(&mut fx.core, &fx.cap, &out).unwrap();
         let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
         has(&file, "DE <em>table</em>", "the title is Markdown");
-        lacks(&file, "<script>alert", "the description is sanitized");
+        lacks(&file, "<script>alert(4)", "the title is sanitized");
+        lacks(&file, "<script>alert(1)", "the description is sanitized");
+        has(
+            &file,
+            "<td>note&lt;b&gt;</td>",
+            "the parse spec lists the column name as text",
+        );
+        lacks(
+            &file,
+            "note<b>",
+            "the column name never reaches the file page raw",
+        );
         // 11.20's file page shows no rows: the key cell is not on it in any
         // form, so only its raw form is checked for here; the claim page
         // below shows it escaped.
@@ -562,6 +590,16 @@ mod tests {
         let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
         has(&c2, "G3&lt;b&gt;", "the cell is text");
         lacks(&c2, "G3<b>", "the cell's markup never reaches the page raw");
+        has(
+            &c2,
+            "<th>note&lt;b&gt; <span class=\"muted\">str</span></th>",
+            "the step tables head the column with its name as text",
+        );
+        lacks(
+            &c2,
+            "note<b>",
+            "the column name never reaches the claim page raw",
+        );
         has(
             &c2,
             "<th>Evidence exists</th><td><span class=\"verdict evidence holds\">holds</span>",
@@ -624,14 +662,22 @@ mod tests {
         );
         has(&c1, "in this dataset", "the qualifier is shown");
         lacks(&c1, "<script>alert(2)", "the qualifier is sanitized");
+        has(&c1, "Three genes", "the sentence is shown");
+        lacks(&c1, "<script>alert(3)", "the sentence is sanitized");
+        has(&c1, "<em>fine</em>", "the review note is Markdown");
+        has(&c1, "looks", "the review note's text is shown");
+        lacks(&c1, "<script>alert(5)", "the review note is sanitized");
         lacks(&c1, "onclick", "no inline event handler on a claim page");
 
         // The `tm-data` and `tm-review` blocks of every page hold no raw `<`.
         for rel in [
             "index.html",
+            "flags.html",
+            "audit.html",
             "reports/T1.html",
             "claims/C1.html",
             "claims/C2.html",
+            "claims/C3.html",
             "files/F1.html",
         ] {
             let html = std::fs::read_to_string(out.join(rel)).unwrap();
@@ -654,9 +700,27 @@ mod tests {
                 "G3<b>",
                 &format!("{rel}: the key cell's markup reaches no page raw"),
             );
+            lacks(
+                &html,
+                "note<b>",
+                &format!("{rel}: the column name's markup reaches no page raw"),
+            );
+            lacks(
+                &html,
+                "<script>alert",
+                &format!(
+                    "{rel}: no script element from the title, description, sentence, qualifier, or note reaches a page"
+                ),
+            );
         }
         let index = std::fs::read_to_string(out.join("index.html")).unwrap();
         let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
+        has(
+            &report,
+            "Three genes",
+            "the report page shows C1's sentence and current text",
+        );
+        has(&index, "Three genes", "the index shows C1's sentence");
         has(&index, "promoted, not reviewed", "the open flag is listed");
         has(&index, "assertion fails", "C2's flag is listed");
         has(

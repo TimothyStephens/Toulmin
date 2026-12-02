@@ -1936,3 +1936,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The export copies `audit.html` into `DIR/audit/`, so one page of the export disagreed with the rule the branch states for every `tm-data` block (the review's M8); the layout stays the report object, which is what that page's data is.
 
 **Unverified in the sandbox.** The test links DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N2: the escaping test's fixture carries markup in a sentence, a column name, a review note, and a title
+
+**What.** Owner ruling on N2: add markup to the fixture wherever the design allows that text, and assert each reaches every page escaped. The `view_export.rs` fixture now has a title and C1's sentence and review note holding a `<script>` element (owner prose, rendered as Markdown and sanitized, so the element is dropped and the rest, `<em>table</em>`, `<em>fine</em>`, stays), and a third table column named `note<b>` (a column name is text, escaped as `note&lt;b&gt;` in the step tables' heads and the parse spec's list). A column name with markup is a legal header: 11.7 and `tm-files`' parse put no rule on a header's characters beyond matching the spec, and the Checker double-quotes every identifier (`tm_duckdb::quote_ident`), so it is in. The test asserts the raw forms on none of the eight pages (`flags.html`, `audit.html`, and `claims/C3.html` now included in the sweep) and the escaped or sanitized forms where each value is shown. A `<b>` in a Markdown field would survive, since `b` is in ammonia's allow list, so the Markdown fields carry a script element instead and the plain-text column name carries `<b>`.
+
+**Why.** Until item 82's scenario tests exist this test stands for 11.20's rule; it would not have caught raw markup in a sentence, a column name, a review note, or a title (the review's N2).
+
+**Unverified in the sandbox.** The test links DuckDB; whether `note<b>` passes `table.spec` and the Checker is the host run's to confirm (the reasoning above is from reading `parse.rs` and `translate.rs`). Clippy and `cargo fmt --check` ran.
