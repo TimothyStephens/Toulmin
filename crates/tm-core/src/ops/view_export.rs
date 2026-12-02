@@ -2,9 +2,13 @@
 //! DIR` writes the gate A page set from the read interface alone. `DIR`
 //! must be absent, or empty apart from an `audit/` directory that `tm audit
 //! --out DIR` left (`E8001` otherwise); the pages, the two static files,
-//! and, when `DIR/audit/` lacks them, a copy of the last audit's report
-//! files are written under it. The capability is taken for section 9's
-//! row (reads only); nothing is written to the record.
+//! and, when `DIR/audit/` lacks them and the record holds them, a copy of
+//! the last audit's report files are written under it; a page links the
+//! report only when the export holds it (11.20). The exporter makes the
+//! two Record calls section 9's row names, the chain head and that copy;
+//! the view module reads only through the read interface. The capability
+//! is taken for section 9's row (reads only); nothing is written to the
+//! record.
 
 use std::path::{Path, PathBuf};
 
@@ -92,7 +96,9 @@ fn listed<'a>(index: &'a Page, query: &str) -> impl Iterator<Item = &'a serde_js
 }
 
 /// Copy the last audit's report files (`audit/<hash>.html` and `.json`)
-/// from the record into `DIR/audit/` when they are not there yet (11.20).
+/// from the record into `DIR/audit/` when they are not there yet and the
+/// record holds them (11.20); after `tm audit --out OTHER` it holds none,
+/// and the pages then show the hash without a link.
 fn copy_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Written) -> Result<()> {
     let Some(last) = index
         .calls
@@ -148,10 +154,15 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
     };
     write(dir, "static/style.css", STYLE_CSS)?;
     write(dir, "static/actions.js", ACTIONS_JS)?;
-    let index = pages::index(core, &export)?;
+    // The export holds a report file when `DIR` already has it or the
+    // record does (the copy below brings it over); a page links the
+    // report only then (11.20).
+    let record_root = core.project.record.root().to_path_buf();
+    let in_export = |rel: &str| dir.join(rel).is_file() || record_root.join(rel).is_file();
+    let index = pages::index(core, &export, &in_export)?;
     write_page(dir, &index, &mut written)?;
     write_page(dir, &pages::flags_page(core)?, &mut written)?;
-    write_page(dir, &pages::audit_page(core)?, &mut written)?;
+    write_page(dir, &pages::audit_page(core, &in_export)?, &mut written)?;
     let reports: Vec<(ReportHandle, String)> = listed(&index, "reports.list")
         .filter_map(|r| {
             Some((
@@ -196,6 +207,7 @@ mod tests {
     use super::*;
     use crate::ops::{claim_add, file_register, report_add, table_spec};
     use crate::testutil::Fixture;
+    use crate::view::escape;
 
     /// Every cell is legal for its column (11.7): the markup sits in the
     /// `str` key column, where any text is a value; `lfc` holds decimals.
@@ -608,6 +620,94 @@ mod tests {
             &c2,
             "<th>Evidence exists</th>",
             "the recorded verdict is still shown",
+        );
+    }
+
+    /// 11.20's audit report rule: the pages link the report only when the
+    /// export holds it. An audit written to the record is copied and
+    /// linked; one written with `--out` to another directory is not in the
+    /// record, so nothing is copied and the pages show the hash and say the
+    /// report is not in this export.
+    #[test]
+    fn the_audit_report_is_linked_only_when_the_export_holds_it() {
+        use crate::audit::{Args as AuditArgs, audit};
+
+        let mut fx = project();
+        let elsewhere = fx.tmp.path().join("elsewhere");
+        let report = audit(
+            &mut fx.core,
+            &fx.cap,
+            &AuditArgs {
+                out: Some(elsewhere.clone()),
+                ..AuditArgs::default()
+            },
+        )
+        .unwrap();
+        assert!(report.html_path.starts_with(&elsewhere), "{report:?}");
+        let hash = report.report_hash.as_str();
+        let rel = crate::audit::relative_html_path(hash);
+        let out = fx.tmp.path().join("review-without-report");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            written.audit_copied,
+            Vec::<String>::new(),
+            "nothing to copy: the record holds no report"
+        );
+        assert!(!out.join(&rel).exists(), "{rel} is not in the export");
+        let audit_page = std::fs::read_to_string(out.join("audit.html")).unwrap();
+        has(
+            &audit_page,
+            &format!(
+                "<code>{}</code> (the report is not in this export",
+                escape(hash)
+            ),
+            "the audit page shows the hash and says the report is absent",
+        );
+        lacks(
+            &audit_page,
+            &format!("href=\"{rel}\""),
+            "the audit page links no file the export lacks",
+        );
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        has(
+            &index,
+            &format!("<code>{}</code> (not in this export)", escape(hash)),
+            "the index's last-audit line follows the same rule",
+        );
+        lacks(
+            &index,
+            &format!("href=\"{rel}\""),
+            "no dead link on the index",
+        );
+
+        // An audit written to the record: copied and linked.
+        let report = audit(&mut fx.core, &fx.cap, &AuditArgs::default()).unwrap();
+        let hash = report.report_hash.as_str();
+        let rel = crate::audit::relative_html_path(hash);
+        let out = fx.tmp.path().join("review-with-report");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            written.audit_copied,
+            vec![rel.clone(), rel.replace(".html", ".json")],
+            "the record's report files are copied"
+        );
+        assert!(out.join(&rel).is_file(), "{rel} is in the export");
+        let audit_page = std::fs::read_to_string(out.join("audit.html")).unwrap();
+        has(
+            &audit_page,
+            &format!("<a href=\"{rel}\"><code>{}</code></a>", escape(hash)),
+            "the audit page links the copied report",
+        );
+        lacks(
+            &audit_page,
+            "not in this export",
+            "the page does not say the report is absent when it is there",
+        );
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        has(
+            &index,
+            &format!("<a href=\"{rel}\"><code>{}</code></a>", escape(hash)),
+            "the index links the copied report",
         );
     }
 

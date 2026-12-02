@@ -1894,3 +1894,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Owner ruling on M2: section 9's `view.export` row lists, beside the read interface, the two Record calls the exporter makes, `Record::head()` for the chain head the pages and the action file state, and the copy of the last audit's report files from the record's `audit/` directory into `DIR/audit/`; 11.20 says the view module itself reads only through the read interface and that the two calls are the exporter's. No code change: `ops/view_export.rs` already makes exactly these two calls and `view/` makes none.
 
 **Why.** The row said the only library calls were the read interface, and the code made two more (the review's M2); the design now states what the code does, and the alternative (an `audit.last` that returns the report's source path) would have put a record-directory fact into a read-interface result.
+
+## 2026-12-02 P8 review M4: the audit report is linked only when the export holds it
+
+**What.** Owner ruling on M4: no dead link. 11.20's `audit.html` row now says the page links the report only when the export holds it (`DIR/audit/` already had the two files, or the export copied them from the record's `audit/`); otherwise, as after `tm audit --out OTHER`, the page shows the report hash, says the report is not in this export, and links nothing; the index's last-audit line follows the same rule. In code the exporter, which does the copy and makes the Record calls (M2), hands `pages::index` and `pages::audit_page` a predicate (`pages::InExport`: a relative path is in `DIR` or in the record), and `AuditView::href` is `None` when it says no; the view module still reads only through the read interface. `copy_audit_report` is unchanged: it copies when the record has the files and `DIR` lacks them. The alternative the review offered, `tm audit --out` also writing the record's copy, was not taken: `--out` exists to keep a report out of the record.
+
+**Why.** After `tm audit --out OTHER` the record holds no copy, the copy step found nothing, and the page linked a file that was not there (the review's M4).
+
+**Unverified in the sandbox.** The new test `the_audit_report_is_linked_only_when_the_export_holds_it` (an audit with `--out` elsewhere, then one to the record) links DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.

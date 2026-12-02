@@ -1,7 +1,7 @@
-{#- 11.20 `audit.html`: the last audit summary with a link to its report. -#}
+{#- 11.20 `audit.html`: the last audit summary and its report hash, linked only when the export holds the report. -#}
 <h1>Last audit</h1>
 {% if let Some(a) = audit %}
 <p>Run at {{ a.at }}{% if let Some(s) = a.since %}, since <code>{{ s }}</code>{% endif %}; event <code>{{ a.event }}</code>.</p>
 <table>{% for c in a.counts %}<tr><th>{{ c.name }}</th><td>{{ c.value }}</td></tr>{% endfor %}</table>
-<p>Report: <a href="{{ a.href }}"><code>{{ a.report_hash }}</code></a> ({{ a.summary }}).</p>
+<p>Report: {% if let Some(h) = a.href %}<a href="{{ h }}"><code>{{ a.report_hash }}</code></a>{% else %}<code>{{ a.report_hash }}</code> (the report is not in this export: it was written elsewhere with <code>tm audit --out</code>){% endif %} ({{ a.summary }}).</p>
 {% else %}<p>No audit has run. <code>tm audit</code> re-hashes every file, verifies the chain, re-runs every claim check, and writes its report under <code>audit/</code>.</p>{% endif %}

@@ -137,8 +137,9 @@ pub struct AuditView {
     pub since: Option<String>,
     /// The report hash.
     pub report_hash: String,
-    /// The report's path relative to the export root.
-    pub href: String,
+    /// The report's path relative to the page, when the export holds the
+    /// report (11.20); `None` links nothing and says so.
+    pub href: Option<String>,
     /// The counts.
     pub counts: Vec<Pair>,
     /// The counts in one sentence.
@@ -537,6 +538,11 @@ pub struct AuditPage {
     pub audit: Option<AuditView>,
 }
 
+/// Whether the export holds a file at a path relative to its root (11.20's
+/// audit report rule): the exporter decides, since it does the copy, and a
+/// page links the report only when this says so.
+pub type InExport<'a> = &'a dyn Fn(&str) -> bool;
+
 // ---------------------------------------------------------------- helpers
 
 fn render(t: &impl Template) -> Result<String> {
@@ -630,10 +636,11 @@ fn claim_link(c: &Value, prefix: &str) -> ClaimLink {
     }
 }
 
-fn audit_view(a: &Value, prefix: &str) -> Option<AuditView> {
+fn audit_view(a: &Value, prefix: &str, in_export: InExport<'_>) -> Option<AuditView> {
     if a.is_null() {
         return None;
     }
+    let rel = text(&a["path"]);
     let counts: Vec<Pair> = a
         .get("counts")
         .and_then(Value::as_object)
@@ -656,7 +663,7 @@ fn audit_view(a: &Value, prefix: &str) -> Option<AuditView> {
         at: text(&a["at"]),
         since: opt_text(&a["since"]),
         report_hash: text(&a["report_hash"]),
-        href: format!("{prefix}{}", text(&a["path"])),
+        href: in_export(&rel).then(|| format!("{prefix}{rel}")),
         counts,
         summary,
     })
@@ -913,7 +920,7 @@ fn verdict_view(v: &Value) -> VerdictView {
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn index(core: &mut Core, export: &Export) -> Result<Page> {
+pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Result<Page> {
     let mut calls = Vec::new();
     let file_filter = FileFilter::default();
     let files_json = files::files_list(core, &file_filter)?;
@@ -1017,7 +1024,7 @@ pub fn index(core: &mut Core, export: &Export) -> Result<Page> {
                     .collect()
             })
             .unwrap_or_default(),
-        audit: audit_view(&audit_json, ""),
+        audit: audit_view(&audit_json, "", in_export),
     };
     let body = render(&page)?;
     Ok(Page {
@@ -1660,7 +1667,7 @@ pub fn flags_page(core: &mut Core) -> Result<Page> {
 ///
 /// # Errors
 /// The read interface's; `Error::Render`.
-pub fn audit_page(core: &mut Core) -> Result<Page> {
+pub fn audit_page(core: &mut Core, in_export: InExport<'_>) -> Result<Page> {
     let audit_json = audit::audit_last(core)?;
     let calls = vec![Call {
         query: "audit.last",
@@ -1668,7 +1675,7 @@ pub fn audit_page(core: &mut Core) -> Result<Page> {
         result: Ok(audit_json.clone()),
     }];
     let page = AuditPage {
-        audit: audit_view(&audit_json, ""),
+        audit: audit_view(&audit_json, "", in_export),
     };
     let body = render(&page)?;
     Ok(Page {
