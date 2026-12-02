@@ -426,15 +426,18 @@ mod tests {
         let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
         has(&file, "DE <em>table</em>", "the title is Markdown");
         lacks(&file, "<script>alert", "the description is sanitized");
-        has(
-            &file,
-            "G3&lt;b&gt;",
-            "the key cell is text on the file page",
-        );
+        // 11.20's file page shows no rows: the key cell is not on it in any
+        // form, so only its raw form is checked for here; the claim page
+        // below shows it escaped.
         lacks(
             &file,
             "G3<b>",
             "the key cell's markup never reaches the file page raw",
+        );
+        has(
+            &file,
+            "claims/C2.html",
+            "the file page links the claims citing F1@v1",
         );
 
         let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
