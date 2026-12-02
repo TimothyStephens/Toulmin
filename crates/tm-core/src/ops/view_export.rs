@@ -206,6 +206,7 @@ mod tests {
 
     use super::*;
     use crate::ops::{claim_add, file_register, report_add, table_spec};
+    use crate::read::claims;
     use crate::testutil::Fixture;
     use crate::view::escape;
 
@@ -214,16 +215,18 @@ mod tests {
     const TABLE: &str = "gene_id\tlfc\nG1\t2.5\nG2\t-1.0\nG3<b>\t0.5\n";
 
     /// A project with a keyed table, a report, a qualitative claim that
-    /// holds, and a quantitative claim whose assertion fails; the table's
-    /// last key holds `<b>` so a cell reaches the pages as text, and the
-    /// description and a qualifier hold a script element so owner prose
-    /// reaches them sanitized.
+    /// holds (C1), a quantitative claim whose assertion fails (C2), and a
+    /// quantitative claim that holds over the same two rows (C3, so each
+    /// of C2 and C3 cites rows the other cites); the table's last key holds
+    /// `<b>` so a cell reaches the pages as text, and the description and
+    /// a qualifier hold a script element so owner prose reaches them
+    /// sanitized.
     fn project() -> Fixture {
         let mut fx = Fixture::init();
         fx.write("de.tsv", TABLE);
         fx.write(
             "report.md",
-            "[Three genes]{.claim ref=C1}. [Two are up]{.claim ref=C2}.\n",
+            "[Three genes]{.claim ref=C1}. [Two are up]{.claim ref=C2}. [Both up genes]{.claim ref=C3}.\n",
         );
         file_register::register(
             &mut fx.core,
@@ -266,8 +269,17 @@ mod tests {
             },
         )
         .unwrap();
+        add_up_count_claim(&mut fx, "Two are up", "99");
+        add_up_count_claim(&mut fx, "Both up genes", "2");
+        fx
+    }
+
+    /// A quantitative claim over `F1@v1`: `filter lfc > 0` (two rows, `G1`
+    /// and `G3<b>`), asserting that the count equals `expected`.
+    fn add_up_count_claim(fx: &mut Fixture, sentence: &str, expected: &str) {
+        let tag = sentence.replace(' ', "-");
         let steps = fx.write(
-            "steps.json",
+            &format!("steps-{tag}.json"),
             &json!({
                 "steps": 1, "tables": {"de": "F1@v1"}, "from": "de",
                 "ops": [{"op": "filter", "v": 1, "where": "lfc > 0"}]
@@ -275,8 +287,8 @@ mod tests {
             .to_string(),
         );
         let assert = fx.write(
-            "assert.json",
-            &json!({"assert": 1, "kind": "count", "op": "eq", "expected": {"t": "int", "v": "99"}})
+            &format!("assert-{tag}.json"),
+            &json!({"assert": 1, "kind": "count", "op": "eq", "expected": {"t": "int", "v": expected}})
                 .to_string(),
         );
         claim_add::add(
@@ -285,7 +297,7 @@ mod tests {
             &claim_add::Args {
                 report: "T1".into(),
                 expected_ref: None,
-                sentence: "Two are up".into(),
+                sentence: sentence.into(),
                 cited: vec!["F1@v1".into()],
                 steps_file: Some(steps),
                 assert_file: Some(assert),
@@ -294,7 +306,6 @@ mod tests {
             },
         )
         .unwrap();
-        fx
     }
 
     fn tm_data(html: &str) -> Vec<Value> {
@@ -308,6 +319,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one assertion per embedded call, each with its message"
+    )]
     fn the_export_writes_the_gate_a_page_set_from_the_read_interface() {
         let mut fx = project();
         let out = fx.tmp.path().join("review");
@@ -321,6 +336,7 @@ mod tests {
                 "reports/T1.html",
                 "claims/C1.html",
                 "claims/C2.html",
+                "claims/C3.html",
                 "files/F1.html",
             ]
         );
@@ -366,17 +382,104 @@ mod tests {
                 "files.lineage"
             ]
         );
-        assert_eq!(c2_calls[1]["params"]["limit"], 500);
-        let c1 = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+        assert_eq!(c2_calls[0]["params"]["limit"], 500, "claims.show's limit");
         assert_eq!(
-            queries(&tm_data(&c1)),
+            c2_calls[1]["params"]["limit"], 500,
+            "claims.evidence's limit"
+        );
+        assert_eq!(
+            c2_calls[2]["params"],
+            json!({"ref": "C2", "limit": 500}),
+            "claims.citing_rows takes the ref and the limit (section 10)"
+        );
+        let citing = &c2_calls[2]["result"];
+        assert_eq!(citing["version"], "F1@v1", "{citing}");
+        assert_eq!(
+            citing["row_count"], 2,
+            "both of C2's rows are cited by C3; {citing}"
+        );
+        let mut keys: Vec<String> = citing["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["key"][0]["v"].as_str().unwrap().to_owned())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, ["G1", "G3<b>"], "{citing}");
+        for r in citing["rows"].as_array().unwrap() {
+            assert_eq!(r["claims"].as_array().unwrap().len(), 1, "{r}");
+            assert_eq!(
+                r["claims"][0]["ref"], "C3",
+                "the claim itself is left out; {r}"
+            );
+        }
+        has(
+            &c2,
+            "claims/C3.html",
+            "the claim page links the citing claim",
+        );
+        has(
+            &c2,
+            "2 rows another claim cites",
+            "the citing section states its count",
+        );
+        let c1 = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+        let c1_calls = tm_data(&c1);
+        assert_eq!(
+            queries(&c1_calls),
             [
                 "claims.show",
                 "claims.evidence",
+                "claims.citing_rows",
                 "claims.history",
                 "files.lineage"
             ],
-            "a qualitative claim has no key map, so no citing_rows call"
+            "every claim page makes the five calls 11.20 lists"
+        );
+        assert!(
+            c1_calls[2]["result"]["version"].is_null(),
+            "a qualitative claim has no key map; {}",
+            c1_calls[2]["result"]
+        );
+        assert_eq!(c1_calls[2]["result"]["row_count"], 0);
+    }
+
+    /// 11.20's bound: no block of the claim page grows with the final row
+    /// count beyond `view.rows_per_page`. `claims.show` cuts each key map to
+    /// `limit` and states its true length; `claims.citing_rows` returns the
+    /// first `limit` cited rows and the true count.
+    #[test]
+    fn the_claim_page_blocks_are_bounded_by_the_limit() {
+        let mut fx = project();
+        let c2 = ClaimRef::parse("C2").unwrap();
+        let show = claims::claims_show(&mut fx.core, c2, Some(1)).unwrap();
+        let verdict = show["verdicts"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            verdict["key_map_count"], 2,
+            "the key map's true length; {verdict}"
+        );
+        assert_eq!(
+            verdict["body"]["key_map"].as_array().unwrap().len(),
+            1,
+            "the body's key map is cut to the limit; {verdict}"
+        );
+        assert!(
+            verdict["body"]["key_map_hash"].is_string(),
+            "the hash of the whole map stays; {verdict}"
+        );
+        let full = claims::claims_show(&mut fx.core, c2, None).unwrap();
+        let full_verdict = full["verdicts"].as_array().unwrap().last().unwrap();
+        assert_eq!(full_verdict["body"]["key_map"].as_array().unwrap().len(), 2);
+        let citing = claims::claims_citing_rows(&mut fx.core, c2, Some(1)).unwrap();
+        assert_eq!(citing["rows"].as_array().unwrap().len(), 1, "{citing}");
+        assert_eq!(citing["row_count"], 2, "{citing}");
+        assert_eq!(citing["limit"], 1, "{citing}");
+        let c1 = ClaimRef::parse("C1").unwrap();
+        let qualitative = claims::claims_show(&mut fx.core, c1, Some(1)).unwrap();
+        let v = qualitative["verdicts"].as_array().unwrap().last().unwrap();
+        assert!(
+            v["key_map_count"].is_null() && v["body"]["key_map"].is_null(),
+            "a null key map has a null count; {v}"
         );
     }
 

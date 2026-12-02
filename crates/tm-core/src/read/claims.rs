@@ -402,12 +402,31 @@ pub fn claims_list_json(core: &mut Core, filter: &ListFilter) -> Result<Value> {
     Ok(list(claims_list(core, filter)?.iter().map(Listed::to_json)))
 }
 
+/// A verdict as `claims.show` returns it (section 10): `{"event","at",
+/// "key_map_count","body"}`, the body's `key_map` cut to its first `limit`
+/// tuples and `key_map_count` its true length (`null` for a `null` map),
+/// so the result does not grow with the final row count beyond `limit`.
+fn verdict_json(v: &VerdictRow, limit: usize) -> Value {
+    let mut body = v.body.clone();
+    let key_map_count = match body.get_mut("key_map").and_then(Value::as_array_mut) {
+        Some(map) => {
+            let count = map.len();
+            map.truncate(limit);
+            Value::from(count)
+        }
+        None => Value::Null,
+    };
+    json!({"event": v.event_id, "at": v.at, "key_map_count": key_map_count, "body": body})
+}
+
 /// `claims.show`: the full claim, every revision, every verdict with its
-/// SQL and versions, reviews, flags, and spans.
+/// SQL and versions (each key map cut to `limit` tuples with its true
+/// count beside it), reviews, flags, and spans.
 ///
 /// # Errors
 /// `E6201` unknown ref; `Error::Index`.
-pub fn claims_show(core: &mut Core, claim_ref: ClaimRef) -> Result<Value> {
+pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -> Result<Value> {
+    let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let all_flags = flags::compute(core)?;
     let mut tx = core.index.begin()?;
     let row = claim_row(&mut tx, claim_ref)?
@@ -443,7 +462,7 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef) -> Result<Value> {
         "current_revision": row.current_revision,
         "current": content_json(&current),
         "revisions": revisions.iter().map(|(id, at, c)| json!({"event": id, "at": at, "content": content_json(c)})).collect::<Vec<_>>(),
-        "verdicts": verdicts.iter().map(|v| json!({"event": v.event_id, "at": v.at, "body": v.body})).collect::<Vec<_>>(),
+        "verdicts": verdicts.iter().map(|v| verdict_json(v, limit)).collect::<Vec<_>>(),
         "reviews": reviews.iter().map(review_json).collect::<Vec<_>>(),
         "flags": all_flags.iter().filter(|f| (f.subject_kind == "claim" && f.subject == subject) || (f.subject_kind == "span" && f.reason.contains(&format!(" {subject} ")))).map(Flag::to_json).collect::<Vec<_>>(),
         "spans": spans.iter().map(|s| json!({
@@ -477,50 +496,108 @@ pub fn claims_history(core: &mut Core, claim_ref: ClaimRef) -> Result<Value> {
     )))
 }
 
-/// `claims.citing_rows`: the claims whose key map holds the row (11.17);
-/// a claim whose final table comes from a `group` is left out.
+/// `claims.citing_rows` (section 10): the other claims citing the rows of
+/// the claim's current verdict. `version` is the first `against` entry of
+/// the current revision's latest verdict, the version its key map is filed
+/// under (11.16, 11.17), or `null` when there is no verdict or the key map
+/// is `null`; `rows` lists the first `limit` key tuples of that key map
+/// that another claim's key map also holds (`claim_keys`), in key map
+/// order, with the claim itself left out and a claim whose final table
+/// comes from a `group` left out (11.17); `row_count` is the true count of
+/// such tuples.
 ///
 /// # Errors
-/// `Error::Index`.
+/// `E6201` unknown ref; `Error::Index`.
 pub fn claims_citing_rows(
     core: &mut Core,
-    version: &VersionHandle,
-    keys: &[Vec<TypedValue>],
+    claim_ref: ClaimRef,
+    limit: Option<usize>,
 ) -> Result<Value> {
+    let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let mut tx = core.index.begin()?;
-    let mut out = Vec::new();
-    for key in keys {
-        let tuple = tm_formats::canonical::canonical(&Value::Array(
-            key.iter().map(TypedValue::to_json).collect(),
-        ))?;
-        let rows = tx.query_rows(
-            "SELECT ref FROM claim_keys WHERE version = ? AND key_tuple = ? ORDER BY CAST(substr(ref, 2) AS INTEGER)",
-            &[Param::from(version.to_string()), Param::from(tuple.as_str())],
+    let row = claim_row(&mut tx, claim_ref)?
+        .ok_or_else(|| Error::code(Code::E6201, format!("no claim {claim_ref}")))?;
+    let version = current_verdict(&mut tx, &row)?
+        .filter(|v| !v.body["key_map"].is_null())
+        .and_then(|v| v.against.first().cloned());
+    let mut rows: Vec<Value> = Vec::new();
+    let mut row_count: usize = 0;
+    if let Some(version) = &version {
+        // One pass over the claim's own key tuples joined with every other
+        // claim's row for the same version, in the fold's insertion order,
+        // which is key map order (11.17).
+        let matches = tx.query_rows(
+            "SELECT a.key_tuple, b.ref FROM claim_keys a JOIN claim_keys b \
+             ON b.version = a.version AND b.key_tuple = a.key_tuple AND b.ref <> a.ref \
+             WHERE a.ref = ? AND a.version = ? \
+             ORDER BY a.rowid, CAST(substr(b.ref, 2) AS INTEGER)",
+            &[
+                Param::from(claim_ref.to_string()),
+                Param::from(version.as_str()),
+            ],
         )?;
-        let mut refs = Vec::new();
-        for r in rows {
-            let Some(cr) = r.text(0).and_then(ClaimRef::parse) else {
-                continue;
-            };
-            let Some(row) = claim_row(&mut tx, cr)? else {
-                continue;
-            };
-            let content = revision_content(&mut tx, &row.current_revision)?;
-            if has_group(&content) {
-                continue;
+        // Each other claim's listing, resolved once: `None` for a grouped
+        // claim or one the index does not hold.
+        let mut listed: std::collections::BTreeMap<String, Option<Value>> =
+            std::collections::BTreeMap::new();
+        let mut current: Option<(String, Vec<Value>)> = None;
+        let flush = |current: &mut Option<(String, Vec<Value>)>,
+                     rows: &mut Vec<Value>,
+                     row_count: &mut usize| {
+            if let Some((tuple, claims)) = current.take()
+                && !claims.is_empty()
+            {
+                *row_count += 1;
+                if rows.len() < limit {
+                    let key: Value = serde_json::from_str(&tuple).unwrap_or(Value::Null);
+                    rows.push(json!({"key": key, "claims": claims}));
+                }
             }
-            refs.push(json!({
-                "ref": cr.to_string(),
-                "state": row.state.as_str(),
-                "sentence": content.sentence,
-            }));
+        };
+        for m in &matches {
+            let tuple = m.text(0).unwrap_or_default().to_owned();
+            let Some(other) = m.text(1).and_then(ClaimRef::parse) else {
+                continue;
+            };
+            if current.as_ref().is_none_or(|(t, _)| *t != tuple) {
+                flush(&mut current, &mut rows, &mut row_count);
+                current = Some((tuple.clone(), Vec::new()));
+            }
+            let other_ref = other.to_string();
+            let entry = if let Some(e) = listed.get(&other_ref) {
+                e.clone()
+            } else {
+                let e = match claim_row(&mut tx, other)? {
+                    Some(r) => {
+                        let content = revision_content(&mut tx, &r.current_revision)?;
+                        (!has_group(&content)).then(|| {
+                            json!({
+                                "ref": other.to_string(),
+                                "state": r.state.as_str(),
+                                "sentence": content.sentence,
+                            })
+                        })
+                    }
+                    None => None,
+                };
+                listed.insert(other_ref, e.clone());
+                e
+            };
+            if let (Some(e), Some((_, claims))) = (entry, current.as_mut()) {
+                claims.push(e);
+            }
         }
-        out.push(
-            json!({"key": key.iter().map(TypedValue::to_json).collect::<Vec<_>>(), "claims": refs}),
-        );
+        flush(&mut current, &mut rows, &mut row_count);
     }
     tx.rollback()?;
-    Ok(Value::Array(out))
+    Ok(json!({
+        "ref": claim_ref.to_string(),
+        "revision": row.current_revision,
+        "version": version,
+        "rows": rows,
+        "row_count": row_count,
+        "limit": limit,
+    }))
 }
 
 /// True when the content's steps hold a `group` op (11.17's `citing_rows`

@@ -51,7 +51,8 @@
 {% endfor %}</tbody></table>{% endif %}
 
 <h2>Other claims citing these rows</h2>
-{% if citing.is_empty() %}<p>None.</p>{% else %}<table><thead><tr><th>Row</th><th>Claims</th></tr></thead><tbody>
+{% if citing.is_empty() %}<p>None.</p>{% else %}<p class="muted">{{ citing_count }} rows another claim cites{% if citing_capped %}; the first {{ citing.len() }} shown, <code>{{ citing_cmd }}</code> returns the rest{% endif %}.</p>
+<table><thead><tr><th>Row</th><th>Claims</th></tr></thead><tbody>
 {% for c in citing %}<tr><td>{{ c.key }}</td><td>{% for l in c.claims %}<a href="{{ l.href }}">{{ l.claim_ref }}</a> <span class="muted">({{ l.state }})</span> {{ l.sentence_html|safe }}<br>{% endfor %}</td></tr>
 {% endfor %}</tbody></table>{% endif %}
 

@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use tm_claims::claim::{Kind, State};
 use tm_files::Level;
 use tm_formats::id::{ClaimRef, FileHandle, ReportHandle, VersionHandle};
-use tm_formats::typed_value::TypedValue;
 
 use crate::ops::Core;
 use crate::read::claims::{self, ListFilter as ClaimFilter};
@@ -418,8 +417,15 @@ pub struct ClaimPage {
     pub flags: Vec<FlagView>,
     /// Reviews.
     pub reviews: Vec<ReviewView>,
-    /// Other claims citing these rows.
+    /// Other claims citing these rows: the first `view.rows_per_page` rows
+    /// another claim cites.
     pub citing: Vec<CitingView>,
+    /// The true count of such rows, with separators.
+    pub citing_count: String,
+    /// More rows than shown.
+    pub citing_capped: bool,
+    /// The command that reads the rest.
+    pub citing_cmd: String,
     /// The analysis trees.
     pub trees: Vec<TreeView>,
     /// The history.
@@ -1266,13 +1272,13 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
     let path = format!("claims/{claim_ref}.html");
     let prefix = "../";
     let mut calls = Vec::new();
-    let show = claims::claims_show(core, claim_ref)?;
+    let limit = core.settings.rows_per_page();
+    let show = claims::claims_show(core, claim_ref, Some(limit))?;
     calls.push(Call {
         query: "claims.show",
-        params: json!({"ref": claim_ref.to_string()}),
+        params: json!({"ref": claim_ref.to_string(), "limit": limit}),
         result: Ok(show.clone()),
     });
-    let limit = core.settings.rows_per_page();
     // A catalog refusal is the entry's `error` and the section's text
     // (11.20); any other error stops the export.
     let evidence_call = match claims::claims_evidence(core, claim_ref, Some(limit)) {
@@ -1303,47 +1309,30 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         .rev()
         .find(|v| v["body"]["revision"] == revision)
         .cloned();
-    // Other claims citing these rows: the key map's version and tuples.
-    let mut citing = Vec::new();
-    if let Some(v) = &verdict_json
-        && let Some(keys) = v["body"]["key_map"].as_array()
-        && let Some(first) = v["body"]["against"][0].as_str()
-        && let Some(version) = VersionHandle::parse(first)
-        && !keys.is_empty()
-    {
-        let tuples: Vec<Vec<TypedValue>> = keys
-            .iter()
-            .map(|k| {
-                k.as_array()
-                    .unwrap_or(&empty)
-                    .iter()
-                    .map(|x| TypedValue::from_json(x, ""))
-                    .collect::<std::result::Result<Vec<_>, _>>()
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let result = claims::claims_citing_rows(core, &version, &tuples)?;
-        calls.push(Call {
-            query: "claims.citing_rows",
-            params: json!({"version": version.to_string(), "keys": keys}),
-            result: Ok(result.clone()),
-        });
-        let me = claim_ref.to_string();
-        for row in result.as_array().unwrap_or(&empty) {
-            let others: Vec<ClaimLink> = row["claims"]
+    // Other claims citing these rows: the first `limit` rows another claim
+    // cites, with the true count (11.20's bound).
+    let citing_json = claims::claims_citing_rows(core, claim_ref, Some(limit))?;
+    calls.push(Call {
+        query: "claims.citing_rows",
+        params: json!({"ref": claim_ref.to_string(), "limit": limit}),
+        result: Ok(citing_json.clone()),
+    });
+    let citing: Vec<CitingView> = citing_json["rows"]
+        .as_array()
+        .unwrap_or(&empty)
+        .iter()
+        .map(|row| CitingView {
+            key: key_text(&row["key"]),
+            claims: row["claims"]
                 .as_array()
                 .unwrap_or(&empty)
                 .iter()
-                .filter(|c| c["ref"] != me)
                 .map(|c| claim_link(c, prefix))
-                .collect();
-            if !others.is_empty() {
-                citing.push(CitingView {
-                    key: key_text(&row["key"]),
-                    claims: others,
-                });
-            }
-        }
-    }
+                .collect(),
+        })
+        .collect();
+    let citing_count = citing_json["row_count"].as_u64().unwrap_or(0);
+    let citing_capped = citing_count > u64::try_from(citing.len()).unwrap_or(u64::MAX);
     let history = claims::claims_history(core, claim_ref)?;
     calls.push(Call {
         query: "claims.history",
@@ -1438,6 +1427,9 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
             })
             .collect(),
         citing,
+        citing_count: thousands(citing_count),
+        citing_capped,
+        citing_cmd: format!("tm claim citing-rows {claim_ref} --json"),
         trees,
         history: history
             .as_array()
