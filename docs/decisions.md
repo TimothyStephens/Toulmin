@@ -1978,3 +1978,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** A reviewer comparing an emphasized cell with a 34-digit `expected` by eye saw a rounded value (the review's N6).
 
 **Unverified in the sandbox.** The two unit tests link DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N7: `params` holds every parameter, `null` when not given
+
+**What.** N7: 11.20 said `params` holds "the parameters used"; the pages write every optional parameter as an explicit `null`. The sentence now reads "every parameter of the query under its section 10 name, `null` for one not given, and `{}` for a query that takes none", which is what the pages do; `view::Call::params`'s doc says the same. No code change. The 2026-12-01 gap-decision bullet on explicit nulls stands and is now the design's text.
+
+**Why.** The G9 parity test reads the parameters off the entry; stating every parameter leaves it nothing to infer (the review's N7).
