@@ -503,6 +503,137 @@ mod tests {
         );
     }
 
+    /// Section 10: `claims.citing_rows` does not apply to a claim whose own
+    /// steps hold a `group`, since its key map holds `by` tuples and not
+    /// row keys. C4 groups `F1@v1` by `gene_id`, so each of its `by` tuples
+    /// equals a row key C2 and C3 cite; it gets `applies` false, no version,
+    /// and no rows, C2's citing rows still name C3 alone, and the claim page
+    /// says the section does not apply (11.20), never an empty list.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the grouped claim is built, queried, and its page read, each with its message"
+    )]
+    fn a_grouped_claim_gets_no_citing_rows_and_the_not_applicable_text() {
+        let mut fx = project();
+        fx.write(
+            "report.md",
+            "[Three genes <script>alert(3)</script>]{.claim ref=C1}. [Two are up]{.claim ref=C2}. [Both up genes]{.claim ref=C3}. [Three groups]{.claim ref=C4}.\n",
+        );
+        report_add::add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
+        let steps = fx.write(
+            "steps-grouped.json",
+            &json!({
+                "steps": 1, "tables": {"de": "F1@v1"}, "from": "de",
+                "ops": [{"op": "group", "v": 1, "by": ["gene_id"],
+                         "aggregates": [{"as": "n", "fn": "count", "column": "lfc"}]}]
+            })
+            .to_string(),
+        );
+        let assert = fx.write(
+            "assert-grouped.json",
+            &json!({"assert": 1, "kind": "count", "op": "eq", "expected": {"t": "int", "v": "3"}})
+                .to_string(),
+        );
+        claim_add::add(
+            &mut fx.core,
+            &fx.cap,
+            &claim_add::Args {
+                report: "T1".into(),
+                expected_ref: None,
+                sentence: "Three groups".into(),
+                cited: vec!["F1@v1".into()],
+                steps_file: Some(steps),
+                assert_file: Some(assert),
+                kind: Kind::Quantitative,
+                qualifiers: None,
+            },
+        )
+        .unwrap();
+        let c4 = ClaimRef::parse("C4").unwrap();
+        let show = claims::claims_show(&mut fx.core, c4, None).unwrap();
+        let verdict = show["verdicts"].as_array().unwrap().last().unwrap();
+        let key_map = verdict["body"]["key_map"].as_array().unwrap();
+        assert!(
+            key_map.iter().any(|t| t[0]["v"] == "G1"),
+            "looked for C4's by tuple G1, which equals a row key C2 and C3 cite; key map {key_map:?}"
+        );
+        let citing = claims::claims_citing_rows(&mut fx.core, c4, None).unwrap();
+        assert_eq!(
+            citing["applies"], false,
+            "looked for applies false on the grouped claim; {citing}"
+        );
+        assert!(
+            citing["version"].is_null(),
+            "looked for a null version on the grouped claim; {citing}"
+        );
+        assert_eq!(
+            citing["rows"],
+            json!([]),
+            "looked for no citing rows on the grouped claim, whose by tuples equal other claims' row keys; {citing}"
+        );
+        assert_eq!(
+            citing["row_count"], 0,
+            "looked for a zero row count on the grouped claim; {citing}"
+        );
+        let c2 = ClaimRef::parse("C2").unwrap();
+        let c2_citing = claims::claims_citing_rows(&mut fx.core, c2, None).unwrap();
+        assert_eq!(
+            c2_citing["applies"], true,
+            "looked for applies true on an ungrouped claim; {c2_citing}"
+        );
+        for r in c2_citing["rows"].as_array().unwrap() {
+            let refs: Vec<&str> = r["claims"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["ref"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                refs,
+                ["C3"],
+                "looked for C3 alone on C2's row, the grouped C4 left out (11.17); {r}"
+            );
+        }
+
+        let out = fx.tmp.path().join("review");
+        export(&mut fx.core, &fx.cap, &out).unwrap();
+        let page = std::fs::read_to_string(out.join("claims/C4.html")).unwrap();
+        has(
+            &page,
+            "This section does not apply to a grouped claim",
+            "the grouped claim's page says the citing-rows section does not apply",
+        );
+        lacks(
+            &page,
+            "rows another claim cites",
+            "the grouped claim's page states no count of citing rows",
+        );
+        lacks(
+            &page,
+            "<th>Row</th><th>Claims</th>",
+            "the grouped claim's page shows no citing-rows table",
+        );
+        lacks(
+            &page,
+            "citing these rows</h2>\n<p>None.</p>",
+            "the grouped claim's page never shows an empty list under the citing-rows head",
+        );
+        let calls = tm_data(&page);
+        assert_eq!(calls[2]["query"], "claims.citing_rows", "{}", calls[2]);
+        assert_eq!(
+            calls[2]["result"]["applies"], false,
+            "looked for applies false in the page's claims.citing_rows entry; {}",
+            calls[2]["result"]
+        );
+        let c2_page = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
+        lacks(
+            &c2_page,
+            "does not apply to a grouped claim",
+            "an ungrouped claim's page keeps its citing-rows list",
+        );
+    }
+
     /// A short excerpt of `page` around the first occurrence of `needle`,
     /// or its opening when the needle is absent, so a failure reads from
     /// the host output alone.

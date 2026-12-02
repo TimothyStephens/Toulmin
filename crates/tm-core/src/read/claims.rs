@@ -504,7 +504,11 @@ pub fn claims_history(core: &mut Core, claim_ref: ClaimRef) -> Result<Value> {
 /// that another claim's key map also holds (`claim_keys`), in key map
 /// order, with the claim itself left out and a claim whose final table
 /// comes from a `group` left out (11.17); `row_count` is the true count of
-/// such tuples.
+/// such tuples. `applies` is `false` for a claim whose own current
+/// revision's steps hold a `group`: its key map holds `by` tuples and not
+/// row keys, so the query does not apply to it, its tuples are matched
+/// against no other claim's row keys, and the result has `version` `null`,
+/// no rows, and `row_count` 0 (section 10).
 ///
 /// # Errors
 /// `E6201` unknown ref; `Error::Index`.
@@ -517,9 +521,17 @@ pub fn claims_citing_rows(
     let mut tx = core.index.begin()?;
     let row = claim_row(&mut tx, claim_ref)?
         .ok_or_else(|| Error::code(Code::E6201, format!("no claim {claim_ref}")))?;
-    let version = current_verdict(&mut tx, &row)?
-        .filter(|v| !v.body["key_map"].is_null())
-        .and_then(|v| v.against.first().cloned());
+    // The subject's own grouping is read before the join: a grouped claim's
+    // key map holds `by` tuples, which must not be matched against other
+    // claims' row keys (section 10).
+    let applies = !has_group(&revision_content(&mut tx, &row.current_revision)?);
+    let version = if applies {
+        current_verdict(&mut tx, &row)?
+            .filter(|v| !v.body["key_map"].is_null())
+            .and_then(|v| v.against.first().cloned())
+    } else {
+        None
+    };
     let mut rows: Vec<Value> = Vec::new();
     let mut row_count: usize = 0;
     if let Some(version) = &version {
@@ -594,6 +606,7 @@ pub fn claims_citing_rows(
         "ref": claim_ref.to_string(),
         "revision": row.current_revision,
         "version": version,
+        "applies": applies,
         "rows": rows,
         "row_count": row_count,
         "limit": limit,

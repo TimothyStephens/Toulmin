@@ -418,6 +418,11 @@ pub struct ClaimPage {
     pub flags: Vec<FlagView>,
     /// Reviews.
     pub reviews: Vec<ReviewView>,
+    /// Whether `claims.citing_rows` applies to this claim: false for a
+    /// claim whose own steps hold a `group`, whose key map holds `by`
+    /// tuples and not row keys (section 10), so the section says so and
+    /// lists nothing.
+    pub citing_applies: bool,
     /// Other claims citing these rows: the first `view.rows_per_page` rows
     /// another claim cites.
     pub citing: Vec<CitingView>,
@@ -1332,6 +1337,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
                 .collect(),
         })
         .collect();
+    let citing_applies = citing_json["applies"].as_bool().unwrap_or(true);
     let citing_count = citing_json["row_count"].as_u64().unwrap_or(0);
     let citing_capped = citing_count > u64::try_from(citing.len()).unwrap_or(u64::MAX);
     let history = claims::claims_history(core, claim_ref)?;
@@ -1427,6 +1433,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
                 revision: text(&r["revision"]),
             })
             .collect(),
+        citing_applies,
         citing,
         citing_count: thousands(citing_count),
         citing_capped,
