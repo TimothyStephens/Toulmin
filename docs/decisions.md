@@ -1977,6 +1977,8 @@ The host is 2.4 times slower than CI on the rebuild.
 
 **Why.** A reviewer comparing an emphasized cell with a 34-digit `expected` by eye saw a rounded value (the review's N6).
 
+**Supersession (added 2026-12-02, the re-audit's N11).** This entry changes the 2026-12-01 gap-decision bullet on scientific notation ("A number longer than 20 characters is displayed in scientific notation with at most 15 significant digits, the positional text in the cell's `title`; `tm-data` carries the positional form (11.6, ruling 32)"): that bullet applied to every cell, and it now applies to every cell that is not emphasized; an emphasized cell keeps the positional text. The rest of the bullet (the 20-character threshold, the 15 significant digits, the positional text in `title`, `tm-data` positional) stands.
+
 **Unverified in the sandbox.** The two unit tests link DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
 
 ## 2026-12-02 P8 review N7: `params` holds every parameter, `null` when not given
