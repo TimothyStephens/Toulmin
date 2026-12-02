@@ -196,11 +196,15 @@ mod tests {
     use crate::ops::{claim_add, file_register, report_add, table_spec};
     use crate::testutil::Fixture;
 
-    const TABLE: &str = "gene_id\tlfc\nG1\t2.5\nG2\t-1.0\nG3\t<b>\n";
+    /// Every cell is legal for its column (11.7): the markup sits in the
+    /// `str` key column, where any text is a value; `lfc` holds decimals.
+    const TABLE: &str = "gene_id\tlfc\nG1\t2.5\nG2\t-1.0\nG3<b>\t0.5\n";
 
     /// A project with a keyed table, a report, a qualitative claim that
     /// holds, and a quantitative claim whose assertion fails; the table's
-    /// last key holds `<b>` so a cell reaches the pages as text.
+    /// last key holds `<b>` so a cell reaches the pages as text, and the
+    /// description and a qualifier hold a script element so owner prose
+    /// reaches them sanitized.
     fn project() -> Fixture {
         let mut fx = Fixture::init();
         fx.write("de.tsv", TABLE);
@@ -245,7 +249,7 @@ mod tests {
                 steps_file: None,
                 assert_file: None,
                 kind: Kind::Qualitative,
-                qualifiers: Some("in this dataset".into()),
+                qualifiers: Some("in this dataset <script>alert(2)</script>".into()),
             },
         )
         .unwrap();
@@ -375,8 +379,11 @@ mod tests {
             "the description is sanitized"
         );
         let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
-        assert!(c2.contains("&lt;b&gt;"), "the cell is text");
-        assert!(!c2.contains("<td><b></td>"));
+        assert!(c2.contains("G3&lt;b&gt;"), "the cell is text: {c2}");
+        assert!(
+            !c2.contains("G3<b>"),
+            "the cell's markup never reaches the page raw"
+        );
         assert!(c2.contains("verdict fails"), "the assertion fails");
         assert!(!c2.contains(">holds<"), "G1: nothing shows holds");
         assert!(c2.contains("id=\"tm-review\""));
@@ -388,6 +395,10 @@ mod tests {
         assert!(c1.contains("no system check"));
         assert!(c1.contains(">holds<"), "the evidence of C1 holds");
         assert!(c1.contains("in this dataset"));
+        assert!(
+            !c1.contains("<script>alert(2)"),
+            "the qualifier is sanitized: {c1}"
+        );
         // The `tm-data` block of every page holds no raw `<`.
         for rel in [
             "index.html",
