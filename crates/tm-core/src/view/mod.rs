@@ -81,11 +81,21 @@ pub fn markdown(text: &str) -> String {
     let parser = pulldown_cmark::Parser::new(text);
     let mut html = String::with_capacity(text.len() + 16);
     pulldown_cmark::html::push_html(&mut html, parser);
-    ammonia::Builder::default()
+    sanitizer().clean(&html).to_string()
+}
+
+/// The sanitizer's configuration: `ammonia`'s default allow list without
+/// `img`, links with `rel="noopener noreferrer"`. The defaults admit no
+/// `MathML` or SVG integration point and no raw-text element (`title`,
+/// `textarea`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext`,
+/// `noscript`, `style`, `script`), which a test holds them to.
+#[must_use]
+pub fn sanitizer() -> ammonia::Builder<'static> {
+    let mut builder = ammonia::Builder::default();
+    builder
         .rm_tags(&["img"])
-        .link_rel(Some("noopener noreferrer"))
-        .clean(&html)
-        .to_string()
+        .link_rel(Some("noopener noreferrer"));
+    builder
 }
 
 /// [`markdown`] for a string shown inline (a title, a sentence in a table
@@ -377,6 +387,45 @@ mod tests {
         assert!(two.starts_with("<p>one</p>"));
         let link = markdown_inline("[t](https://example.org/)");
         assert!(link.contains("rel=\"noopener noreferrer\""), "{link}");
+    }
+
+    /// RUSTSEC-2026-0533 (mutation XSS through `MathML` and SVG integration
+    /// points, fixed in ammonia 4.2.5): the configuration admits none of
+    /// the elements the attack needs, and a nested input loses all of them.
+    #[test]
+    fn the_sanitizer_allows_no_integration_point_or_raw_text_element() {
+        const DENIED: [&str; 12] = [
+            "math",
+            "svg",
+            "title",
+            "textarea",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+            "plaintext",
+            "noscript",
+            "style",
+            "script",
+        ];
+        let tags = sanitizer().clone_tags();
+        for t in DENIED {
+            assert!(!tags.contains(t), "{t} is allowed");
+        }
+        assert!(tags.contains("em") && !tags.contains("img"));
+        let html = markdown(
+            "<math><mtext><svg><title><p onmouseover=\"x()\">a</p></title>\
+<style>b{}</style><textarea>&lt;img onerror=y()&gt;</textarea></svg></mtext></math>\
+<svg onload=\"z()\"><script>w()</script><noscript>n</noscript></svg> *ok*",
+        );
+        for t in DENIED {
+            assert!(!html.contains(&format!("<{t}")), "{t} survived: {html}");
+            assert!(!html.contains(&format!("</{t}")), "{t} survived: {html}");
+        }
+        for handler in ["onmouseover", "onerror", "onload"] {
+            assert!(!html.contains(handler), "{handler} survived: {html}");
+        }
+        assert!(html.contains("<em>ok</em>"), "{html}");
     }
 
     #[test]

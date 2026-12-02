@@ -1864,3 +1864,11 @@ The host is 2.4 times slower than CI on the rebuild.
 - `Error::Render` is the Core's variant for a template that does not render; it carries no catalog code.
 
 **Unverified in the sandbox.** Every `tm-core` test binary links DuckDB: `cargo check -p tm-core --all-targets --locked` is the check that ran, with `cargo clippy -p tm-core --all-targets --locked -- -D warnings`. The view's tests (`view/mod.rs`, `view/actions.rs`, `ops/view_export.rs`: the page set, the per-page query lists, escaping, G1's "holds" rule, `E8001`) are the owner's to run on the host.
+
+## 2026-12-02 P8: ammonia 4.2.4 to 4.2.5 for RUSTSEC-2026-0533 (owner ruling)
+
+**What.** `cargo deny check` failed on RUSTSEC-2026-0533: `ammonia` 4.2.4, mutation XSS through MathML and SVG integration points, patched in 4.2.5. Owner ruling: upgrade, no ignore entry in `deny.toml`. Item 1 names `ammonia` without a version, so the pin is the workspace manifest's alone: `Cargo.toml` pins `=4.2.5` and `cargo update -p ammonia --precise 4.2.5` changed that one lock entry (version and checksum); its 46 dependencies are unchanged and no name enters `deny.toml`'s list. The static view's sanitizer (`view/mod.rs`) is unchanged in configuration and now built as `sanitizer()`, so a test can hold the configuration to what the advisory needs absent: none of `math`, `svg`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext`, `noscript`, `style`, or `script` is allowed, and a nested MathML and SVG input comes out with none of those elements and no event handler attribute.
+
+**Why.** D14's `cargo-audit` and `cargo-deny` checks exist to make exactly this a build failure; the view feeds owner- and agent-written prose through this sanitizer (11.20), so the patched version is the one to ship, and an ignore entry would record a known hole in the one sanitizing step the pages have.
+
+**Unverified in the sandbox.** The new test links DuckDB with the rest of `tm-core`'s test binary; `cargo check -p tm-core --all-targets --locked` and clippy ran. `cargo deny check` is not installed here.
