@@ -1912,3 +1912,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** `claims.show` embedded every verdict's whole key map, one tuple per final row, and the page repeated it as the `keys` parameter, so a claim over a large final table embedded it twice with no cap (the review's M5).
 
 **Unverified in the sandbox.** The fixture gained a third claim (C3, holding over the same two rows as C2) so the citing rows are not empty; the new test `the_claim_page_blocks_are_bounded_by_the_limit` and the updated page-set test link DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M6: `E8001` is one condition, the output path exists and is not an empty directory apart from `audit/`
+
+**What.** Owner ruling on M6: reword the `E8001` catalog row and section 9's condition to one condition that covers both cases. The catalog row (`crates/tm-formats/src/catalog.rs`) reads "output path exists and is not an empty directory"; section 9's `view.export` Errors column reads "`E8001` output path exists and is not an empty directory: a file at the path, or a directory holding any entry other than an `audit/` directory (absent, or `audit/`-only, is accepted)"; `docs/errors.md` is regenerated from `build.rs`. `check_dir` is unchanged in behaviour: both of its returns were already this one condition. This supersedes the 2026-12-01 gap-decision bullet's two-case wording.
+
+**Why.** Under the 2026-11-27 one-condition rule (11.12) "output directory not empty" named one case and the code used the code for two (the review's M6); the row now states the condition the code is used for.
+
+**Verified.** `cargo test -p tm-formats --locked` (the catalog round-trip among them) and `python3 -I reference/formats/test_formats.py` pass; clippy and `cargo fmt --check` ran; `scripts/ci/spec-drift.sh` with `TM_ERRORS_OUT` runs at the end of this batch.

@@ -1,7 +1,8 @@
 //! `view.export` (section 9's row; 11.20; item 79; D18): `tm view --out
 //! DIR` writes the gate A page set from the read interface alone. `DIR`
 //! must be absent, or empty apart from an `audit/` directory that `tm audit
-//! --out DIR` left (`E8001` otherwise); the pages, the two static files,
+//! --out DIR` left (`E8001`, output path exists and is not an empty
+//! directory, otherwise); the pages, the two static files,
 //! and, when `DIR/audit/` lacks them and the record holds them, a copy of
 //! the last audit's report files are written under it; a page links the
 //! report only when the export holds it (11.20). The exporter makes the
@@ -38,7 +39,9 @@ pub struct Written {
 /// `DIR` is usable: absent, or a directory holding nothing but `audit/`.
 ///
 /// # Errors
-/// `E8001` output dir not empty; `Error::Io`.
+/// `E8001` output path exists and is not an empty directory (a file at the
+/// path, or any entry other than an `audit/` directory), the one condition
+/// the catalog row states; `Error::Io`.
 pub fn check_dir(dir: &Path) -> Result<()> {
     if !dir.exists() {
         return Ok(());

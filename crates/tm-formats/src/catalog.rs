@@ -99,7 +99,11 @@ pub const CATALOG: &[(&str, char, &str)] = &[
     ("E7103", 'B', "already confirmed"),
     ("E7105", 'B', "session not open or not confirmed"),
     ("E7201", 'A', "unknown audit"),
-    ("E8001", 'A', "output directory not empty"),
+    (
+        "E8001",
+        'A',
+        "output path exists and is not an empty directory",
+    ),
     ("E8101", 'A', "outdated action"),
     ("E8102", 'A', "action not available in this gate"),
     ("E8103", 'A', "malformed action file"),
