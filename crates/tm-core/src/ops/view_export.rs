@@ -477,10 +477,18 @@ mod tests {
         has(&c2, "static/actions.js", "the review script is linked");
         has(&c2, "Step 0: the cited table", "step 0 is the cited table");
         has(&c2, "Step 1: filter", "the filter step follows");
-        has(
+        // The template's escaper writes `>` as `&#62;`; the table renderer's
+        // writes `&gt;`. Either is the character escaped; the raw text is not.
+        let escaped = ["Keep rows where lfc &#62; 0", "Keep rows where lfc &gt; 0"];
+        assert!(
+            escaped.iter().any(|e| c2.contains(e)),
+            "the step description is escaped text: looked for one of {escaped:?}; {}",
+            excerpt(&c2, "Keep rows where")
+        );
+        lacks(
             &c2,
-            "Keep rows where lfc &gt; 0",
-            "the step description is escaped text",
+            "Keep rows where lfc > 0",
+            "the step description's > never reaches the page raw",
         );
         has(&c2, "G3&lt;b&gt;", "the key cell is in the step tables");
 
