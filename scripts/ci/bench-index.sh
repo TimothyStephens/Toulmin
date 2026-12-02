@@ -11,8 +11,10 @@
 # With TM_BENCH_CHAIN set to a directory, the chain is read from it when it
 # already holds a record (its record.json exists) and is otherwise
 # generated into it and left there, so a host can repeat the rebuild
-# without the generation (runbook section 6). The runner prints the time
-# of each rebuild phase after the total.
+# without the generation (runbook section 6); the folded count the runner
+# prints must then equal EVENTS, so a reused chain of another size cannot
+# pass the budget trivially. The runner prints the time of each rebuild
+# phase after the total.
 #
 # Runner class the budget is measured on: GitHub-hosted `ubuntu-24.04`
 # (4 vCPU, x64). A laptop-class disk is the budget's reference; the runner's
@@ -43,9 +45,15 @@ else
   ./target/release/examples/gen-chain --events "$events" --out "$record"
 fi
 start=$(date +%s.%N)
-./target/release/examples/index-rebuild --record "$record" --index "$work/index.sqlite"
+runner_out=$(./target/release/examples/index-rebuild --record "$record" --index "$work/index.sqlite" | tee /dev/stderr)
 end=$(date +%s.%N)
 elapsed=$(python3 -c "print(round($end - $start, 2))")
+if [ -n "${TM_BENCH_CHAIN:-}" ]; then
+  folded=$(printf '%s\n' "$runner_out" | sed -n 's/^index-rebuild: \([0-9][0-9]*\) events folded in .*/\1/p')
+  if [ "$folded" != "$events" ]; then
+    echo "FAIL: the chain in $record folded ${folded:-no} events, not $events" >&2; exit 1
+  fi
+fi
 echo "bench-index: $events events rebuilt in ${elapsed}s (limit ${limit}s)"
 python3 -c "import sys; sys.exit(0 if $elapsed < $limit else 1)" || {
   echo "FAIL: over budget" >&2; exit 1; }

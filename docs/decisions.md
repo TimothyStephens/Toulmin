@@ -1952,3 +1952,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Both strings are owner-written; a `*X*` in one column beside a raw `*X*` in the other reads as drift that is not there.
 
 **Unverified in the sandbox.** The page test links DuckDB; clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N3: `bench-index.sh` checks a reused chain's size
+
+**What.** N3: with `TM_BENCH_CHAIN` set, `bench-index.sh` reused whatever chain the directory held without checking that it holds `EVENTS` events. Item 8 now says the script fails when the folded count the runner prints differs from `EVENTS`; the script captures the runner's output (still shown, through `tee`), reads the count off its `index-rebuild: N events folded` line, and compares it when the variable is set. CI never sets the variable, so its result is unchanged.
+
+**Why.** A host run against a smaller chain passed the budget trivially (the review's N3).
+
+**Verified.** `bash -n` on the script and the `sed` extraction on a sample line; the script itself runs on the host.
