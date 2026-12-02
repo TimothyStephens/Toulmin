@@ -27,17 +27,29 @@ pub use crate::audit::escape;
 pub struct Call {
     /// The section 10 query name.
     pub query: &'static str,
-    /// The parameters used, under their section 10 names.
+    /// Every parameter of the query under its section 10 name, `null` for
+    /// one not given; `{}` for a query that takes none.
     pub params: Value,
-    /// The exact JSON the query returned.
-    pub result: Value,
+    /// The exact JSON the query returned, or, when the query was refused
+    /// with a catalog error, the 11.12 error object it returned (11.20).
+    pub result: std::result::Result<Value, Value>,
 }
 
 impl Call {
-    /// The entry's JSON.
+    /// The entry's JSON: `{"query","params","result"}`, or
+    /// `{"query","params","error"}` for a refused query.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({"query": self.query, "params": self.params, "result": self.result})
+        match &self.result {
+            Ok(result) => json!({"query": self.query, "params": self.params, "result": result}),
+            Err(error) => json!({"query": self.query, "params": self.params, "error": error}),
+        }
+    }
+
+    /// The result, when the query was not refused.
+    #[must_use]
+    pub fn ok(&self) -> Option<&Value> {
+        self.result.as_ref().ok()
     }
 }
 
@@ -358,7 +370,7 @@ mod tests {
         let calls = [Call {
             query: "files.rows",
             params: json!({"version": "F1@v1"}),
-            result: json!({"cell": "</script><script>alert(1)</script>", "amp": "a&b"}),
+            result: Ok(json!({"cell": "</script><script>alert(1)</script>", "amp": "a&b"})),
         }];
         let text = tm_data_text(&calls);
         assert!(!text.contains('<') && !text.contains('>') && !text.contains('&'));
@@ -369,6 +381,21 @@ mod tests {
         );
         assert_eq!(back[0]["result"]["amp"], "a&b");
         assert_eq!(back[0]["query"], "files.rows");
+    }
+
+    /// 11.20: a refused query's entry carries `error` and no `result`.
+    #[test]
+    fn a_refused_call_is_an_error_entry() {
+        let call = Call {
+            query: "claims.evidence",
+            params: json!({"ref": "C2", "limit": 500}),
+            result: Err(json!({"code": "E3203", "message": "bytes missing"})),
+        };
+        let entry = call.to_json();
+        assert_eq!(entry["error"]["code"], "E3203", "{entry}");
+        assert!(entry.get("result").is_none(), "{entry}");
+        assert_eq!(entry["params"]["limit"], 500, "{entry}");
+        assert!(call.ok().is_none());
     }
 
     #[test]

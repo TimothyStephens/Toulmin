@@ -277,6 +277,28 @@ pub struct VerdictView {
     pub sql: String,
 }
 
+/// A page query refused with a catalog error (11.20): the section that
+/// needed its result shows the code and says it is not available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The section 10 query name.
+    pub query: String,
+    /// The catalog code.
+    pub code: String,
+    /// The error's message.
+    pub message: String,
+}
+
+impl Refusal {
+    fn new(query: &str, error: &Value) -> Refusal {
+        Refusal {
+            query: query.to_owned(),
+            code: text(&error["code"]),
+            message: text(&error["message"]),
+        }
+    }
+}
+
 /// A review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewView {
@@ -377,8 +399,8 @@ pub struct ClaimPage {
     pub revision: String,
     /// The recorded verdict.
     pub verdict: Option<VerdictView>,
-    /// Why the evidence could not be recomputed.
-    pub evidence_error: Option<String>,
+    /// The refusal of `claims.evidence`, when the section is not available.
+    pub evidence_error: Option<Refusal>,
     /// The steps.
     pub steps: Vec<StepView>,
     /// What to say when there are none.
@@ -902,20 +924,20 @@ pub fn index(core: &mut Core, export: &Export) -> Result<Page> {
     calls.push(Call {
         query: "files.list",
         params: file_filter_json(&file_filter),
-        result: files_json.clone(),
+        result: Ok(files_json.clone()),
     });
     let claim_filter = ClaimFilter::default();
     let claims_json = claims::claims_list_json(core, &claim_filter)?;
     calls.push(Call {
         query: "claims.list",
         params: claim_filter_json(&claim_filter),
-        result: claims_json.clone(),
+        result: Ok(claims_json.clone()),
     });
     let reports_json = reports::reports_list(core)?;
     calls.push(Call {
         query: "reports.list",
         params: json!({}),
-        result: reports_json.clone(),
+        result: Ok(reports_json.clone()),
     });
     let flags_json = Value::Array(
         flags::flags_list(core, None, None)?
@@ -926,19 +948,19 @@ pub fn index(core: &mut Core, export: &Export) -> Result<Page> {
     calls.push(Call {
         query: "flags.list",
         params: json!({"name": null, "subject": null}),
-        result: flags_json.clone(),
+        result: Ok(flags_json.clone()),
     });
     let audit_json = audit::audit_last(core)?;
     calls.push(Call {
         query: "audit.last",
         params: json!({}),
-        result: audit_json.clone(),
+        result: Ok(audit_json.clone()),
     });
     let settings_json = settings::settings_show(core);
     calls.push(Call {
         query: "settings.show",
         params: json!({}),
-        result: settings_json.clone(),
+        result: Ok(settings_json.clone()),
     });
 
     let all_flags = flag_views(&flags_json, "");
@@ -1027,7 +1049,7 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
     calls.push(Call {
         query: "reports.spans",
         params: json!({"report": report.to_string()}),
-        result: spans_json.clone(),
+        result: Ok(spans_json.clone()),
     });
     let filter = ClaimFilter {
         report: Some(report),
@@ -1037,7 +1059,7 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
     calls.push(Call {
         query: "claims.list",
         params: claim_filter_json(&filter),
-        result: claims_json.clone(),
+        result: Ok(claims_json.clone()),
     });
     let empty = Vec::new();
     let by_ref: BTreeMap<String, &Value> = claims_json
@@ -1241,21 +1263,27 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
     calls.push(Call {
         query: "claims.show",
         params: json!({"ref": claim_ref.to_string()}),
-        result: show.clone(),
+        result: Ok(show.clone()),
     });
     let limit = core.settings.rows_per_page();
-    let (evidence, evidence_error) = match claims::claims_evidence(core, claim_ref, Some(limit)) {
-        Ok(v) => (v, None),
+    // A catalog refusal is the entry's `error` and the section's text
+    // (11.20); any other error stops the export.
+    let evidence_call = match claims::claims_evidence(core, claim_ref, Some(limit)) {
+        Ok(v) => Ok(v),
         Err(e) => match e.as_format() {
-            Some(f) => (json!({"error": f.to_json()}), Some(e.to_string())),
+            Some(f) => Err(f.to_json()),
             None => return Err(e),
         },
     };
     calls.push(Call {
         query: "claims.evidence",
         params: json!({"ref": claim_ref.to_string(), "limit": limit}),
-        result: evidence.clone(),
+        result: evidence_call.clone(),
     });
+    let (evidence, evidence_error) = match evidence_call {
+        Ok(v) => (v, None),
+        Err(err) => (Value::Null, Some(Refusal::new("claims.evidence", &err))),
+    };
     let kind = text(&show["kind"]);
     let revision = text(&show["current_revision"]);
     let empty = Vec::new();
@@ -1290,7 +1318,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         calls.push(Call {
             query: "claims.citing_rows",
             params: json!({"version": version.to_string(), "keys": keys}),
-            result: result.clone(),
+            result: Ok(result.clone()),
         });
         let me = claim_ref.to_string();
         for row in result.as_array().unwrap_or(&empty) {
@@ -1313,7 +1341,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
     calls.push(Call {
         query: "claims.history",
         params: json!({"ref": claim_ref.to_string()}),
-        result: history.clone(),
+        result: Ok(history.clone()),
     });
     let cited: Vec<String> = show["current"]["cited"]
         .as_array()
@@ -1330,7 +1358,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         calls.push(Call {
             query: "files.lineage",
             params: json!({"version": handle, "depth": null}),
-            result: lineage.clone(),
+            result: Ok(lineage.clone()),
         });
         trees.push(TreeView {
             version: handle.clone(),
@@ -1457,7 +1485,7 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
     calls.push(Call {
         query: "files.show",
         params: json!({"file": file.to_string()}),
-        result: show.clone(),
+        result: Ok(show.clone()),
     });
     let empty = Vec::new();
     let mut versions = Vec::new();
@@ -1471,7 +1499,7 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
         calls.push(Call {
             query: "claims.list",
             params: claim_filter_json(&filter),
-            result: claims_json.clone(),
+            result: Ok(claims_json.clone()),
         });
         versions.push(VersionView {
             handle,
@@ -1603,7 +1631,7 @@ pub fn flags_page(core: &mut Core) -> Result<Page> {
     let calls = vec![Call {
         query: "flags.list",
         params: json!({"name": null, "subject": null}),
-        result: flags_json.clone(),
+        result: Ok(flags_json.clone()),
     }];
     let mut groups: BTreeMap<(u8, String), Vec<FlagView>> = BTreeMap::new();
     for f in flag_views(&flags_json, "") {
@@ -1637,7 +1665,7 @@ pub fn audit_page(core: &mut Core) -> Result<Page> {
     let calls = vec![Call {
         query: "audit.last",
         params: json!({}),
-        result: audit_json.clone(),
+        result: Ok(audit_json.clone()),
     }];
     let page = AuditPage {
         audit: audit_view(&audit_json, ""),

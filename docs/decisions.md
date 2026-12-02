@@ -1872,3 +1872,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** D14's `cargo-audit` and `cargo-deny` checks exist to make exactly this a build failure; the view feeds owner- and agent-written prose through this sanitizer (11.20), so the patched version is the one to ship, and an ignore entry would record a known hole in the one sanitizing step the pages have.
 
 **Unverified in the sandbox.** The new test links DuckDB with the rest of `tm-core`'s test binary; `cargo check -p tm-core --all-targets --locked` and clippy ran. `cargo deny check` is not installed here.
+
+## 2026-12-02 P8 review M1: a refused page query is a `{query, params, error}` entry; the section says it is not available
+
+**What.** Owner ruling on the p8-view review's M1 (reviews/2026-12-02-p8-view-design-decisions.md): keep embedding a refused query, and define it. 11.20 now states the error form of a `tm-data` entry: when a query a page makes is refused with a catalog error, the entry is `{"query","params","error"}` with `error` the 11.12 error object and no `result`; the page section that needed the result shows the code and says the section is not available, never an empty section; the export goes on. Section 10 states that a refused query returns the 11.12 error object and nothing else, which the CLI prints as its `--json`, so the G9 parity test compares the two. In code, `view::Call::result` is `Result<Value, Value>` and `to_json` writes `result` or `error`; the claim page's Evidence section reads "This section is not available: `claims.evidence` was refused with `E3203` (...)" in place of the step tables, and the recorded verdict stays. This supersedes the 2026-12-01 gap-decision bullet that wrote the refusal as `result: {"error": ...}`.
+
+**Why.** A refused query returned no result, so the old shape was the builder's and had no CLI value to compare with (the review's M1); the error object is what the query returned, and both sides now embed or print it.
+
+**Unverified in the sandbox.** The new `view_export.rs` test (`a_refused_query_is_an_error_entry_and_an_unavailable_section`: the table's file deleted and the parse cache emptied, so `claims.evidence` is `E3203`) links DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.

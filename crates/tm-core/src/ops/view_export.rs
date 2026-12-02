@@ -13,7 +13,7 @@ use tm_owner_cap::OwnerCap;
 
 use crate::ops::Core;
 use crate::view::actions::{ACTIONS_JS, Export, STYLE_CSS};
-use crate::view::{Page, pages};
+use crate::view::{Call, Page, pages};
 use crate::{Code, Error, Result};
 
 /// What `tm view --out DIR` wrote.
@@ -85,7 +85,8 @@ fn listed<'a>(index: &'a Page, query: &str) -> impl Iterator<Item = &'a serde_js
         .calls
         .iter()
         .find(|c| c.query == query)
-        .and_then(|c| c.result.as_array())
+        .and_then(Call::ok)
+        .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
 }
@@ -97,7 +98,7 @@ fn copy_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Writte
         .calls
         .iter()
         .find(|c| c.query == "audit.last")
-        .map(|c| &c.result)
+        .and_then(Call::ok)
         .filter(|v| !v.is_null())
     else {
         return Ok(());
@@ -545,6 +546,53 @@ mod tests {
             "the index shows C2's two outcomes",
         );
         lacks(&index, "onclick", "no inline event handler on the index");
+    }
+
+    /// 11.20: a page query refused with a catalog error is a
+    /// `{query, params, error}` entry, and the section that needed it says
+    /// it is not available with the code; the export goes on. The table's
+    /// bytes are made unavailable (`E3203`): the file is deleted and the
+    /// parse cache emptied, and the version was never kept.
+    #[test]
+    fn a_refused_query_is_an_error_entry_and_an_unavailable_section() {
+        let mut fx = project();
+        std::fs::remove_file(fx.repo.join("de.tsv")).unwrap();
+        let cache = fx.core.project.parse_cache_dir();
+        if cache.exists() {
+            std::fs::remove_dir_all(&cache).unwrap();
+        }
+        let out = fx.tmp.path().join("review");
+        export(&mut fx.core, &fx.cap, &out).unwrap();
+        let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
+        let calls = tm_data(&c2);
+        let evidence = calls
+            .iter()
+            .find(|c| c["query"] == "claims.evidence")
+            .expect("the claims.evidence call is embedded");
+        assert_eq!(
+            evidence["error"]["code"], "E3203",
+            "the refused call's entry carries the 11.12 error object; {evidence}"
+        );
+        assert!(
+            evidence.get("result").is_none(),
+            "a refused call has no result; {evidence}"
+        );
+        assert_eq!(evidence["params"]["limit"], 500, "{evidence}");
+        has(
+            &c2,
+            "This section is not available: <code>claims.evidence</code> was refused with <code>E3203</code>",
+            "the Evidence section names the refusal and its code",
+        );
+        lacks(
+            &c2,
+            "No step table could be shown",
+            "the refusal replaces the empty-section text",
+        );
+        has(
+            &c2,
+            "<th>Evidence exists</th>",
+            "the recorded verdict is still shown",
+        );
     }
 
     #[test]

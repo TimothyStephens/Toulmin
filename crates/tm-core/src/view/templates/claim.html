@@ -27,8 +27,8 @@
 {% else %}<p>No recorded verdict for the current revision.</p>{% endif %}
 
 <h2>Evidence</h2>
-{% if let Some(e) = evidence_error %}<p class="verdict error">The evidence could not be recomputed: {{ e }}</p>{% endif %}
-{% if steps.is_empty() %}<p>{{ no_steps_text }}</p>{% else %}
+{% if let Some(e) = evidence_error %}<p class="unavailable">This section is not available: <code>{{ e.query }}</code> was refused with <code>{{ e.code }}</code> ({{ e.message }}).</p>
+{% else if steps.is_empty() %}<p>{{ no_steps_text }}</p>{% else %}
 <p class="muted">Each step's table is capped at {{ rows_per_page }} rows (<code>view.rows_per_page</code>); the true row count is stated, and <code>{{ evidence_cmd }}</code> returns the rest. The final step's rows are the cited rows; the rows and columns the assertion names are emphasized.</p>
 {% for s in steps %}<details{% if s.is_final %} open{% endif %}><summary>{{ s.title }}: {{ s.row_count }} rows{% if s.capped %} (first {{ s.shown }} shown){% endif %}</summary>
 {% if let Some(d) = s.description %}<p>{{ d }}</p>{% endif %}
