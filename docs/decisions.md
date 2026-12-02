@@ -1944,3 +1944,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Until item 82's scenario tests exist this test stands for 11.20's rule; it would not have caught raw markup in a sentence, a column name, a review note, or a title (the review's N2).
 
 **Unverified in the sandbox.** The test links DuckDB; whether `note<b>` passes `table.spec` and the Checker is the host run's to confirm (the reasoning above is from reading `parse.rs` and `translate.rs`). Clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N1: the report page renders both drift columns as sanitized Markdown
+
+**What.** Owner ruling on the review's Nits as listed: N1, the report page rendered the recorded sentence as Markdown and the current text as escaped plain text, so the two columns a reader compares for drift rendered differently. 11.20's report row now says both are rendered as Markdown through the sanitizer; `SpanView::text_html` is `markdown_inline` of the scanned text.
+
+**Why.** Both strings are owner-written; a `*X*` in one column beside a raw `*X*` in the other reads as drift that is not there.
+
+**Unverified in the sandbox.** The page test links DuckDB; clippy and `cargo fmt --check` ran.

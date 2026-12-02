@@ -8,7 +8,7 @@
 <td>{% if let Some(h) = s.href %}<a href="{{ h }}">{{ s.claim_ref }}</a>{% else %}{{ s.claim_ref }}{% endif %}{% if let Some(st) = s.state %} <span class="muted">{{ st }}</span>{% endif %}</td>
 <td>{% if let Some(k) = s.section_kind %}{{ k }}{% endif %}</td>
 <td>{% if let Some(h) = s.sentence_html %}{{ h|safe }}{% else %}<span class="missing">no claim</span>{% endif %}</td>
-<td>{{ s.text }}</td>
+<td>{{ s.text_html|safe }}</td>
 <td><span class="{{ s.drift_class }}">{{ s.drift }}</span></td>
 <td>{{ s.verdict_html|safe }}</td>
 <td>{{ s.assertion_html|safe }}</td>

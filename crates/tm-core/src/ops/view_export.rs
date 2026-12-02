@@ -715,10 +715,10 @@ mod tests {
         }
         let index = std::fs::read_to_string(out.join("index.html")).unwrap();
         let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
-        has(
-            &report,
-            "Three genes",
-            "the report page shows C1's sentence and current text",
+        assert!(
+            report.matches("Three genes").count() >= 2,
+            "the report page shows C1's recorded sentence and current text, both sanitized; {}",
+            excerpt(&report, "Three genes")
         );
         has(&index, "Three genes", "the index shows C1's sentence");
         has(&index, "promoted, not reviewed", "the open flag is listed");

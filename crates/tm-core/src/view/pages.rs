@@ -194,8 +194,9 @@ pub struct SpanView {
     pub section_kind: Option<String>,
     /// The recorded sentence, sanitized.
     pub sentence_html: Option<String>,
-    /// The current text, as scanned.
-    pub text: String,
+    /// The current text as scanned, rendered as the recorded sentence is
+    /// (sanitized Markdown), so the two columns look alike (11.20).
+    pub text_html: String,
     /// The drift state's word.
     pub drift: String,
     /// Its CSS class.
@@ -1114,7 +1115,7 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
                     .as_str()
                     .or_else(|| claim.and_then(|c| c["sentence"].as_str()))
                     .map(markdown_inline),
-                text: text(&s["text"]),
+                text_html: markdown_inline(s["text"].as_str().unwrap_or("")),
                 drift: drift.to_owned(),
                 drift_class: drift_class.to_owned(),
                 verdict_html,
