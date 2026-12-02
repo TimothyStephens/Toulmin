@@ -1888,3 +1888,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** On the accepted case (evidence holds, assertion fails) the index led with a green "holds", and item 82's `holds_scan.rs` could not pair a word with its check from the class alone (the review's M3).
 
 **Unverified in the sandbox.** The `view/mod.rs` unit tests of the two functions and the `view_export.rs` page assertions link DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M2: section 9's `view.export` row names the exporter's two Record calls
+
+**What.** Owner ruling on M2: section 9's `view.export` row lists, beside the read interface, the two Record calls the exporter makes, `Record::head()` for the chain head the pages and the action file state, and the copy of the last audit's report files from the record's `audit/` directory into `DIR/audit/`; 11.20 says the view module itself reads only through the read interface and that the two calls are the exporter's. No code change: `ops/view_export.rs` already makes exactly these two calls and `view/` makes none.
+
+**Why.** The row said the only library calls were the read interface, and the code made two more (the review's M2); the design now states what the code does, and the alternative (an `audit.last` that returns the report's source path) would have put a record-directory fact into a read-interface result.
