@@ -1880,3 +1880,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** A refused query returned no result, so the old shape was the builder's and had no CLI value to compare with (the review's M1); the error object is what the query returned, and both sides now embed or print it.
 
 **Unverified in the sandbox.** The new `view_export.rs` test (`a_refused_query_is_an_error_entry_and_an_unavailable_section`: the table's file deleted and the parse cache emptied, so `claims.evidence` is `E3203`) links DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M3: an outcome span's class names its check; a checks cell leads with holds only when every check holds
+
+**What.** Owner ruling on M3: each outcome span's class names its check as well as its outcome, and on the index a claim's cell neither leads with "holds" nor uses the holds color unless every check on the claim holds. 11.20 now says so; `view::outcome_html` takes the check name and writes `verdict evidence holds`, `verdict assertion fails`, `verdict assertion not-checkable`, `verdict evidence error`; `view::checks_html` builds the one cell the index, report, and file pages show, a check that does not hold first, as `<span class="checks all-hold">` only when every check holds (a qualitative claim's one check is its evidence), else `checks not-all-hold`, inside which `style.css` withholds the holds color. The report page's column is headed "Evidence", not "Verdict". The claim page's "Recomputed now" line shows the recomputed assertion check alone (an error run shows the assertion check as `error` with its code): the run's combined outcome was an overall verdict word, which 11.20 now forbids.
+
+**Why.** On the accepted case (evidence holds, assertion fails) the index led with a green "holds", and item 82's `holds_scan.rs` could not pair a word with its check from the class alone (the review's M3).
+
+**Unverified in the sandbox.** The `view/mod.rs` unit tests of the two functions and the `view_export.rs` page assertions link DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.

@@ -446,23 +446,23 @@ mod tests {
         lacks(&c2, "G3<b>", "the cell's markup never reaches the page raw");
         has(
             &c2,
-            "<th>Evidence exists</th><td><span class=\"verdict holds\">holds</span>",
+            "<th>Evidence exists</th><td><span class=\"verdict evidence holds\">holds</span>",
             "C2's evidence exists (7.3: the whole file is on disk and matches)",
         );
         has(
             &c2,
-            "<th>Assertion</th><td><span class=\"verdict fails\">fails</span>",
+            "<th>Assertion</th><td><span class=\"verdict assertion fails\">fails</span>",
             "C2's assertion fails (count 2, expected 99)",
         );
         lacks(
             &c2,
-            "<th>Assertion</th><td><span class=\"verdict holds\">",
+            "<th>Assertion</th><td><span class=\"verdict assertion holds\">",
             "G1: a failing assertion is never shown as holds",
         );
         has(
             &c2,
-            "Recomputed now: assertion <span class=\"verdict fails\">fails</span> (check <span class=\"verdict fails\">fails</span>)",
-            "the recomputed assertion fails",
+            "Recomputed now: assertion <span class=\"verdict assertion fails\">fails</span>.",
+            "the recomputed assertion fails, with no overall verdict word beside it",
         );
         assert_eq!(
             c2.matches(">holds<").count(),
@@ -501,7 +501,7 @@ mod tests {
         );
         has(
             &c1,
-            "<th>Evidence exists</th><td><span class=\"verdict holds\">holds</span>",
+            "<th>Evidence exists</th><td><span class=\"verdict evidence holds\">holds</span>",
             "C1's evidence exists",
         );
         has(&c1, "in this dataset", "the qualifier is shown");
@@ -538,12 +538,28 @@ mod tests {
             );
         }
         let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
         has(&index, "promoted, not reviewed", "the open flag is listed");
         has(&index, "assertion fails", "C2's flag is listed");
         has(
             &index,
-            "evidence <span class=\"verdict holds\">holds</span>; assertion <span class=\"verdict fails\">fails</span>",
-            "the index shows C2's two outcomes",
+            "<span class=\"checks not-all-hold\">assertion <span class=\"verdict assertion fails\">fails</span>; evidence <span class=\"verdict evidence holds\">holds</span></span>",
+            "the index lists C2's failing check first and withholds the holds color (11.20)",
+        );
+        has(
+            &index,
+            "<span class=\"checks all-hold\">evidence <span class=\"verdict evidence holds\">holds</span>; assertion <span class=\"muted\">no system check</span></span>",
+            "the index shows C1, whose one check holds, as all-hold",
+        );
+        lacks(
+            &index,
+            "<span class=\"checks not-all-hold\">evidence <span class=\"verdict evidence holds\">holds</span>",
+            "no not-all-hold cell leads with holds",
+        );
+        has(
+            &report,
+            "<th>Evidence</th><th>Assertion</th>",
+            "the report page names both checks in its column heads",
         );
         lacks(&index, "onclick", "no inline event handler on the index");
     }

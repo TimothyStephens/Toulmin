@@ -325,24 +325,66 @@ pub fn typed_table(columns: &[Value], rows: &[Vec<Value>], style: &TableStyle<'_
     out
 }
 
-/// An outcome word as a verdict span: `holds`, `fails`, `not_checkable`,
-/// or `error` (with its code). G1: nothing but the `holds` outcome is ever
-/// shown as "holds"; an error verdict shows its code.
+/// An outcome word as a verdict span whose class names its check
+/// (`evidence` or `assertion`) and its outcome: `holds`, `fails`,
+/// `not_checkable`, or `error` (with its code). G1 and 11.20: nothing but
+/// the `holds` outcome is ever shown as "holds"; an error verdict shows its
+/// code; a word is never shown without its check, in the class here and in
+/// the text beside it, so a reader and the G1 scan pair the two. `None` is
+/// 7.2's "no system check".
 #[must_use]
-pub fn outcome_html(outcome: Option<&str>, error_code: Option<&str>) -> String {
+pub fn outcome_html(check: &str, outcome: Option<&str>, error_code: Option<&str>) -> String {
+    let check = escape(check);
     match outcome {
-        Some("holds") => "<span class=\"verdict holds\">holds</span>".to_owned(),
-        Some("fails") => "<span class=\"verdict fails\">fails</span>".to_owned(),
+        Some("holds") => format!("<span class=\"verdict {check} holds\">holds</span>"),
+        Some("fails") => format!("<span class=\"verdict {check} fails\">fails</span>"),
         Some("not_checkable") => {
-            "<span class=\"verdict not-checkable\">not checkable</span>".to_owned()
+            format!("<span class=\"verdict {check} not-checkable\">not checkable</span>")
         }
         Some("error") => format!(
-            "<span class=\"verdict error\">error ({})</span>",
+            "<span class=\"verdict {check} error\">error ({})</span>",
             escape(error_code.unwrap_or("no code"))
         ),
-        Some(other) => format!("<span class=\"verdict error\">{}</span>", escape(other)),
+        Some(other) => format!(
+            "<span class=\"verdict {check} error\">{}</span>",
+            escape(other)
+        ),
         None => "<span class=\"muted\">no system check</span>".to_owned(),
     }
+}
+
+/// One cell listing a claim's checks (the index, a report page, a file
+/// page; 11.20): a check that does not hold is listed first, and the cell's
+/// class is `checks all-hold` only when every check holds (a qualitative
+/// claim's one check is its evidence), else `checks not-all-hold`, inside
+/// which the style sheet withholds the holds color. So a cell neither leads
+/// with "holds" nor shows it in the holds color unless every check holds.
+#[must_use]
+pub fn checks_html(
+    evidence: Option<&str>,
+    assertion: Option<&str>,
+    error_code: Option<&str>,
+) -> String {
+    let evidence_part = format!(
+        "evidence {}",
+        outcome_html("evidence", evidence, error_code)
+    );
+    let assertion_part = format!(
+        "assertion {}",
+        outcome_html("assertion", assertion, error_code)
+    );
+    let evidence_holds = evidence == Some("holds");
+    let assertion_holds = assertion.is_none_or(|a| a == "holds");
+    let all_hold = evidence_holds && assertion_holds;
+    let (first, second) = if evidence_holds && !assertion_holds {
+        (assertion_part, evidence_part)
+    } else {
+        (evidence_part, assertion_part)
+    };
+    format!(
+        "<span class=\"checks {}\">{first}; {second}</span>",
+        if all_hold { "all-hold" } else { "not-all-hold" }
+    )
 }
 
 /// A count with `,` as the thousands separator (11.18.4's rendering).
@@ -456,18 +498,53 @@ mod tests {
     }
 
     #[test]
-    fn outcomes_show_holds_only_for_holds() {
-        assert!(outcome_html(Some("holds"), None).contains(">holds<"));
+    fn outcomes_show_holds_only_for_holds_and_name_their_check() {
+        assert_eq!(
+            outcome_html("evidence", Some("holds"), None),
+            "<span class=\"verdict evidence holds\">holds</span>"
+        );
         for (o, code) in [
             (Some("fails"), None),
             (Some("not_checkable"), None),
             (Some("error"), Some("E5002")),
             (None, None),
         ] {
-            let h = outcome_html(o, code);
+            let h = outcome_html("assertion", o, code);
             assert!(!h.contains("holds"), "{h}");
+            if o.is_some() {
+                assert!(h.contains("class=\"verdict assertion "), "{h}");
+            }
         }
-        assert!(outcome_html(Some("error"), Some("E5002")).contains("E5002"));
+        assert!(outcome_html("assertion", Some("error"), Some("E5002")).contains("E5002"));
+    }
+
+    /// 11.20: the cell leads with holds and carries `all-hold` only when
+    /// every check holds; otherwise the check that does not hold comes
+    /// first and the cell is `not-all-hold`.
+    #[test]
+    fn a_checks_cell_leads_with_holds_only_when_every_check_holds() {
+        let both = checks_html(Some("holds"), Some("holds"), None);
+        assert!(both.starts_with("<span class=\"checks all-hold\">evidence <span class=\"verdict evidence holds\">holds</span>; assertion"), "{both}");
+        let qualitative = checks_html(Some("holds"), None, None);
+        assert!(
+            qualitative.starts_with("<span class=\"checks all-hold\">evidence"),
+            "{qualitative}"
+        );
+        assert!(qualitative.contains("no system check"), "{qualitative}");
+        let c2 = checks_html(Some("holds"), Some("fails"), None);
+        assert!(
+            c2.starts_with("<span class=\"checks not-all-hold\">assertion <span class=\"verdict assertion fails\">fails</span>; evidence <span class=\"verdict evidence holds\">holds</span>"),
+            "{c2}"
+        );
+        let evidence_fails = checks_html(Some("fails"), Some("holds"), None);
+        assert!(evidence_fails.starts_with("<span class=\"checks not-all-hold\">evidence <span class=\"verdict evidence fails\">fails</span>; assertion"), "{evidence_fails}");
+        let error = checks_html(Some("holds"), Some("error"), Some("E5002"));
+        assert!(error.starts_with("<span class=\"checks not-all-hold\">assertion <span class=\"verdict assertion error\">error (E5002)</span>"), "{error}");
+        let none = checks_html(None, None, None);
+        assert!(
+            none.starts_with("<span class=\"checks not-all-hold\">"),
+            "{none}"
+        );
     }
 
     #[test]

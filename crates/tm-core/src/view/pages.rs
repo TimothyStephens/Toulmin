@@ -20,8 +20,8 @@ use crate::read::files::{self, ListFilter as FileFilter};
 use crate::read::{Flag, audit, flags, reports, settings};
 use crate::view::actions::Export;
 use crate::view::{
-    Call, Page, TableStyle, document, markdown, markdown_inline, outcome_html, thousands,
-    typed_table, typed_text,
+    Call, Page, TableStyle, checks_html, document, markdown, markdown_inline, outcome_html,
+    thousands, typed_table, typed_text,
 };
 use crate::{Error, Result};
 
@@ -200,7 +200,7 @@ pub struct SpanView {
     pub drift: String,
     /// Its CSS class.
     pub drift_class: String,
-    /// The evidence verdict.
+    /// The evidence outcome.
     pub verdict_html: String,
     /// The assertion outcome.
     pub assertion_html: String,
@@ -598,8 +598,8 @@ fn flag_views(list: &Value, prefix: &str) -> Vec<FlagView> {
         .unwrap_or_default()
 }
 
-/// A verdict summary (`claims.list`) or body (`claim.checked`) as outcome
-/// spans: `evidence <span>; assertion <span>`.
+/// A verdict summary (`claims.list`) or body (`claim.checked`) as one cell
+/// of outcome spans ([`checks_html`]).
 fn verdict_html(v: &Value) -> String {
     let error_code = v
         .get("error")
@@ -613,11 +613,7 @@ fn verdict_html(v: &Value) -> String {
         .get("assertion")
         .map(|a| a.get("outcome").unwrap_or(a))
         .and_then(Value::as_str);
-    format!(
-        "evidence {}; assertion {}",
-        outcome_html(evidence, error_code),
-        outcome_html(assertion, error_code)
-    )
+    checks_html(evidence, assertion, error_code)
 }
 
 fn claim_link(c: &Value, prefix: &str) -> ClaimLink {
@@ -881,9 +877,9 @@ fn verdict_view(v: &Value) -> VerdictView {
         });
     }
     VerdictView {
-        evidence_html: outcome_html(evidence["outcome"].as_str(), error_code),
+        evidence_html: outcome_html("evidence", evidence["outcome"].as_str(), error_code),
         evidence_detail: opt_text(&evidence["detail"]),
-        assertion_html: outcome_html(assertion["outcome"].as_str(), error_code),
+        assertion_html: outcome_html("assertion", assertion["outcome"].as_str(), error_code),
         assertion_text: (!assertion.is_null()).then(|| {
             let expected = if assertion["expected"].is_null() {
                 "nothing".to_owned()
@@ -1085,8 +1081,8 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
                 Some(v) if !v.is_null() => {
                     let error_code = v["error"]["code"].as_str();
                     (
-                        outcome_html(v["evidence"].as_str(), error_code),
-                        outcome_html(v["assertion"].as_str(), error_code),
+                        outcome_html("evidence", v["evidence"].as_str(), error_code),
+                        outcome_html("assertion", v["assertion"].as_str(), error_code),
                     )
                 }
                 _ => (
@@ -1230,13 +1226,17 @@ fn steps_section(
             }
         })
         .collect();
-    let recomputed = evidence["verdict"].as_str().map(|_| {
+    // The recomputed assertion check alone: a claim has no overall verdict
+    // word (11.20), so the run's combined outcome is not shown; a run that
+    // ended in error shows the assertion check as the error with its code.
+    let recomputed = evidence["verdict"].as_str().map(|verdict| {
         let code = evidence["error"]["code"].as_str();
-        format!(
-            "{} (check {})",
-            outcome_html(evidence["assertion"]["outcome"].as_str(), code),
-            outcome_html(evidence["verdict"].as_str(), code)
-        )
+        let outcome = if verdict == "error" {
+            Some("error")
+        } else {
+            evidence["assertion"]["outcome"].as_str()
+        };
+        outcome_html("assertion", outcome, code)
     });
     let no_steps = if kind == "qualitative" {
         "A qualitative claim has no system check beyond evidence exists (7.2); the verdict above is the whole of it."

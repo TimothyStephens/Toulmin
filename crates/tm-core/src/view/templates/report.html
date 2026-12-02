@@ -1,8 +1,8 @@
-{#- 11.20 `reports/T<n>.html`: spans in file order with ref, recorded sentence, current text, drift state; beside each, the claim's current verdict, assertion outcome, and open flags. -#}
+{#- 11.20 `reports/T<n>.html`: spans in file order with ref, recorded sentence, current text, drift state; beside each, the claim's evidence outcome, assertion outcome, and open flags. -#}
 <h1>Report {{ report }}</h1>
 <p><code>{{ path }}</code>: {{ spans.len() }} spans.</p>
 {% if spans.is_empty() %}<p>No spans in this report.</p>{% else %}
-<table><thead><tr><th>Line</th><th>Ref</th><th>Section</th><th>Recorded sentence</th><th>Current text</th><th>Drift</th><th>Verdict</th><th>Assertion</th><th>Flags</th></tr></thead><tbody>
+<table><thead><tr><th>Line</th><th>Ref</th><th>Section</th><th>Recorded sentence</th><th>Current text</th><th>Drift</th><th>Evidence</th><th>Assertion</th><th>Flags</th></tr></thead><tbody>
 {% for s in spans %}<tr>
 <td>{{ s.line }}{% if s.pos > 0 %} ({{ s.pos }}){% endif %}</td>
 <td>{% if let Some(h) = s.href %}<a href="{{ h }}">{{ s.claim_ref }}</a>{% else %}{{ s.claim_ref }}{% endif %}{% if let Some(st) = s.state %} <span class="muted">{{ st }}</span>{% endif %}</td>
