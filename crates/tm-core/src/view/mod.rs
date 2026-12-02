@@ -241,14 +241,17 @@ pub fn scientific(text: &str) -> Option<String> {
 
 /// A typed value as an escaped table cell: `missing` and the non-finite
 /// values in a muted span, a number longer than 20 characters shown in
-/// scientific notation with the positional text in its `title`.
+/// scientific notation with the positional text in its `title`, except in
+/// an emphasized cell (one in a row or column the assertion names), which
+/// keeps the positional text so a reviewer compares it with `expected`
+/// digit for digit (11.20).
 #[must_use]
-pub fn typed_cell(v: &Value) -> String {
+pub fn typed_cell(v: &Value, emphasized: bool) -> String {
     let t = v.get("t").and_then(Value::as_str).unwrap_or("");
     let text = typed_text(v);
     match t {
         "missing" | "nan" | "inf" => format!("<span class=\"missing\">{}</span>", escape(&text)),
-        "int" | "dec" if text.len() > 20 => match scientific(&text) {
+        "int" | "dec" if !emphasized && text.len() > 20 => match scientific(&text) {
             Some(s) => format!("<span title=\"{}\">{}</span>", escape(&text), escape(&s)),
             None => escape(&text),
         },
@@ -316,8 +319,11 @@ pub fn typed_table(columns: &[Value], rows: &[Vec<Value>], style: &TableStyle<'_
         };
         let position = style.first_position + u64::try_from(r).unwrap_or(0);
         let _ = write!(out, "<tr{class}><td class=\"muted\">{position}</td>");
+        let row_emphasized = style.emphasized_rows.contains(&r);
         for (i, _) in columns.iter().enumerate() {
-            let cell = row.get(i).map_or_else(String::new, typed_cell);
+            let cell = row
+                .get(i)
+                .map_or_else(String::new, |v| typed_cell(v, em[i] || row_emphasized));
             let _ = write!(
                 out,
                 "<td{}>{cell}</td>",
@@ -607,8 +613,21 @@ mod tests {
         assert_eq!(scientific("abc"), None);
         assert_eq!(typed_text(&json!({"t":"dec","v":"0.00310"})), "0.00310");
         assert_eq!(typed_text(&json!({"t":"inf","s":"-"})), "-Inf");
-        assert_eq!(typed_cell(&json!({"t":"str","v":"<b>"})), "&lt;b&gt;");
-        assert!(typed_cell(&json!({"t":"missing"})).contains("missing"));
+        assert_eq!(
+            typed_cell(&json!({"t":"str","v":"<b>"}), false),
+            "&lt;b&gt;"
+        );
+        assert!(typed_cell(&json!({"t":"missing"}), false).contains("missing"));
+        // 11.20: a long number is scientific in an ordinary cell and
+        // positional in an emphasized one.
+        let long = json!({"t":"int","v":"123456789012345678901234567890"});
+        let plain = typed_cell(&long, false);
+        assert!(plain.contains("1.23456789012345e29"), "{plain}");
+        assert!(
+            plain.contains("title=\"123456789012345678901234567890\""),
+            "{plain}"
+        );
+        assert_eq!(typed_cell(&long, true), "123456789012345678901234567890");
         assert_eq!(thousands(4812), "4,812");
         assert_eq!(thousands(20000), "20,000");
         assert_eq!(thousands(7), "7");
@@ -641,5 +660,34 @@ mod tests {
         assert!(!html.contains("<G1>"));
         assert!(html.contains("<tr class=\"cited emphasized\">"));
         assert!(html.contains("<th class=\"em\">padj"));
+        let long_rows = vec![
+            vec![
+                json!({"t":"str","v":"G1"}),
+                json!({"t":"dec","v":"0.000000000000000000000000494065645841247"}),
+            ],
+            vec![
+                json!({"t":"str","v":"G2"}),
+                json!({"t":"dec","v":"0.000000000000000000000000494065645841247"}),
+            ],
+        ];
+        let no_em_cols: Vec<String> = Vec::new();
+        let html = typed_table(
+            &cols,
+            &long_rows,
+            &TableStyle {
+                emphasized_columns: &no_em_cols,
+                emphasized_rows: &[1],
+                cited: true,
+                first_position: 1,
+            },
+        );
+        assert!(
+            html.contains("<td>0.000000000000000000000000494065645841247</td>"),
+            "the emphasized row keeps the positional text: {html}"
+        );
+        assert!(
+            html.contains(">4.94065645841247e-25</span>"),
+            "the other row is scientific: {html}"
+        );
     }
 }

@@ -1970,3 +1970,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** N5: 11.20 gains the sentence that ticks made against an earlier chain head stay in the browser's local storage under that head until cleared there, and that an export at a new head neither reads nor removes them. No code change: `static/actions.js` keys ticks by `tm-actions:<chain_head>` and clears only the current head's key.
 
 **Why.** The behaviour was unstated; a reviewer who exports twice should know the old ticks are still there and harmless.
+
+## 2026-12-02 P8 review N6: an emphasized cell keeps the positional text
+
+**What.** N6: a number longer than 20 characters was shown at 15 significant digits in every cell, emphasized assertion cells included. 11.20 now says an emphasized cell (one in a row or column the assertion names) keeps the positional text; `view::typed_cell` takes the cell's emphasis and `typed_table` passes it (the column's or the row's), so scientific notation stays for the other cells and `tm-data` carries the positional form as before (11.6; ruling 32).
+
+**Why.** A reviewer comparing an emphasized cell with a 34-digit `expected` by eye saw a rounded value (the review's N6).
+
+**Unverified in the sandbox.** The two unit tests link DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
