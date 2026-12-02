@@ -97,16 +97,21 @@ pub fn markdown(text: &str) -> String {
 }
 
 /// The sanitizer's configuration: `ammonia`'s default allow list without
-/// `img`, links with `rel="noopener noreferrer"`. The defaults admit no
-/// `MathML` or SVG integration point and no raw-text element (`title`,
-/// `textarea`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext`,
-/// `noscript`, `style`, `script`), which a test holds them to.
+/// `img`, links with `rel="noopener noreferrer"`, and a link's URL kept
+/// only when its scheme is `http`, `https`, or `mailto` (11.20): a
+/// relative URL or one of any other scheme (`javascript:`, `data:`) is
+/// dropped and the link's text kept, as an `<a>` without a target. The
+/// defaults admit no `MathML` or SVG integration point and no raw-text
+/// element (`title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`,
+/// `plaintext`, `noscript`, `style`, `script`), which a test holds them to.
 #[must_use]
 pub fn sanitizer() -> ammonia::Builder<'static> {
     let mut builder = ammonia::Builder::default();
     builder
         .rm_tags(&["img"])
-        .link_rel(Some("noopener noreferrer"));
+        .link_rel(Some("noopener noreferrer"))
+        .url_schemes(["http", "https", "mailto"].into_iter().collect())
+        .url_relative(ammonia::UrlRelative::Deny);
     builder
 }
 
@@ -456,6 +461,46 @@ mod tests {
         assert!(two.starts_with("<p>one</p>"));
         let link = markdown_inline("[t](https://example.org/)");
         assert!(link.contains("rel=\"noopener noreferrer\""), "{link}");
+    }
+
+    /// 11.20's URL rule, one case per scheme: `http`, `https`, and
+    /// `mailto` keep their URL; `javascript:`, `data:`, another scheme, a
+    /// protocol-relative, a root-relative, a plain relative, and a
+    /// fragment URL are dropped with the link text kept.
+    #[test]
+    fn links_keep_only_http_https_and_mailto_urls() {
+        for url in [
+            "https://example.org/p",
+            "http://example.org/p",
+            "mailto:a@example.org",
+        ] {
+            let html = markdown_inline(&format!("[kept]({url})"));
+            assert!(
+                html.contains(&format!("href=\"{url}\"")),
+                "{url} is kept: {html}"
+            );
+            assert!(html.contains(">kept</a>"), "{html}");
+        }
+        for url in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,x",
+            "ftp://example.org/p",
+            "//example.org/p",
+            "/abs",
+            "foo.html",
+            "#frag",
+        ] {
+            let html = markdown_inline(&format!("[text]({url})"));
+            assert!(!html.contains("href="), "{url} is dropped: {html}");
+            assert!(!html.contains(url), "{url} is gone: {html}");
+            assert!(html.contains(">text</a>"), "the text is kept: {html}");
+        }
+        let schemes = sanitizer().clone_url_schemes();
+        assert_eq!(schemes.len(), 3, "{schemes:?}");
+        for s in ["http", "https", "mailto"] {
+            assert!(schemes.contains(s), "{schemes:?}");
+        }
     }
 
     /// RUSTSEC-2026-0533 (mutation XSS through `MathML` and SVG integration

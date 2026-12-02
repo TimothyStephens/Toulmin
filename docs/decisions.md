@@ -1920,3 +1920,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Under the 2026-11-27 one-condition rule (11.12) "output directory not empty" named one case and the code used the code for two (the review's M6); the row now states the condition the code is used for.
 
 **Verified.** `cargo test -p tm-formats --locked` (the catalog round-trip among them) and `python3 -I reference/formats/test_formats.py` pass; clippy and `cargo fmt --check` ran; `scripts/ci/spec-drift.sh` with `TM_ERRORS_OUT` runs at the end of this batch.
+
+## 2026-12-02 P8 review M7: a sanitized link keeps only an `http`, `https`, or `mailto` URL
+
+**What.** Owner ruling on M7: sanitized links keep only `http`, `https`, and `mailto` URLs; a relative, `data:`, or `javascript:` URL is dropped and the link text kept. 11.20 says so in one sentence; `view::sanitizer` sets `ammonia`'s `url_schemes` to the three and `url_relative` to `Deny`, under which a denied URL loses its `href` and the `<a>` keeps its text with no target (probed in a throwaway crate against ammonia 4.2.5 and pulldown-cmark 0.13.6 in the sandbox). The test `links_keep_only_http_https_and_mailto_urls` has one case per scheme the ruling names and one each for a protocol-relative, root-relative, plain relative, fragment, upper-case `javascript:`, and `ftp:` URL, and holds the scheme set to the three.
+
+**Why.** The old configuration left relative URLs to ammonia's pass-through default, so `[x](//host/p)` survived as a navigating link, and the `data:` case the earlier ruling named was untested (the review's M7); no owner prose needs a relative link, since the pages' own links are the exporter's.
+
+**Unverified in the sandbox.** The test links DuckDB with the rest of `tm-core`'s test binary; the behaviour it asserts was reproduced outside the crate with the same library versions.
