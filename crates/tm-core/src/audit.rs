@@ -428,8 +428,10 @@ fn table(rows: &[Value], columns: &[&str]) -> String {
     out
 }
 
-/// The plain `audit.html` of item 80 (P7): the report's JSON in a
-/// `tm-data` block and one table per section; no external resources.
+/// The plain `audit.html` of item 80: the report object itself in a
+/// `tm-data` block written under 11.20's escaping rule (every `<`, `>`,
+/// and `&` as a `\u` escape, so no value can close the block) and one
+/// table per section; no external resources.
 #[must_use]
 pub fn html(report: &Value, report_hash: &EventId) -> String {
     let rows = |k: &str| -> Vec<Value> {
@@ -453,8 +455,7 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
         .into_iter()
         .map(|r| json!({"ref": r}))
         .collect();
-    // `</` cannot appear in a JSON script block; escape it.
-    let data = report.to_string().replace("</", "<\\/");
+    let data = crate::view::script_json(report);
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>tm audit {hash}</title>\
 <style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:.2em .5em;text-align:left}}</style>\
@@ -518,6 +519,43 @@ mod tests {
     use std::path::Path;
 
     use tm_files::Registration;
+
+    /// 11.20's escaping rule on `audit.html` (item 80): the block is the
+    /// report object with no raw `<`, `>`, or `&`, and decodes back to it.
+    #[test]
+    fn the_audit_page_block_is_the_report_object_under_the_escaping_rule() {
+        let hash = EventId::parse(&format!("sha256:{}", "ab".repeat(32))).unwrap();
+        let report = json!({
+            "audit": 1,
+            "at": "2026-12-02T00:00:00Z",
+            "since": null,
+            "integrity": [{"finding": "segment_byte_changed", "segment": 1, "offset": 2, "object": null,
+                           "message": "</script><script>alert(1)</script> & <!--"}],
+            "files": [{"path": "a<b>.tsv", "version": "F1@v1", "expected": "x", "observed": "y",
+                       "last_confirmed": null, "dependents": []}],
+            "verdicts": [],
+            "open": {"flags": [], "unreviewed": ["C1"]},
+        });
+        let page = html(&report, &hash);
+        let marker = "id=\"tm-data\">";
+        let start = page.find(marker).unwrap() + marker.len();
+        let end = start + page[start..].find("</script>").unwrap();
+        let block = &page[start..end];
+        assert!(
+            !block.contains('<') && !block.contains('>') && !block.contains('&'),
+            "the block holds a raw character: {block}"
+        );
+        let back: Value = serde_json::from_str(block).unwrap();
+        assert_eq!(back, report, "the block decodes to the report object");
+        assert!(
+            page.contains("a&lt;b&gt;.tsv"),
+            "the table cell is escaped text: {page}"
+        );
+        assert!(
+            !page.contains("<script>alert"),
+            "no raw script element on the page: {page}"
+        );
+    }
 
     use super::*;
     use crate::ops::file_register;

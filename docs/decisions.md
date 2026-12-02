@@ -1928,3 +1928,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The old configuration left relative URLs to ammonia's pass-through default, so `[x](//host/p)` survived as a navigating link, and the `data:` case the earlier ruling named was untested (the review's M7); no owner prose needs a relative link, since the pages' own links are the exporter's.
 
 **Unverified in the sandbox.** The test links DuckDB with the rest of `tm-core`'s test binary; the behaviour it asserts was reproduced outside the crate with the same library versions.
+
+## 2026-12-02 P8 review M8: `audit.html`'s block follows 11.20's escaping rule
+
+**What.** Owner ruling on M8: `audit.html`'s embedded block follows the `tm-data` rule as this branch states it. Item 80 now says the block is the report object itself (not 11.20's list of calls), written under 11.20's escaping rule; `audit::html` writes it through `view::script_json` (every `<`, `>`, and `&` as a `\u` escape) in place of the P7 `</` to `<\/` replacement. A unit test (`the_audit_page_block_is_the_report_object_under_the_escaping_rule`) feeds a report whose message holds `</script><script>`, `&`, and `<!--`, and whose path holds markup, and checks the block has no raw character, decodes to the report, and the cells are escaped.
+
+**Why.** The export copies `audit.html` into `DIR/audit/`, so one page of the export disagreed with the rule the branch states for every `tm-data` block (the review's M8); the layout stays the report object, which is what that page's data is.
+
+**Unverified in the sandbox.** The test links DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
