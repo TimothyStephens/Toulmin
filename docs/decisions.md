@@ -1960,3 +1960,7 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** A host run against a smaller chain passed the budget trivially (the review's N3).
 
 **Verified.** `bash -n` on the script and the `sed` extraction on a sample line; the script itself runs on the host.
+
+## 2026-12-02 P8 review N4: the rebuild's phase timing is always on
+
+**What.** N4, recorded as the review asks and with no code change: `index::fold_after` calls `fold_after_timed`, so every rebuild and every incremental `sync` takes two `Instant::now()` per event, and `bench-index.sh` measures the instrumentation with the rebuild. Against about 27 microseconds per event in CI the cost is noise [likely; a monotonic clock read is well under a microsecond]. The timing moves behind a flag only if the bench moves (the runbook row's condition: CI's margin under the 60 s budget below 25 percent).
