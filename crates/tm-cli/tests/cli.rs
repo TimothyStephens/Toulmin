@@ -1580,41 +1580,97 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
     );
     let text = p.ok(&["audit"]);
     assert!(text.contains("verdicts re-run 10, changed 0"), "{text}");
-    // A cited table edited by hand: the verdict changes and the file mismatches (E3401 reported).
+    // Two tables edited by hand, neither version's bytes kept: the fixture
+    // runs no `tm file keep`, and `tm claim add` keeps nothing (keeping is
+    // the first promotion's or `tm file keep`'s, 6.2).
+    //
+    // de.tsv (F1@v1) is cited whole by C1 to C6, with steps: 7.3's
+    // whole-file row holds against the pinned version whatever disk holds,
+    // and the Checker reads the pinned version from the parse cache (item
+    // 48, keyed by its fingerprint), so no verdict changes; the re-hash
+    // reports the mismatch under E3401 with the six citing claims as its
+    // dependents (item 80).
     let de = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
-    std::fs::write(
-        p.repo.join("de.tsv"),
-        de.replace("G10\t-2.40", "G10\t-2.50"),
-    )
-    .unwrap();
+    let edited = de.replace("G10\t-2.40", "G10\t-2.50");
+    assert_ne!(edited, de, "G10's row was found");
+    std::fs::write(p.repo.join("de.tsv"), edited).unwrap();
+    let mismatched = |r: &Value| -> Vec<String> {
+        r["report"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let e3401_subjects = |r: &Value| -> Vec<String> {
+        r["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["code"] == "E3401")
+            .map(|e| e["subject"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
     let d = p.json(&["audit"]);
-    assert!(
-        d["report"]["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["path"] == "de.tsv"),
-        "looked for de.tsv among the mismatched files; got {}",
-        d["report"]["files"]
+    assert_eq!(mismatched(&d), ["de.tsv"], "{}", d["report"]["files"]);
+    assert_eq!(
+        d["report"]["files"][0]["dependents"],
+        json!(["C1", "C2", "C3", "C4", "C5", "C6"]),
+        "the claims citing F1@v1 are its dependents; {}",
+        d["report"]["files"][0]
     );
-    assert!(
-        d["errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["code"] == "E3401"),
-        "looked for an E3401 hash mismatch error; got {}",
-        d["errors"]
-    );
-    assert!(
-        d["report"]["verdicts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["cause"] == "data changed"),
-        "looked for a verdict changed by data; got {}",
+    assert_eq!(e3401_subjects(&d), ["de.tsv"], "{}", d["errors"]);
+    assert_eq!(
+        d["report"]["verdicts"],
+        json!([]),
+        "a table cited whole: every verdict rests on the pinned version (7.3); got {}",
         d["report"]["verdicts"]
     );
+    // samples.tsv (F2@v1) is cited by key by C10 (`(treated, 2)`) and whole
+    // by C7: 7.3's cells row with disk differing and the bytes not kept is
+    // `not checkable`, so C10's verdict changes with cause `data changed`
+    // (item 80), its assertion still checked on the pinned version; C7's
+    // whole-file citation still holds.
+    let samples = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    let edited = samples.replace("S5\ttreated\t2", "S9\ttreated\t2");
+    assert_ne!(edited, samples, "the (treated, 2) row was found");
+    std::fs::write(p.repo.join("samples.tsv"), edited).unwrap();
+    let e = p.json(&["audit"]);
+    assert_eq!(
+        mismatched(&e),
+        ["de.tsv", "samples.tsv"],
+        "{}",
+        e["report"]["files"]
+    );
+    assert_eq!(
+        e3401_subjects(&e),
+        ["de.tsv", "samples.tsv"],
+        "each hash mismatch is an E3401 naming its path; {}",
+        e["errors"]
+    );
+    let changed = e["report"]["verdicts"].as_array().unwrap();
+    let refs: Vec<&str> = changed.iter().map(|v| v["ref"].as_str().unwrap()).collect();
+    assert_eq!(
+        refs,
+        ["C10"],
+        "looked for C10 alone among the changed verdicts; got {changed:?}"
+    );
+    let c10 = &changed[0];
+    assert_eq!(
+        c10["cause"], "data changed",
+        "the cause names the data, not the engine; {c10}"
+    );
+    assert_eq!(
+        (&c10["stored"]["evidence"], &c10["observed"]["evidence"]),
+        (&json!("holds"), &json!("not_checkable")),
+        "disk differs and the bytes are not kept (7.3); {c10}"
+    );
+    assert_eq!(
+        c10["observed"]["assertion"], "holds",
+        "the assertion is checked on the pinned version and still holds; {c10}"
+    );
+    let text = p.ok(&["audit"]);
+    assert!(text.contains("verdicts re-run 10, changed 1"), "{text}");
 }
 
 // --------------------------------------------------------- doctor, lock, settings
