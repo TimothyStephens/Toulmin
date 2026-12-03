@@ -103,8 +103,19 @@ fn every_tm_data_entry_equals_the_read_interface_result() {
     settings_set::set(&mut fx.core, &fx.cap, "view.rows_per_page", &["3".into()]).unwrap();
     tm_core::audit::audit(&mut fx.core, &fx.cap, &tm_core::audit::Args::default()).unwrap();
     let out = fx.export("parity");
-    let mut pages = Vec::new();
-    crate::static_view_parity_collect(&out, &mut pages);
+    let mut found = Vec::new();
+    crate::static_view_parity_collect(&out, &mut found);
+    // 11.20: the export copies the last audit's report (item 80's own
+    // page, the report object in its block, not a list of calls) into
+    // `DIR/audit/`; it is not an 11.20 page and is set aside here.
+    let (reports, pages): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|p| p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == "audit"));
+    assert_eq!(
+        reports.len(),
+        1,
+        "looked for the one copied audit report under audit/; got {reports:?}"
+    );
     assert_eq!(
         pages.len(),
         19,

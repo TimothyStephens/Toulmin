@@ -1895,11 +1895,27 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
     let out = p.tmp.path().join("parity");
     p.ok(&["view", "--out", out.to_str().unwrap()]);
     let mut pages = Vec::new();
+    let mut reports = Vec::new();
     for entry in walk(&out) {
         if entry.extension().is_some_and(|e| e == "html") {
-            pages.push(entry);
+            // 11.20: the last audit's report is copied into `DIR/audit/`;
+            // it is item 80's own page, not an 11.20 page.
+            if entry
+                .parent()
+                .and_then(|d| d.file_name())
+                .is_some_and(|d| d == "audit")
+            {
+                reports.push(entry);
+            } else {
+                pages.push(entry);
+            }
         }
     }
+    assert_eq!(
+        reports.len(),
+        1,
+        "looked for the one copied audit report under audit/; got {reports:?}"
+    );
     assert_eq!(pages.len(), 19, "the gate A page set; got {pages:?}");
     let mut compared = 0;
     for page in &pages {
