@@ -1693,6 +1693,35 @@ fn settings_show_set_and_unset() {
     assert_eq!(p.code(&["settings", "unset", "no.such.key"]), "E7001");
 }
 
+#[test]
+fn a_record_whose_format_is_above_this_binary_reads_and_refuses_writes_with_e2008() {
+    // E2008 (11.12; item 73; NFR Rollout): record.json's `format` raised
+    // past this binary's; the record opens read-only, every write is
+    // refused with the format needed in the message.
+    let p = Project::initialized();
+    let path = p.tmp.path().join("record/record.json");
+    let mut header: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let format = header["format"].as_u64().unwrap();
+    header["format"] = json!(format + 1);
+    std::fs::write(&path, format!("{header}\n")).unwrap();
+    let show = p.json(&["settings", "show"]);
+    assert!(
+        show.is_array(),
+        "a read still serves from a read-only record; got {show}"
+    );
+    let (exit, obj) = p.refused(&["settings", "set", "view.rows_per_page", "3"]);
+    assert_eq!(exit, 1, "a catalog refusal; {obj}");
+    assert_eq!(obj["code"], "E2008", "looked for E2008; got {obj}");
+    assert!(
+        obj["message"]
+            .as_str()
+            .unwrap()
+            .contains(&(format + 1).to_string()),
+        "the message names the record's format; got {}",
+        obj["message"]
+    );
+}
+
 // ------------------------------------------------------------- exit codes
 
 #[test]

@@ -248,3 +248,36 @@ pub fn attach(
         },
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test")]
+
+    use super::*;
+
+    /// `E2003`, filesystem unsuitable (section 9's `project.init` row; item
+    /// 30a): the rename-visibility probe's child exits without renaming, so
+    /// the record path does not make a rename visible to a second process.
+    /// The Verification Plan's Error codes row names this test as the
+    /// producer of `E2003`.
+    #[test]
+    fn a_record_path_whose_rename_probe_fails_is_e2003() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = Command::new("false");
+        let e = check_record_filesystem(dir.path(), Some(&mut child)).unwrap_err();
+        assert_eq!(
+            e.catalog_code(),
+            Some(Code::E2003),
+            "looked for E2003 from a failing probe child; got {e}"
+        );
+        assert!(
+            e.to_string().contains("rename"),
+            "the message names the rename probe; got {e}"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "the probe removes its files"
+        );
+    }
+}

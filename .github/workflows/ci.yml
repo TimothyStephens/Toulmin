@@ -66,7 +66,7 @@ jobs:
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
           if [ ! -d crates ]; then echo "::notice::no-op until P1: crates/ does not exist"; exit 0; fi
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
 
   conformance:
     name: conformance suites
@@ -442,5 +442,5 @@ jobs:
           if [ ! -f crates/tm-cli/tests/error_codes.rs ]; then echo "::notice::no-op until P8: crates/tm-cli/tests/error_codes.rs absent"; exit 0; fi
           export TM_ERROR_LOG="$RUNNER_TEMP/tm-error-log"
           : > "$TM_ERROR_LOG"
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
           cargo test -p tm-cli --test error_codes --locked
