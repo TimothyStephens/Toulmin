@@ -713,7 +713,7 @@ One Core function per row. The CLI, the MCP tool schemas, and the view pages are
 | `sessions.list` | state | Sessions with isolation, harness, counts, open rejections | Yes (own and others' summaries) |
 | `sessions.rejections` | session or all | Sent-back items with notes | Yes |
 | `flags.list` | name (a 5.6 name), subject | Open flags with reasons and next command; each carries `kind`, which is `label` or `flag` (5.6's Kind column) and nothing else | Yes |
-| `settings.show` | none | Every 11.19 key with its effective `value`, the 11.19 default when the key is unset and `null` when it is unset and has no default; its `default`; and `set_by`, the `settings.changed` event that set it, `null` when the key is unset (owner ruling, 2026-12-03) | Yes (read) |
+| `settings.show` | none | Every 11.19 key with its effective `value`, the 11.19 default when the key is unset, whether never set or cleared by `settings.unset`, and `null` when it is unset and has no default; its `default`; and `set_by`, the `settings.changed` event that set it, `null` when the key is unset, after an unset included (owner ruling, 2026-12-03) | Yes (read) |
 | `audit.last` | none | Summary of the last audit: `counts`, `since`, `report_hash`, and the report's path relative to an export directory (`audit/<report_hash>.html`) | Yes |
 | `pending.list` | none | Pending viewer actions, receipts in `new`, quarantined receipts | Owner only |
 | `checker.preview_steps` | tables (version handles), steps | Per-step outputs and counts without recording anything | Yes (limits) |
@@ -1085,7 +1085,7 @@ One sentence per step, produced by the Checker and reproduced byte for byte by t
 
 #### 11.19 Settings
 
-All settings are owner-set through `tm settings set KEY VALUE` and recorded by `settings.changed`. Unknown keys are `E7001`; values failing validation are `E7002`. The index `settings` table is the read path; a chain scan is the fallback when the index is absent. `hashing.trust_ctime: false` gives up the detection of a same-size, `mtime`-preserving rewrite on the same inode until the next audit (item 30; listed in 5.5).
+All settings are owner-set through `tm settings set KEY VALUE` and recorded by `settings.changed`. Unknown keys are `E7001`; values failing validation are `E7002`. The index `settings` table is the read path; a chain scan is the fallback when the index is absent. Every reader of a setting, `settings.show` included, reads its effective value: the stored value, else this table's default, else unset; after `settings.unset` a key reads exactly as one never set, with no event as its `set_by`, although 11.17's `settings` row keeps the unset event beside a `NULL` value (owner ruling, 2026-12-03). `hashing.trust_ctime: false` gives up the detection of a same-size, `mtime`-preserving rewrite on the same inode until the next audit (item 30; listed in 5.5).
 
 | Key | Type | Unit | Default | Validation | Gate |
 | --- | --- | --- | --- | --- | --- |
