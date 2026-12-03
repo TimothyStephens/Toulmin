@@ -22,6 +22,8 @@ The current revision of a ref is the latest promoted revision, or, for a ref wit
 | Qualitative | Yes | None (shown as "no system check") | Yes, the only line of judgment |
 | Mixed | Yes | Yes, for the quantitative part | Yes |
 
+A `quantitative` or `mixed` claim's assertion is checked over a final table: the one its `steps` produce, or, with `steps` null, the rows its `cells` citation names (11.8). A claim with an assertion, `steps` null, and no `cells` citation has no table to check over and is refused at `claim.add`, and so at `claim.supersede`, before any event is recorded, with `E6002` and a message naming `--steps` as the absent field, so the Checker never sees it (owner ruling, 2026-12-03).
+
 #### 7.3 Evidence-exists outcome table
 
 Rows are citation types; columns are the cited version's situation at check time. The check runs against the pinned version. "Disk differs" means the on-disk file no longer matches the pinned fingerprint.
