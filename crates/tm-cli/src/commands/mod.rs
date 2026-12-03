@@ -103,6 +103,17 @@ pub fn open() -> Result<Core> {
     Ok(core)
 }
 
+/// As [`open`] without the open-time index catch-up, for `tm audit`
+/// (section 9's audit row: nothing that needs a sound chain runs before
+/// the verification).
+pub fn open_unsynced() -> Result<Core> {
+    let cwd = cwd()?;
+    let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
+    let mut core = Core::open_unsynced(&root, Dirs::from_env(), SourceKind::Cli)?;
+    core.cwd = Some(cwd);
+    Ok(core)
+}
+
 /// The lock-wait message (3.1): the holder's host and process ID and the
 /// time until a takeover is allowed, on standard error.
 pub fn on_wait(holder: &LockHolder, until_takeover: Duration) {

@@ -1865,6 +1865,125 @@ fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
     );
 }
 
+#[test]
+fn audit_on_a_record_with_a_removed_line_writes_its_report_and_takes_no_lock() {
+    // The segment_line_removed case through the binary (section 9's audit
+    // row; item 80): the open-time index catch-up would have rebuilt from
+    // the shifted chain and refused with E2103 before the report; the
+    // audit now verifies first, writes its report under --out DIR naming
+    // the case with its code, takes no lock, records no event, exits 4.
+    let p = Project::initialized();
+    p.ok(&["settings", "set", "view.rows_per_page", "7"]);
+    p.ok(&["settings", "set", "view.rows_per_page", "8"]);
+    let main = p.tmp.path().join("record/main");
+    let seg = main.join("seg-000001.jsonl");
+    let text = std::fs::read_to_string(&seg).unwrap();
+    // Batch 2 is its header line {"b":2,...,"len":L,"n":1} and one event
+    // line; the event line goes and the header's len becomes 0.
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("{\"b\":2,"))
+        .unwrap_or_else(|| {
+            panic!(
+                "looked for batch 2's header; segment opens {}",
+                excerpt(&text)
+            )
+        });
+    let mut header: Value = serde_json::from_str(lines[at]).unwrap();
+    header["len"] = json!(0);
+    let mut tampered = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i == at {
+            tampered.push_str(&header.to_string());
+            tampered.push('\n');
+        } else if i != at + 1 {
+            tampered.push_str(line);
+        }
+    }
+    std::fs::write(&seg, &tampered).unwrap();
+    let head_path = main.join("HEAD");
+    let mut head: Value =
+        serde_json::from_str(&std::fs::read_to_string(&head_path).unwrap()).unwrap();
+    head["offset"] = json!(tampered.len());
+    std::fs::write(&head_path, format!("{head}\n")).unwrap();
+    let head_before = std::fs::read(&head_path).unwrap();
+    let seg_before = std::fs::read(&seg).unwrap();
+
+    let out_dir = p.tmp.path().join("audit-out");
+    let out = p
+        .tm()
+        .args(["audit", "--out", out_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "integrity failure found is exit 4; stdout {} stderr {}",
+        excerpt(&String::from_utf8_lossy(&out.stdout)),
+        excerpt(&String::from_utf8_lossy(&out.stderr))
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for tm audit's JSON on stdout; got {e}: {} (stderr {})",
+            excerpt(&String::from_utf8_lossy(&out.stdout)),
+            excerpt(&String::from_utf8_lossy(&out.stderr))
+        )
+    });
+    assert!(
+        v["integrity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "segment_line_removed"),
+        "looked for segment_line_removed among the findings; got {}",
+        v["integrity"]
+    );
+    assert!(
+        v["event"].is_null(),
+        "no audit.completed; got {}",
+        v["event"]
+    );
+    let json_path = PathBuf::from(v["json_path"].as_str().unwrap());
+    assert!(
+        json_path.starts_with(out_dir.join("audit")) && json_path.is_file(),
+        "the report is under DIR/audit/; got {}",
+        json_path.display()
+    );
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert!(
+        report["integrity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["finding"] == "segment_line_removed" && f["code"] == "E2103"),
+        "the written report names the case with its code; got {}",
+        report["integrity"]
+    );
+    assert_eq!(
+        (&report["files"], &report["verdicts"]),
+        (&json!([]), &json!([])),
+        "a stopped audit re-hashes and re-runs nothing; {report}"
+    );
+    let page = std::fs::read_to_string(v["html_path"].as_str().unwrap()).unwrap();
+    assert!(
+        page.contains("segment_line_removed") && page.contains("E2103"),
+        "the page names the case and its code; page opens {}",
+        excerpt(&page)
+    );
+    assert_eq!(
+        std::fs::read(&head_path).unwrap(),
+        head_before,
+        "HEAD is as the tamper left it: no lock was taken"
+    );
+    assert_eq!(
+        std::fs::read(&seg).unwrap(),
+        seg_before,
+        "the segment is as the tamper left it: no event was recorded"
+    );
+}
+
 // --------------------------------------------------------------- parity
 
 /// The verb and arguments for a section 10 query and its `params`.

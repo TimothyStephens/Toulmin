@@ -174,36 +174,41 @@ fn outcome_summary(body: &Map<String, Value>) -> Value {
 
 /// `tm audit [--since LAST] [--out DIR]`.
 ///
-/// The order of steps (item 80): resolve `--since`; verify the record,
-/// read-only and before the lock; on any finding but a torn tail beyond
-/// `HEAD.offset`, write the report and stop, with no lock and no event;
-/// otherwise take the lock (which truncates a torn tail, 3.1), verify
-/// again, and on a clean record re-hash, re-run, list, write, and record
+/// The order of steps (item 80; section 9's audit row): nothing that
+/// needs a sound chain runs first. The caller opens the Core without the
+/// open-time index catch-up ([`Core::open_unsynced`]); the record is
+/// verified read-only and before the lock; on any finding but a torn tail
+/// beyond `HEAD.offset`, the report is written and the audit stops, with
+/// no lock and no event; otherwise the lock is taken (which truncates a
+/// torn tail, 3.1, and brings the index to the head), the settings are
+/// reloaded, `--since` is resolved, the record is verified again, and on a
+/// clean record the audit re-hashes, re-runs, lists, writes, and records
 /// `audit.completed`.
 ///
 /// # Errors
 /// `E7201` a `--since` that names no `audit.completed`; the checks' codes; the lock's and the
 /// append's; `Error::Io` when the report cannot be written.
 pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
-    let since = match &args.since {
-        Some(s) => Some(since_audit(core, s)?),
-        None => None,
-    };
-    let since_id = since.as_ref().map(|(id, _)| id.clone());
-
     // Integrity first, read-only and before the lock (item 38; item 80):
     // a torn tail beyond HEAD.offset is uncommitted bytes the lock
     // truncates (3.1), not tampering; anything else stops the audit here,
-    // so the index catch-up never runs on a tampered record.
+    // so the index catch-up never runs on a tampered record. A stopped
+    // audit's report carries `since` null: it skipped nothing.
     let findings = core.project.record.verify()?;
     if findings
         .iter()
         .any(|f| f.kind != FindingKind::TornTailBeyondHead)
     {
-        return stopped(core, args, since_id.as_deref(), findings);
+        return stopped(core, args, None, findings);
     }
 
     let mut locked = core.lock(cap, |_, _| {})?;
+    locked.core.reload_settings()?;
+    let since = match &args.since {
+        Some(s) => Some(since_audit(locked.core, s)?),
+        None => None,
+    };
+    let since_id = since.as_ref().map(|(id, _)| id.clone());
     let at = locked.core.at.clone();
     let mut counts = Counts::default();
     let torn_tail = locked.read_in.torn_tail;

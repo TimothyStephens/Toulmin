@@ -9,14 +9,18 @@ use tm_core::audit::{self, Since};
 use tm_core::read::audit::audit_last;
 use tm_owner_cap::OwnerCap;
 
-use super::{Outcome, Output, Run, open, query, str_of};
+use super::{Outcome, Output, Run, open, open_unsynced, query, str_of};
 use crate::{AuditArgs, AuditSub};
 
 pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
-    let mut core = open()?;
     if matches!(args.sub, Some(AuditSub::Last)) {
+        let mut core = open()?;
         return query(audit_last(&mut core)?);
     }
+    // The audit verifies before anything that needs a sound chain runs
+    // (section 9's audit row), so the open-time index catch-up is skipped;
+    // the lock brings the index to the head on a record that verified.
+    let mut core = open_unsynced()?;
     let since = match args.since.as_deref() {
         None => None,
         Some("LAST") => Some(Since::Last),
