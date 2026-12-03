@@ -100,7 +100,8 @@ pub fn cited_version(text: &str) -> Result<VersionHandle> {
 ///
 /// # Errors
 /// `E6007` malformed citation; `E1003`, `E1001`, `E1004` for the files;
-/// `E6002` for a kind that does not match its inputs; `Error::Index`.
+/// `E6002` for a kind that does not match its inputs and for an assertion
+/// with `steps` null and no `cells` citation (7.2); `Error::Index`.
 pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
     let steps = args.steps_file.as_deref().map(read_json_file).transpose()?;
     let assertion = args
@@ -142,6 +143,27 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
         }
     }
     tx.rollback()?;
+    // 7.2: an assertion is checked over the steps' final table or, with
+    // steps null, the rows a `cells` citation names; with neither there is
+    // no table, and the claim is refused here, before any event (section
+    // 9's claim.add row, inherited by claim.supersede). The Checker's own
+    // guard for the same shape stays.
+    if assertion.is_some()
+        && steps.is_none()
+        && !citations
+            .iter()
+            .any(|c| matches!(c, Citation::Cells { .. }))
+    {
+        return Err(Error::code(
+            Code::E6002,
+            format!(
+                "a {} claim with an assertion (`--assert`) and no `--steps` cites cells \
+                 (`--cited F<n>@v<m>#<key>=<value>`), the rows the assertion is checked over: \
+                 `--steps` is absent and no citation names cells (7.2)",
+                args.kind.as_str()
+            ),
+        ));
+    }
     if let Some(s) = &steps
         && let Some(tables) = s.get("tables").and_then(serde_json::Value::as_object)
     {

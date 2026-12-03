@@ -1163,6 +1163,117 @@ fn claim_add_refusals_name_their_codes() {
         obj["code"], "E6002",
         "a qualitative claim carries no steps; {obj}"
     );
+    // An assertion with steps null is checked over the rows a cells
+    // citation names (11.8); with neither steps nor a cells citation the
+    // claim is refused before any event (7.2, section 9: E6002 with field
+    // null and a message naming `--steps`), for a quantitative and a mixed
+    // claim alike, and the chain's head does not move.
+    let count = p.repo.join("count.json");
+    std::fs::write(
+        &count,
+        r#"{"assert":1,"kind":"count","op":"eq","expected":{"t":"int","v":"1"}}"#,
+    )
+    .unwrap();
+    let head_file = walk(&p.tmp.path().join("record"))
+        .into_iter()
+        .find(|f| f.file_name().is_some_and(|n| n == "HEAD"))
+        .expect("the record's main HEAD");
+    let head_before = std::fs::read_to_string(&head_file).unwrap();
+    for kind in ["quantitative", "mixed"] {
+        let (exit, obj) = p.refused(&[
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "s",
+            "--kind",
+            kind,
+            "--cited",
+            "F1@v1",
+            "--assert",
+            count.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            (exit, obj["code"].as_str().unwrap()),
+            (1, "E6002"),
+            "a {kind} claim with an assertion, no steps, and no cells citation; {obj}"
+        );
+        assert!(obj["field"].is_null(), "{obj}");
+        assert!(
+            obj["message"].as_str().unwrap().contains("`--steps`"),
+            "the refusal names the field; {obj}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap(),
+        head_before,
+        "the refusal recorded nothing"
+    );
+    // Unaffected: a qualitative claim with no assertion.
+    let q = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "a qualitative claim",
+        "--kind",
+        "qualitative",
+        "--cited",
+        "F1@v1",
+    ]);
+    assert!(q["verdict"]["assertion"].is_null(), "{q}");
+    let q_ref = q["ref"].as_str().unwrap().to_owned();
+    let head_after_q = std::fs::read_to_string(&head_file).unwrap();
+    assert_ne!(head_after_q, head_before, "the add moved the head");
+    // claim.supersede builds its replacement the same way and refuses it
+    // the same way (section 9: as claim.add).
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "supersede",
+        &q_ref,
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1",
+        "--assert",
+        count.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E6002"),
+        "the same claim through supersede; {obj}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap(),
+        head_after_q,
+        "the supersede refusal recorded nothing"
+    );
+    // Unaffected: a claim with a cells citation and no steps, whose count
+    // assertion holds over the one cited row.
+    let c = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "one cited row",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1#gene_id=G05",
+        "--assert",
+        count.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        c["verdict"]["assertion"]["outcome"], "holds",
+        "a cells citation with steps null is the assertion's table; {c}"
+    );
     // The steps and assertion files: not I-JSON, a float, a missing choice,
     // an unknown column, an expression that does not parse.
     std::fs::write(p.repo.join("bad.json"), "{not json").unwrap();
