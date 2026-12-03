@@ -276,3 +276,98 @@ N12 Item 83: `claim show|evidence|citing-rows REF [--limit N]` (default
 Report: the design diff per item and the decisions entries; the host run
 of cargo test -p tm-core for N8 and N9.
 ```
+
+## Addendum, 2026-12-03
+
+Reviewer session. Scope: the six commits after the re-audit's own commit,
+`7d1822f..fb2be04` (`git log --reverse 8e5d23c..HEAD`), each read in full;
+the current `read/claims.rs` (`claims_citing_rows`, `current_verdict`,
+`has_group`, `revision_content`), `view/pages.rs:1318-1345`, `claim.html`,
+`index.html`, `file.html`; the Claims fold's `checked` and `revised`
+(`tm-claims/src/fold.rs:238-320`), `ops/claim_check.rs:301-372`,
+`ops/claim_update_text.rs`, `ops/claim_supersede.rs`; `schema.sql:28`;
+11.17, section 10, 11.20, item 83, runbook section 6; the five new
+decisions entries. No test suite and no build ran here, per the request;
+the owner reports that the workspace tests (36 in `tm-core`), clippy, and
+CI passed, recorded as reported by the owner.
+
+| # | State | Evidence |
+| --- | --- | --- |
+| N8 | Closed as ruled | Design edc6c6c: section 10's row gains `applies` (false for a claim whose own current revision's steps hold a `group`, with `version` null, `rows` `[]`, `row_count` 0; true otherwise, a claim with no key map included); 11.20's claim row says the section states the query does not apply and never shows an empty list. Code 1cebe09: `read/claims.rs:530` `applies = !has_group(revision_content(current_revision))` before the join, `version` forced `None` when it does not apply, so the join (`if let Some(version)`) never runs; `pages.rs:1340` reads `applies` off the same value it records; `claim.html:54` shows the not-applicable text in the `!citing_applies` branch, before the `citing.is_empty()` branch. Test `a_grouped_claim_gets_no_citing_rows_and_the_not_applicable_text`: C4 groups by `gene_id`, its `by` tuple `G1` equals a row key, it gets `applies` false and no rows, C2's rows still name C3 alone, the page carries the text and no count, table, or "None.", and the `tm-data` entry carries `applies` false. Decisions entry present; it says no 2026-12-01 bullet changes (the citing-rows bullet was M5's to supersede) [Certain]. Answers below. |
+| N9 | Closed as ruled | f6ac893: `index.html:20` and `file.html:24` head the column "Checks"; the page test asserts `<th>Sentence</th><th>Checks</th>` on both pages and no `<th>Verdict</th>` on either. 11.20 names no heading, so no design edit; decisions entry present [Certain]. |
+| N10 | Closed as ruled | d92f486: 11.20's one-cell sentence reads "(the index, a file page; the report page shows the two checks in two columns, each headed with its check)"; no code change; decisions entry states the owner's choice was the wording, not the one cell [Certain]. |
+| N11 | Closed as ruled | 9f71c12: the N6 entry gains a "Supersession" paragraph quoting the 2026-12-01 scientific-notation bullet (`docs/decisions.md:1856`, text matches) and stating what of it stands (threshold, 15 digits, `title`, `tm-data` positional) and what changes (emphasized cells) [Certain]. |
+| N12 | Closed as ruled, nothing built | fb2be04: one runbook section 6 row names the gap (item 83's three verbs carry no `--limit` while section 10 and every claim page pass `limit`), where it surfaces (P8, p8-cli, item 83's `claim` verbs and the G9 parity test), and the fix (`[--limit N]` on `claim show`, `claim evidence`, `claim citing-rows`, default `view.rows_per_page`; the parity test passes each entry's `params.limit`; item 83 edited when the verbs are built). Enough to act on. Item 83 is unchanged (the design diff touches lines 706, 1124, 1127 only); no CLI file exists or is touched; decisions entry present [Certain]. |
+| Order | Holds | edc6c6c (design) precedes 1cebe09 (code) for N8; N9 is code and test with no design dependency; N10, N11, N12 are design or decisions only [Certain, log order]. |
+| Files | All explained | Ten files in `git diff --stat 8e5d23c..HEAD`: `read/claims.rs`, `view/pages.rs`, `claim.html` (N8); `index.html`, `file.html` (N9); `ops/view_export.rs` (N8 and N9 tests only, +145); `docs/design/toulmin_v1_design.md` (N8, N10; three lines); `docs/design/runbook-to-p1.md` (N12; one row); `docs/decisions.md` (N8 to N12; 30 lines, all five entries read); `reviews/2026-12-02-p8-view-reaudit.md` (the re-audit itself, 7d1822f). Nothing the rulings do not explain [Certain]. |
+| Boundaries | Hold | Nothing under `conformance/checker/`, `conformance/formats/`, `reference/`, `docs/spec/`, or `tests/scenarios` is in the diff; `crates/` holds no `tm-cli`; `docs/errors.md` and `catalog.rs` are untouched [Certain]. |
+| Tests | As reported by the owner | Workspace tests (36 in `tm-core`), clippy, and CI passed on the host; each new decisions entry says the page tests link DuckDB and only `cargo check --all-targets`, clippy, and `cargo fmt --check` ran in the sandbox. Not run here. |
+
+### The N8 questions
+
+**Can a grouped subject claim still get citing rows by any path?** No
+[Certain]. `claims_citing_rows` is the only reader of `claim_keys` in the
+workspace outside the fold (`grep claim_keys`: `fold.rs`, `apply.rs` doc,
+`schema.sql`, `read/claims.rs`, a comment in `tm-files/parse.rs`, and the
+`tm-claims` tests); in it `applies` is computed first, `version` is `None`
+when it is false, and the join and every `rows`/`row_count` write sit
+under `if let Some(version)`. The page reads `rows` and `applies` off that
+one result.
+
+**Can a row-keyed subject be matched against a grouped claim's `by`
+tuples from the other side?** The join matches them, the listing does not
+count them [Certain]: for each matched `b.ref`, `listed` holds `None` when
+`has_group` is true on the other claim's current revision
+(`read/claims.rs:577-592`), so nothing is pushed onto that tuple's
+`claims`, and `flush` counts a tuple only when its `claims` is non-empty.
+The new test asserts it directly: C4's `by` tuples equal C2's and C3's
+row keys, and C2's rows name C3 alone.
+
+**Can the guard (current revision's steps) and the key map (latest check
+for `(ref, version)`) disagree?** Not through section 9 [Certain]. Only two
+ops create a revision: `claim.add` and `claim.update_text`; each commits
+the `claim.revised` (or the first revision) and its `claim.checked` in one
+batch (`claim_update_text.rs:74-80`, `claim_add.rs:343`), and
+`update_text` copies the content and replaces the sentence only
+(`next = content; next.sentence = span.text`), so `steps` never change
+across a ref's revisions and `has_group` is the same on every revision.
+`tm claim check REF` checks the current revision only
+(`claim_check.rs:355-372`), so the latest check of a ref is always of its
+current revision, and `current_verdict` reads that revision's latest
+verdict, whose `against[0]` is the version whose `claim_keys` rows the
+fold last wrote. On the other side, a claim's `(ref, v)` rows may be from
+an earlier check against a different version than its current verdict's,
+but its grouping is the same on every revision, so the guard is right for
+those rows too. The one path to a disagreement is a record whose events
+the Core did not write (a hand-written `claim.checked` whose `key_map`
+holds `by` tuples under a revision whose steps hold no `group`); that is
+not a case the design admits, and no fix is needed. Were one wanted, the
+smallest is to decide the subject's `applies` from the verdict's own
+revision (`VerdictRow::revision`, already loaded) instead of
+`row.current_revision`; the other side would need a `revision` column on
+`claim_keys`, a schema version bump, and is not worth it.
+
+**Does the page distinguish "does not apply" from "no other claim cites
+these rows"?** Yes [Certain]. `claim.html:54` tests `!citing_applies`
+first and writes "This section does not apply to a grouped claim: after a
+`group`, the key map holds `by` tuples, not row keys ..."; only when it
+applies and `rows` is empty does it write "None."; otherwise the count and
+table. The test asserts the first form is present and the other two
+absent on C4's page, and that C2's page lacks the first. One observation,
+not a finding: a claim with `applies` true and no key map (a qualitative
+claim, `version` null) also reads "None.", which is true of it and is the
+pre-existing behaviour the ruling kept ("a claim with no key map
+included").
+
+**Is the `tm-data` item equal to what the read interface returns?** Yes
+[Certain]: `pages.rs:1320-1324` calls `claims::claims_citing_rows(core,
+claim_ref, Some(limit))`, records `Ok(citing_json.clone())` with
+`params {"ref", "limit"}`, and renders from the same `citing_json`;
+`applies` is a result field, not a parameter, so `params` is unchanged
+and the CLI's `--json` for the same `ref, limit` will carry it.
+
+### Verdict
+
+**Merge.** N8 to N12 are closed as the owner ruled, each design edit
+before its code, every touched file explained, the boundaries intact,
+and nothing built for the CLI half. Nothing stays open; no builder prompt.
