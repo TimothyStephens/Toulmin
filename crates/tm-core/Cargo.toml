@@ -26,6 +26,13 @@ tm-record.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tm-owner-cap = { workspace = true, features = ["test-support"] }
+# The scenario tests (item 82): `index_rebuild_budget.rs` rebuilds the
+# index from a chain `gen-chain` generates.
+tm-record = { workspace = true, features = ["gen-chain"] }
+
+[[test]]
+name = "scenarios"
+path = "tests/scenarios/main.rs"
 
 [lints]
 workspace = true

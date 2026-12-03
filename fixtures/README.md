@@ -27,10 +27,15 @@ whose control triples are divisible by three, so a mean of them is exact.
 
 Each `claims/<n>/` holds `args.txt` (the `tm claim add` arguments, one
 per line, unquoted), and `steps.json` and `assert.json` where the kind
-needs them. `expected.json` holds each claim's verdict and flags and is
-a stub (`null` per claim) until P8 fills it from the scenario tests; the
-answers below are the design's intent, stated in prose on purpose so no
-test reads them.
+needs them. `expected.json` holds each claim's verdict and flags,
+filled at P8 from the answers below (never from a test's output):
+`verdict` is `{"evidence","assertion"}`, the two 7.3 outcomes of the
+recorded `claim.checked` (`assertion` `null` for a qualitative claim,
+which has no system check beyond evidence), and `flags` the 5.6 names
+open on the claim after `tm claim add` (`promoted, not reviewed` on
+every claim until a review; `assertion fails` on C2). The scenario tests
+and the CLI tests assert that they reproduce it. The answers below are
+the design's intent, stated in prose on purpose so no test reads them.
 
 1. **C1** (`filter` + `sort` + `take`, `rank`). Of the eight genes with
    `padj < 0.05` (G12's missing `padj` drops it), sorted by fold change

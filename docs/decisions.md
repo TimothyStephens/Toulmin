@@ -2062,3 +2062,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Rule 2 of the brief; each choice is the smallest that lets the command be used from a script (exit codes and `--json`) and from a terminal (prompts) without the CLI deciding anything the Core owns.
 
 **Unverified in the sandbox.** `crates/tm-cli/tests/cli.rs` and `tests/error_codes.rs` link DuckDB through the binary; `cargo clippy -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran. `cargo deny check` is not installed here; `deny.toml`'s allow list gains the 22 new lock names (the P0 rule).
+
+## 2026-12-03 P8 (p8-cli): `fixtures/expected.json` is filled from the README's answers; its `verdict` is the two 7.3 outcomes
+
+**What.** Item 82a leaves `expected.json`'s `verdict` member's form unstated (`{"claims":{"<n>":{"verdict","flags"}}}`). It is `{"evidence","assertion"}`, the two outcomes of the recorded `claim.checked` (`assertion` `null` for a qualitative claim, 7.2), and `flags` is the list of 5.6 names open on the claim after `tm claim add`: `promoted, not reviewed` on every claim and `assertion fails` on C2. The file is written from `fixtures/README.md`'s stated answers (nine hold, C2 fails), not from a test's output, as item 82a requires; `register_and_claim.rs` and `tests/cli.rs` assert that the fixture reproduces it. The README's paragraph on the file says so.
+
+**Why.** A claim has two checks and no overall verdict word (11.20); a single `verdict` value would have had to be one of them or an invention.
