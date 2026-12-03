@@ -41,16 +41,28 @@ pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
         },
     )?;
     let mut text = String::new();
-    let _ = writeln!(text, "audit {} ({})", report.report_hash, report.event);
-    let _ = writeln!(
-        text,
-        "files re-hashed {}, mismatches {}; verdicts re-run {}, changed {}; open flags {}",
-        report.counts.files_rehashed,
-        report.counts.mismatches,
-        report.counts.verdicts_rerun,
-        report.counts.verdicts_changed,
-        report.counts.open_flags
-    );
+    match &report.event {
+        Some(event) => {
+            let _ = writeln!(text, "audit {} ({event})", report.report_hash);
+            let _ = writeln!(
+                text,
+                "files re-hashed {}, mismatches {}; verdicts re-run {}, changed {}; open flags {}",
+                report.counts.files_rehashed,
+                report.counts.mismatches,
+                report.counts.verdicts_rerun,
+                report.counts.verdicts_changed,
+                report.counts.open_flags
+            );
+        }
+        None => {
+            let _ = writeln!(
+                text,
+                "audit {}: verification found {} finding(s); no lock taken, no audit.completed recorded",
+                report.report_hash,
+                report.findings.len()
+            );
+        }
+    }
     for e in &report.errors {
         let _ = writeln!(text, "{e}");
     }
@@ -82,7 +94,7 @@ pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
         output: Output {
             json: json!({
                 "report_hash": report.report_hash.as_str(),
-                "event": report.event.as_str(),
+                "event": report.event.as_ref().map(EventId::as_str),
                 "json_path": report.json_path.to_string_lossy(),
                 "html_path": report.html_path.to_string_lossy(),
                 "integrity": report.findings.iter().map(|f| Value::String(f.kind.name().to_owned())).collect::<Vec<_>>(),

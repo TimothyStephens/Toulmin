@@ -108,9 +108,11 @@ fn every_tm_data_entry_equals_the_read_interface_result() {
     // 11.20: the export copies the last audit's report (item 80's own
     // page, the report object in its block, not a list of calls) into
     // `DIR/audit/`; it is not an 11.20 page and is set aside here.
-    let (reports, pages): (Vec<_>, Vec<_>) = found
-        .into_iter()
-        .partition(|p| p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == "audit"));
+    let (reports, pages): (Vec<_>, Vec<_>) = found.into_iter().partition(|p| {
+        p.parent()
+            .and_then(|d| d.file_name())
+            .is_some_and(|d| d == "audit")
+    });
     assert_eq!(
         reports.len(),
         1,

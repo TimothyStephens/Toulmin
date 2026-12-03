@@ -1,9 +1,11 @@
 //! `tm audit` orchestration (item 80; CUJ 8; G13; section 9's `audit`
-//! row): verify the chain and the kept objects, re-hash every registered
-//! version's file, re-run every claim check and compare it with the stored
-//! verdict, list the open items, write the report as
-//! `audit/<report_hash>.json` and `audit/<report_hash>.html`, and record
-//! `audit.completed`.
+//! row): verify the chain and the kept objects, read-only and before the
+//! lock; on any finding but a torn tail beyond `HEAD.offset` write the
+//! report naming each finding with its code, take no lock, record no
+//! event; otherwise, under the lock, re-hash every registered version's
+//! file, re-run every claim check and compare it with the stored verdict,
+//! list the open items, write the report as `audit/<report_hash>.json`
+//! and `audit/<report_hash>.html`, and record `audit.completed`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,7 +16,7 @@ use tm_formats::events::{EventType, KnownEvent};
 use tm_formats::id::{EventId, id_of};
 use tm_index::Param;
 use tm_owner_cap::OwnerCap;
-use tm_record::Finding;
+use tm_record::{Finding, FindingKind};
 
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
@@ -95,13 +97,16 @@ pub struct Report {
     /// so the codes are produced where the row lists them; the report's
     /// `integrity` and `files` lists carry the same facts.
     pub errors: Vec<FormatError>,
-    /// The `audit.completed` event.
-    pub event: EventId,
+    /// The `audit.completed` event; `None` when verification found a
+    /// finding and the audit stopped with its report written and no lock
+    /// taken (item 80).
+    pub event: Option<EventId>,
 }
 
 fn finding_json(f: &Finding) -> Value {
     json!({
         "finding": f.kind.name(),
+        "code": f.kind.code().as_str(),
         "segment": f.segment,
         "offset": f.offset,
         "object": f.object.as_ref().map(EventId::as_str),
@@ -169,6 +174,13 @@ fn outcome_summary(body: &Map<String, Value>) -> Value {
 
 /// `tm audit [--since LAST] [--out DIR]`.
 ///
+/// The order of steps (item 80): resolve `--since`; verify the record,
+/// read-only and before the lock; on any finding but a torn tail beyond
+/// `HEAD.offset`, write the report and stop, with no lock and no event;
+/// otherwise take the lock (which truncates a torn tail, 3.1), verify
+/// again, and on a clean record re-hash, re-run, list, write, and record
+/// `audit.completed`.
+///
 /// # Errors
 /// `E7201` a `--since` that names no `audit.completed`; the checks' codes; the lock's and the
 /// append's; `Error::Io` when the report cannot be written.
@@ -177,13 +189,34 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         Some(s) => Some(since_audit(core, s)?),
         None => None,
     };
+    let since_id = since.as_ref().map(|(id, _)| id.clone());
+
+    // Integrity first, read-only and before the lock (item 38; item 80):
+    // a torn tail beyond HEAD.offset is uncommitted bytes the lock
+    // truncates (3.1), not tampering; anything else stops the audit here,
+    // so the index catch-up never runs on a tampered record.
+    let findings = core.project.record.verify()?;
+    if findings
+        .iter()
+        .any(|f| f.kind != FindingKind::TornTailBeyondHead)
+    {
+        return stopped(core, args, since_id.as_deref(), findings);
+    }
+
     let mut locked = core.lock(cap, |_, _| {})?;
     let at = locked.core.at.clone();
     let mut counts = Counts::default();
     let torn_tail = locked.read_in.torn_tail;
 
-    // Integrity: chains and kept objects (item 38).
+    // Verified again under the lock, after the truncation; a finding here
+    // stops the audit the same way, the lock released with its queued
+    // events as their own batch (item 75).
     let findings = locked.core.project.record.verify()?;
+    if !findings.is_empty() {
+        let report = stopped(locked.core, args, since_id.as_deref(), findings);
+        locked.release()?;
+        return report;
+    }
 
     let files_json = rehash_files(
         &mut locked,
@@ -202,12 +235,11 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         .collect();
     counts.open_flags = flags.iter().filter(|f| !f.label).count() as u64;
 
-    let since_id = since.as_ref().map(|(id, _)| id.clone());
     let report = json!({
         "audit": 1,
         "at": at,
         "since": since_id,
-        "integrity": findings.iter().map(finding_json).collect::<Vec<_>>(),
+        "integrity": [],
         "files": files_json,
         "verdicts": verdicts_json,
         "open": {
@@ -215,21 +247,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
             "unreviewed": unreviewed,
         },
     });
-    let report_hash = id_of(&report)?;
-    let dir = args
-        .out
-        .clone()
-        .unwrap_or_else(|| locked.core.project.record.root().to_path_buf())
-        .join("audit");
-    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    let stem = &report_hash.as_str()[7..];
-    let json_path = dir.join(format!("{stem}.json"));
-    let html_path = dir.join(format!("{stem}.html"));
-    let mut text = canonical::canonical(&report)?;
-    text.push('\n');
-    std::fs::write(&json_path, text).map_err(|e| Error::io(&json_path, e))?;
-    std::fs::write(&html_path, html(&report, &report_hash))
-        .map_err(|e| Error::io(&html_path, e))?;
+    let (report_hash, json_path, html_path) = write_report(locked.core, args, &report)?;
 
     let ev = KnownEvent::new(
         EventType::AuditCompleted,
@@ -241,17 +259,69 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
-    let errors = reported_errors(torn_tail, &findings, &report["files"]);
+    let errors = reported_errors(torn_tail, &[], &report["files"]);
     Ok(Report {
         json: report,
         report_hash,
         json_path,
         html_path,
         counts,
+        findings: Vec::new(),
+        errors,
+        event: Some(committed.own()[0].clone()),
+    })
+}
+
+/// The audit that verification stopped (item 80): the report names each
+/// finding with its code, `files`, `verdicts`, and `open` are empty, no
+/// `audit.completed` is recorded.
+fn stopped(
+    core: &mut Core,
+    args: &Args,
+    since: Option<&str>,
+    findings: Vec<Finding>,
+) -> Result<Report> {
+    let report = json!({
+        "audit": 1,
+        "at": core.at,
+        "since": since,
+        "integrity": findings.iter().map(finding_json).collect::<Vec<_>>(),
+        "files": [],
+        "verdicts": [],
+        "open": {"flags": [], "unreviewed": []},
+    });
+    let (report_hash, json_path, html_path) = write_report(core, args, &report)?;
+    let errors = reported_errors(None, &findings, &report["files"]);
+    Ok(Report {
+        json: report,
+        report_hash,
+        json_path,
+        html_path,
+        counts: Counts::default(),
         findings,
         errors,
-        event: committed.own()[0].clone(),
+        event: None,
     })
+}
+
+/// Write `audit/<report_hash>.json` and `.html` under `--out DIR` or the
+/// record directory (item 80).
+fn write_report(core: &Core, args: &Args, report: &Value) -> Result<(EventId, PathBuf, PathBuf)> {
+    let report_hash = id_of(report)?;
+    let dir = args
+        .out
+        .clone()
+        .unwrap_or_else(|| core.project.record.root().to_path_buf())
+        .join("audit");
+    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    let stem = &report_hash.as_str()[7..];
+    let json_path = dir.join(format!("{stem}.json"));
+    let html_path = dir.join(format!("{stem}.html"));
+    let mut text = canonical::canonical(report)?;
+    text.push('\n');
+    std::fs::write(&json_path, text).map_err(|e| Error::io(&json_path, e))?;
+    std::fs::write(&html_path, html(report, &report_hash)).map_err(|e| Error::io(&html_path, e))?;
+    Ok((report_hash, json_path, html_path))
 }
 
 /// What the audit reports as catalog errors (section 9's audit row): a
@@ -528,7 +598,7 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
         },
         integrity = table(
             &rows("integrity"),
-            &["finding", "segment", "offset", "object", "message"]
+            &["finding", "code", "segment", "offset", "object", "message"]
         ),
         files = table(
             &rows("files"),

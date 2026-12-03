@@ -1812,6 +1812,16 @@ fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
         "a changed byte is corruption, E2103; got {}",
         v["errors"]
     );
+    assert!(
+        v["event"].is_null(),
+        "no audit.completed on a tampered record (item 80); got {}",
+        v["event"]
+    );
+    assert!(
+        Path::new(v["json_path"].as_str().unwrap()).is_file(),
+        "the report was written before the exit; {}",
+        v["json_path"]
+    );
 }
 
 // --------------------------------------------------------------- parity

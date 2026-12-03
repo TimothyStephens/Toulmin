@@ -1,13 +1,13 @@
 //! G13's tampering half: every item 41 case plus `verdict_data_changed`,
-//! each named by the record's verification and then by `tm audit`'s report
-//! where the audit can run. Three cases (a removed line, a changed byte, a
-//! changed batch hash) shift or break the committed bytes the index was
-//! built from, so `tm audit`'s own lock and index catch-up may refuse with
-//! an integrity code (`E2103`) before the report is written; `head_offset_mismatch`
-//! is always refused at the lock (3.1). A torn tail beyond `HEAD.offset` is
-//! truncated at lock time and recorded as `chain.torn_tail_truncated`
-//! (3.1), so the audit that follows reports a clean record and the chain
-//! carries the truncation.
+//! each named by the record's verification and then by `tm audit`'s
+//! report, with its code (item 80). The audit verifies before it takes
+//! the lock, so no case is met by a refusal: the report is written, no
+//! lock is taken (`HEAD` is untouched, its epoch included), and no
+//! `audit.completed` is recorded. The one exception is a torn tail beyond
+//! `HEAD.offset`, which is uncommitted bytes, not tampering: the lock
+//! truncates it and records `chain.torn_tail_truncated` (3.1), the audit
+//! that follows verifies clean, and the truncation is reported under
+//! `E2101`.
 
 use serde_json::json;
 use tm_core::Code;
@@ -81,42 +81,88 @@ fn findings(record: &Record) -> Vec<String> {
         .collect()
 }
 
-/// `tm audit` after a tamper: the report names the finding, or the lock and
-/// the index catch-up refuse with an integrity code before the report.
-fn audit_names_or_refuses(fx: &mut Fx, name: &str) {
-    match audit::audit(&mut fx.core, &fx.cap, &Args::default()) {
-        Ok(report) => {
-            let names: Vec<&str> = report.findings.iter().map(|f| f.kind.name()).collect();
-            assert!(
-                names.contains(&name),
-                "looked for {name} in tm audit's integrity findings; got {names:?}"
-            );
-            assert!(
-                report.json["integrity"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f["finding"] == name),
-                "looked for {name} in audit.json's integrity list; got {}",
-                report.json["integrity"]
-            );
-            assert!(
-                report.errors.iter().all(|e| matches!(
-                    e.code,
-                    Code::E2101 | Code::E2102 | Code::E2103 | Code::E3401
-                )),
-                "every reported error is an integrity or hash-mismatch code; got {:?}",
-                report.errors
-            );
-        }
-        Err(e) => {
-            let code = e.catalog_code();
-            assert!(
-                matches!(code, Some(Code::E2101 | Code::E2102 | Code::E2103)),
-                "looked for an integrity refusal (E2101, E2102, E2103) from tm audit after {name}; got {e}"
-            );
-        }
+/// `tm audit` after a tamper (item 80): the report names the finding with
+/// its code in `findings`, in `audit.json`'s `integrity`, on the page, and
+/// in `errors`; `files`, `verdicts`, and `open` are empty; no lock was
+/// taken (`HEAD` is byte-for-byte what the tamper left) and no
+/// `audit.completed` was recorded.
+fn audit_names(fx: &mut Fx, name: &str) -> audit::Report {
+    let main = fx.core.project.record.main_dir();
+    let head_before = std::fs::read(main.join("HEAD")).unwrap();
+    let kind = tm_record::FindingKind::ALL
+        .iter()
+        .copied()
+        .find(|k| k.name() == name)
+        .unwrap_or_else(|| panic!("{name} is not an item 41 finding"));
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+        panic!("tm audit after {name} writes its report and is not refused; got {e}")
+    });
+    let names: Vec<&str> = report.findings.iter().map(|f| f.kind.name()).collect();
+    assert!(
+        names.contains(&name),
+        "looked for {name} in tm audit's integrity findings; got {names:?}"
+    );
+    let entries = report.json["integrity"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|f| f["finding"] == name && f["code"] == kind.code().as_str()),
+        "looked for {name} with code {} in audit.json's integrity list; got {}",
+        kind.code(),
+        report.json["integrity"]
+    );
+    assert!(
+        report.errors.iter().any(|e| e.code == kind.code()),
+        "looked for {} among the reported errors after {name}; got {:?}",
+        kind.code(),
+        report.errors
+    );
+    assert!(
+        report.errors.iter().all(|e| matches!(
+            e.code,
+            Code::E2101 | Code::E2102 | Code::E2103 | Code::E3401
+        )),
+        "every reported error is an integrity or hash-mismatch code; got {:?}",
+        report.errors
+    );
+    assert!(
+        report.event.is_none(),
+        "no audit.completed is recorded on a tampered record; got {:?}",
+        report.event
+    );
+    for k in ["files", "verdicts"] {
+        assert_eq!(
+            report.json[k],
+            json!([]),
+            "the stopped audit lists no {k}; got {}",
+            report.json[k]
+        );
     }
+    assert_eq!(
+        report.json["open"],
+        json!({"flags": [], "unreviewed": []}),
+        "the stopped audit lists no open items; {}",
+        report.json["open"]
+    );
+    assert!(
+        report.json_path.is_file() && report.html_path.is_file(),
+        "the two report files are written: {} {}",
+        report.json_path.display(),
+        report.html_path.display()
+    );
+    let page = std::fs::read_to_string(&report.html_path).unwrap();
+    assert!(
+        page.contains(name) && page.contains(kind.code().as_str()),
+        "the page names {name} and {}; page opens: {}",
+        kind.code(),
+        crate::common::excerpt(&page)
+    );
+    let head_after = std::fs::read(main.join("HEAD")).unwrap();
+    assert_eq!(
+        head_before, head_after,
+        "no lock was taken: HEAD is as the tamper left it (a lock rewrites its epoch)"
+    );
+    report
 }
 
 #[test]
@@ -140,7 +186,7 @@ fn segment_line_removed() {
         ["segment_line_removed"],
         "the record names the case"
     );
-    audit_names_or_refuses(&mut fx, "segment_line_removed");
+    audit_names(&mut fx, "segment_line_removed");
 }
 
 #[test]
@@ -166,7 +212,7 @@ fn segment_byte_changed() {
         ["segment_byte_changed"],
         "the record names the case"
     );
-    audit_names_or_refuses(&mut fx, "segment_byte_changed");
+    audit_names(&mut fx, "segment_byte_changed");
 }
 
 #[test]
@@ -191,7 +237,7 @@ fn batch_hash_mismatch() {
         ["batch_hash_mismatch"],
         "the record names the case"
     );
-    audit_names_or_refuses(&mut fx, "batch_hash_mismatch");
+    audit_names(&mut fx, "batch_hash_mismatch");
 }
 
 #[test]
@@ -244,7 +290,7 @@ fn fork_prev_mismatch() {
         ["fork_prev_mismatch"],
         "the record names the case"
     );
-    audit_names_or_refuses(&mut fx, "fork_prev_mismatch");
+    audit_names(&mut fx, "fork_prev_mismatch");
 }
 
 #[test]
@@ -278,6 +324,28 @@ fn torn_tail_beyond_head_is_truncated_at_lock_time_and_recorded() {
         "after the truncation the chain verifies clean; got {:?}",
         report.findings
     );
+    assert!(
+        report.event.is_some(),
+        "the audit ran to its audit.completed; {:?}",
+        report.event
+    );
+    let e2101: Vec<&str> = report
+        .errors
+        .iter()
+        .filter(|e| e.code == Code::E2101)
+        .map(|e| e.message.as_str())
+        .collect();
+    assert_eq!(
+        e2101.len(),
+        1,
+        "the truncated tail is reported once under E2101; got {:?}",
+        report.errors
+    );
+    assert!(
+        e2101[0].contains("truncated"),
+        "the E2101 message says the tail was truncated; got {}",
+        e2101[0]
+    );
     let truncations = fx
         .core
         .project
@@ -294,7 +362,7 @@ fn torn_tail_beyond_head_is_truncated_at_lock_time_and_recorded() {
 }
 
 #[test]
-fn head_offset_mismatch_is_refused_at_the_lock() {
+fn head_offset_mismatch() {
     let mut fx = three_batches();
     let record = &fx.core.project.record;
     let mut head = Head::read(&record.main_dir()).unwrap();
@@ -305,12 +373,9 @@ fn head_offset_mismatch_is_refused_at_the_lock() {
         ["head_offset_mismatch"],
         "the record names the case"
     );
-    let e = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_err();
-    assert_eq!(
-        e.catalog_code(),
-        Some(Code::E2103),
-        "a HEAD.offset beyond the segment is corruption at the lock (3.1); got {e}"
-    );
+    // Verification runs before the lock, so the report names the case
+    // instead of the lock refusing it (3.1; item 80).
+    audit_names(&mut fx, "head_offset_mismatch");
 }
 
 #[test]
@@ -333,7 +398,7 @@ fn packed_segment_corrupt() {
         ["packed_segment_corrupt"],
         "the record names the case"
     );
-    audit_names_or_refuses(&mut fx, "packed_segment_corrupt");
+    audit_names(&mut fx, "packed_segment_corrupt");
 }
 
 #[test]
@@ -348,7 +413,7 @@ fn head_field_mismatch() {
         ["head_field_mismatch"],
         "the record names the case"
     );
-    audit_names_or_refuses(&mut fx, "head_field_mismatch");
+    audit_names(&mut fx, "head_field_mismatch");
 }
 
 #[test]
@@ -377,8 +442,7 @@ fn kept_byte_changed() {
         ["kept_byte_changed"],
         "the record names the case"
     );
-    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default())
-        .expect("the chain is intact, the audit runs");
+    let report = audit_names(&mut fx, "kept_byte_changed");
     let names: Vec<&str> = report.findings.iter().map(|f| f.kind.name()).collect();
     assert_eq!(
         names,
@@ -489,11 +553,7 @@ fn verdict_data_changed() {
         c10["observed"]["assertion"], "holds",
         "the assertion is checked on the pinned bytes and still holds; {c10}"
     );
-    assert_eq!(
-        report.counts.verdicts_changed, 1,
-        "{:?}",
-        report.counts
-    );
+    assert_eq!(report.counts.verdicts_changed, 1, "{:?}", report.counts);
     assert_eq!(
         report.counts.verdicts_rerun, 10,
         "every claim was re-checked; {:?}",

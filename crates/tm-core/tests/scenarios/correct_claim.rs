@@ -42,7 +42,10 @@ fn update_text_clears_the_drift_and_keeps_the_history() {
     // 5.6: `text drifted` is a flag on the claim (G11: `tm status` flags
     // that claim); the reason names the span.
     assert_eq!(
-        (drifted[0].subject_kind.as_str(), drifted[0].subject.as_str()),
+        (
+            drifted[0].subject_kind.as_str(),
+            drifted[0].subject.as_str()
+        ),
         ("claim", "C3"),
         "looked for the flag on claim C3; got {:?}",
         drifted[0]
