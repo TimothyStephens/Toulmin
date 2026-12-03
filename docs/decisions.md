@@ -2096,3 +2096,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Ruling 2: no code is exempt silently. `tm init` on the CI NFS loopback export would not produce `E2003`: NFSv4 supports exclusive create and a rename on one client is visible to that client's second process, so both probes pass there and the owner's first option (the NFS job's log) would have fed nothing; a unit test that makes the probe fail is the one producer that runs on every host.
 
 **Unverified in the sandbox.** Both tests link DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): `settings.show` returns the effective value; the index page marks a defaulted one (owner ruling 1)
+
+**What.** Section 10's `settings.show` row and 11.20's `index.html` row were edited first (0e237f1). `Settings::show` already returned the effective value (`Settings::get`: the stored value, else the 11.19 default, else `null`) with `set_by` `null` while unset; it is unchanged. The index page's rendering changes: a defaulted value is followed by ` (default)`, `unset` is shown only for a `null` value, a missing default reads `none` (it read `unset`), and the set-by cell is blank when no event set the key (it read `default`). The export test asserts the `settings.show` entry and both rendered rows (`view.rows_per_page`, `keep.budget_mib`); `settings_show_set_and_unset` asserts the default and a `null` `set_by` before the set, the set value and its event after, the default again after the unset, and `null` throughout for a key with no default. The CLI's `--json` is `settings_show` unchanged, so it still equals the page's `tm-data` entry.
+
+**Why.** The P7 page code and the P8 CLI test both read a `null` `value` as "unset" while the Core returned the default; the design said neither. The owner ruled for the effective value: a reader of the index page wants the value in force, and `set_by` already tells whether an event set it.
+
+**Unverified in the sandbox.** The export test and the CLI test link DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.

@@ -1647,40 +1647,52 @@ fn lock_status_and_break_without_a_holder() {
 
 #[test]
 fn settings_show_set_and_unset() {
+    // Section 10's settings.show (owner ruling, 2026-12-03): the effective
+    // value, the 11.19 default with set_by null while unset; the set value
+    // with its settings.changed event after a set; the default again after
+    // the unset; null for a key with no default.
     let p = Project::initialized();
+    let row_of = |show: &Value, key: &str| -> Value {
+        show.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == key)
+            .unwrap_or_else(|| panic!("looked for {key} in settings.show; got {show}"))
+            .clone()
+    };
     let show = p.json(&["settings", "show"]);
-    let rows = show.as_array().unwrap();
-    let row = rows
-        .iter()
-        .find(|r| r["key"] == "view.rows_per_page")
-        .unwrap();
+    let row = row_of(&show, "view.rows_per_page");
     assert_eq!(row["default"], json!({"t": "int", "v": "500"}), "{row}");
-    assert!(row["value"].is_null(), "unset until set; {row}");
+    assert_eq!(
+        row["value"],
+        json!({"t": "int", "v": "500"}),
+        "unset: the effective value is the 11.19 default; {row}"
+    );
+    assert!(row["set_by"].is_null(), "unset: no event set it; {row}");
+    let budget = row_of(&show, "keep.budget_mib");
+    assert!(
+        budget["value"].is_null() && budget["default"].is_null() && budget["set_by"].is_null(),
+        "a key with no default reads null while unset; {budget}"
+    );
     let set = p.json(&["settings", "set", "view.rows_per_page", "3"]);
     assert_eq!(set["value"], json!({"t": "int", "v": "3"}), "{set}");
     let show = p.json(&["settings", "show"]);
-    let row = show
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["key"] == "view.rows_per_page")
-        .unwrap();
-    assert_eq!(row["value"], json!({"t": "int", "v": "3"}), "{row}");
+    let row = row_of(&show, "view.rows_per_page");
+    assert_eq!(row["value"], json!({"t": "int", "v": "3"}), "set: {row}");
     assert!(
         row["set_by"].as_str().unwrap().starts_with("sha256:"),
-        "{row}"
+        "set: set_by is the settings.changed event; {row}"
     );
     let list = p.json(&["settings", "set", "manifest.ignore", "*.log", "tmp/"]);
     assert_eq!(list["value"]["t"], "list", "{list}");
     p.json(&["settings", "unset", "view.rows_per_page"]);
     let show = p.json(&["settings", "show"]);
-    let row = show
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["key"] == "view.rows_per_page")
-        .unwrap();
-    assert!(row["value"].is_null(), "unset again; {row}");
+    let row = row_of(&show, "view.rows_per_page");
+    assert_eq!(
+        (&row["value"], &row["set_by"]),
+        (&json!({"t": "int", "v": "500"}), &Value::Null),
+        "unset again: the default, no event; {row}"
+    );
     assert_eq!(p.code(&["settings", "set", "no.such.key", "1"]), "E7001");
     assert_eq!(
         p.code(&["settings", "set", "view.rows_per_page", "0"]),

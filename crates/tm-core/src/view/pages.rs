@@ -108,11 +108,12 @@ pub struct FileLink {
 pub struct SettingView {
     /// The key.
     pub key: String,
-    /// The value's text, or `unset`.
+    /// The effective value's text (11.20): a defaulted value followed by
+    /// ` (default)`, `unset` only for a `null` value.
     pub value: String,
-    /// The default's text.
+    /// The default's text, `none` when the key has none.
     pub default: String,
-    /// The event that set it, or `default`.
+    /// The event that set it, blank when none did.
     pub set_by: String,
 }
 
@@ -1021,17 +1022,19 @@ pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Resul
                 a.iter()
                     .map(|s| SettingView {
                         key: text(&s["key"]),
-                        value: if s["value"].is_null() {
-                            "unset".to_owned()
-                        } else {
-                            typed_text(&s["value"])
+                        // 11.20: the effective value; "(default)" marks
+                        // one no event set; "unset" is a null value only.
+                        value: match (&s["value"], &s["set_by"]) {
+                            (Value::Null, _) => "unset".to_owned(),
+                            (v, Value::Null) => format!("{} (default)", typed_text(v)),
+                            (v, _) => typed_text(v),
                         },
                         default: if s["default"].is_null() {
-                            "unset".to_owned()
+                            "none".to_owned()
                         } else {
                             typed_text(&s["default"])
                         },
-                        set_by: text_or(&s["set_by"], "default"),
+                        set_by: text_or(&s["set_by"], ""),
                     })
                     .collect()
             })

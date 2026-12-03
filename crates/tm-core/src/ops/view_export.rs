@@ -384,6 +384,37 @@ mod tests {
                 "{c}"
             );
         }
+        // 11.20's settings table: the effective value, "(default)" on a
+        // defaulted one, "unset" only for a null value, "none" for a
+        // missing default, a blank set-by cell when no event set the key.
+        let rows_per_page = calls
+            .iter()
+            .find(|c| c["query"] == "settings.show")
+            .and_then(|c| c["result"].as_array())
+            .and_then(|a| a.iter().find(|r| r["key"] == "view.rows_per_page"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (&rows_per_page["value"], &rows_per_page["set_by"]),
+            (&json!({"t": "int", "v": "500"}), &Value::Null),
+            "settings.show gives the 11.19 default with set_by null; {rows_per_page}"
+        );
+        assert!(
+            index.contains("<td><code>view.rows_per_page</code></td><td>500 (default)</td><td>500</td><td></td>"),
+            "the index page marks the defaulted value; got {}",
+            index
+                .find("view.rows_per_page")
+                .map_or("(absent)", |i| &index[i..(i + 120).min(index.len())])
+        );
+        assert!(
+            index.contains(
+                "<td><code>keep.budget_mib</code></td><td>unset</td><td>none</td><td></td>"
+            ),
+            "a key with no default and no value reads unset / none; got {}",
+            index
+                .find("keep.budget_mib")
+                .map_or("(absent)", |i| &index[i..(i + 120).min(index.len())])
+        );
         let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
         assert_eq!(queries(&tm_data(&report)), ["reports.spans", "claims.list"]);
         assert_eq!(tm_data(&report)[1]["params"]["report"], "T1");
