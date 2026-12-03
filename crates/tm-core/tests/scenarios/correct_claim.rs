@@ -39,10 +39,18 @@ fn update_text_clears_the_drift_and_keeps_the_history() {
         "exactly one span is flagged text drifted; got {:?}",
         drifted.iter().map(|f| &f.subject).collect::<Vec<_>>()
     );
+    // 5.6: `text drifted` is a flag on the claim (G11: `tm status` flags
+    // that claim); the reason names the span.
+    assert_eq!(
+        (drifted[0].subject_kind.as_str(), drifted[0].subject.as_str()),
+        ("claim", "C3"),
+        "looked for the flag on claim C3; got {:?}",
+        drifted[0]
+    );
     assert!(
-        drifted[0].subject.starts_with("T1:"),
-        "the subject is the span; {}",
-        drifted[0].subject
+        drifted[0].reason.contains("T1:"),
+        "the reason names the span (T1:<line>:<pos>); got {}",
+        drifted[0].reason
     );
     let updated = claim_update_text::update_text(&mut fx.core, &fx.cap, r("C3")).unwrap();
     assert_eq!(updated.sentence, "Eight genes are up-regulated");
