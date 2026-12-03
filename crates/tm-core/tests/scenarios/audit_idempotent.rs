@@ -1,7 +1,10 @@
 //! G13: `tm audit` run twice on the untouched fixture reports zero
 //! differences: `counts.mismatches` and `verdicts_changed` are 0 both
 //! times, and the two `audit.json` files differ only in `at` (and in
-//! `since`, which the second run would carry only with `--since`).
+//! `since`, which the second run would carry only with `--since`). `at`
+//! is the command's time at second resolution (11.2), so two audits in
+//! one second carry the same `at` and identical reports; the test asserts
+//! the second time is not before the first, not that the two differ.
 
 use tm_core::audit::{self, Args};
 
@@ -50,7 +53,11 @@ fn two_audits_on_an_untouched_project_differ_only_in_at() {
     }
     let mut a = first.json.clone();
     let mut b = second.json.clone();
-    assert_ne!(a["at"], b["at"], "two runs, two times");
+    let (at1, at2) = (a["at"].as_str().unwrap(), b["at"].as_str().unwrap());
+    assert!(
+        at1.ends_with('Z') && at2.ends_with('Z') && at2 >= at1,
+        "looked for two RFC 3339 UTC times, the second not before the first; got {at1} then {at2}"
+    );
     a["at"] = serde_json::Value::Null;
     b["at"] = serde_json::Value::Null;
     assert_eq!(
