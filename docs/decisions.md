@@ -2027,3 +2027,9 @@ The host is 2.4 times slower than CI on the rebuild.
 - Item 83 states what `--json` prints for a read-interface verb: the query's result, equal to a page's `tm-data` entry for the same query and parameters (11.20, G9).
 
 **Why.** Rule 1 of the brief: the design decides and code follows, so each gap is closed in the design before `tm-cli` exists. `files.bytes` (section 10, owner only) still has no verb: section 12 and item 83 name none, no page calls it, and adding one is not a gap the G9 parity test meets; reported, not built.
+
+## 2026-12-03 P8 (p8-cli): `--cited-keys` is dropped; a `cells` citation with several tuples repeats `--cited`
+
+**What.** 11.23's CLI spelling no longer mentions `--cited-keys`: a `cells` citation with more than one key tuple repeats `--cited HANDLE#<column>=<value>...` once per tuple, and no key-list file exists (`docs/spec/formats.md` mirrored). The runbook section 6 row ("`--cited-keys` is in 11.23 but not item 83, and its file format is undefined") is done by dropping it, the row's second option.
+
+**Why.** Item 83 never listed the flag and nothing else named its format; defining one would add a fifth owner-written file format (steps, assertion, action file, checksum list) for a case the repeated form already covers, and the fixture's ten claims need at most one tuple. A claim over many rows is written with steps, whose key map names the rows (11.17), not with a hand-typed key list.
