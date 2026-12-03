@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use tm_files::Level;
+use tm_formats::citation::Citation;
 use tm_formats::id::VersionHandle;
 use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param};
@@ -307,6 +308,76 @@ pub fn files_rows(
             "values": wanted.iter().map(|&i| r[i].to_json()).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// `files.rows` from the CLI's spelling (item 83's `file rows CITED...` and
+/// `table preview CITED...`): every `CITED` is a version handle or the
+/// 11.23 `cells` spelling, all naming one version. Bare handles select the
+/// row range from `start` (0-based, default 0) of `limit` rows (default
+/// `view.rows_per_page`); the `cells` spelling selects the rows whose keys
+/// it names, parsed per the version's parse spec. The spelling is parsed
+/// here and not in the CLI, which holds no logic and reads no spec.
+///
+/// # Errors
+/// `E6007` for a spelling 11.23 does not allow, for a `cells` spelling
+/// beside a bare handle, or for arguments naming more than one version;
+/// [`files_rows`]'s codes.
+pub fn rows_from_cli(
+    core: &mut Core,
+    cited: &[String],
+    start: Option<u64>,
+    limit: Option<usize>,
+    columns: Option<&[String]>,
+) -> Result<Value> {
+    let first = cited
+        .first()
+        .ok_or_else(|| Error::code(Code::E6007, "a version handle is required"))?;
+    let version = crate::ops::claim_add::cited_version(first)?;
+    let f = file_by_handle_or_path(core, &version.file.to_string())?;
+    let spec = {
+        let mut tx = core.index.begin()?;
+        let s = spec_of(&mut tx, f.identity.file)?.map(|(s, _)| s);
+        tx.rollback()?;
+        s
+    };
+    let mut keys: Vec<Vec<TypedValue>> = Vec::new();
+    let mut bare = 0usize;
+    for text in cited {
+        if crate::ops::claim_add::cited_version(text)? != version {
+            return Err(Error::code(
+                Code::E6007,
+                format!(
+                    "{text:?} names another version than {version}; every CITED names one version"
+                ),
+            ));
+        }
+        match Citation::parse_cli(text, spec.as_ref())? {
+            Citation::WholeFile { .. } => bare += 1,
+            Citation::Cells { keys: k, .. } => keys.extend(k),
+            Citation::Page { .. } | Citation::Panel { .. } | Citation::Reserved(_) => {
+                return Err(Error::code(
+                    Code::E6007,
+                    format!(
+                        "{text:?} is a page or panel citation; rows are selected by a version handle or by key"
+                    ),
+                ));
+            }
+        }
+    }
+    if bare > 0 && !keys.is_empty() {
+        return Err(Error::code(
+            Code::E6007,
+            "a bare version handle (a row range) and a #<column>=<value> spelling (rows by key) are not mixed",
+        ));
+    }
+    let select = if keys.is_empty() {
+        let start = start.unwrap_or(0);
+        let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
+        RowSelect::Range(start, start.saturating_add(limit as u64))
+    } else {
+        RowSelect::Keys(keys)
+    };
+    files_rows(core, &version, &select, columns)
 }
 
 /// `files.bytes` (owner only): kept or on-disk bytes.

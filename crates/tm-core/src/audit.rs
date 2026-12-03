@@ -22,7 +22,7 @@ use crate::ops::{Core, Locked, files, latest_version, owner};
 use crate::read::Flag;
 use crate::read::claims::{claim_rows, current_verdict, revision_content};
 use crate::read::flags::compute;
-use crate::{Code, Error, Result, stat_cache};
+use crate::{Code, Error, FormatError, Result, stat_cache};
 
 /// `--since LAST` or `--since <event id>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +88,12 @@ pub struct Report {
     pub counts: Counts,
     /// The integrity findings.
     pub findings: Vec<Finding>,
+    /// What the audit reports as catalog errors (section 9's audit row:
+    /// `E2101`, `E2102`, `E2103` for the integrity findings, `E3401` for
+    /// each hash mismatch), one error per finding and per mismatched file,
+    /// so the codes are produced where the row lists them; the report's
+    /// `integrity` and `files` lists carry the same facts.
+    pub errors: Vec<FormatError>,
     /// The `audit.completed` event.
     pub event: EventId,
 }
@@ -233,6 +239,27 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
+    let mut errors: Vec<FormatError> = findings
+        .iter()
+        .map(|f| FormatError::new(f.kind.code(), format!("{}: {}", f.kind.name(), f.message)))
+        .collect();
+    for f in report["files"].as_array().into_iter().flatten() {
+        if f.get("observed").is_some_and(|o| !o.is_null()) {
+            errors.push(
+                FormatError::new(
+                    Code::E3401,
+                    format!(
+                        "{} re-hashes to {} but its latest version {} is {}",
+                        f["path"].as_str().unwrap_or_default(),
+                        f["observed"].as_str().unwrap_or_default(),
+                        f["version"].as_str().unwrap_or_default(),
+                        f["expected"].as_str().unwrap_or_default()
+                    ),
+                )
+                .with_subject(f["path"].as_str().unwrap_or_default()),
+            );
+        }
+    }
     Ok(Report {
         json: report,
         report_hash,
@@ -240,6 +267,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         html_path,
         counts,
         findings,
+        errors,
         event: committed.own()[0].clone(),
     })
 }
