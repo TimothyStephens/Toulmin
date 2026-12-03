@@ -89,6 +89,7 @@ pub struct Report {
     /// The integrity findings.
     pub findings: Vec<Finding>,
     /// What the audit reports as catalog errors (section 9's audit row:
+    /// `E2101` for a torn tail the audit's own lock truncated and recorded,
     /// `E2101`, `E2102`, `E2103` for the integrity findings, `E3401` for
     /// each hash mismatch), one error per finding and per mismatched file,
     /// so the codes are produced where the row lists them; the report's
@@ -179,6 +180,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     let mut locked = core.lock(cap, |_, _| {})?;
     let at = locked.core.at.clone();
     let mut counts = Counts::default();
+    let torn_tail = locked.read_in.torn_tail;
 
     // Integrity: chains and kept objects (item 38).
     let findings = locked.core.project.record.verify()?;
@@ -239,11 +241,47 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
-    let mut errors: Vec<FormatError> = findings
-        .iter()
-        .map(|f| FormatError::new(f.kind.code(), format!("{}: {}", f.kind.name(), f.message)))
+    let errors = reported_errors(torn_tail, &findings, &report["files"]);
+    Ok(Report {
+        json: report,
+        report_hash,
+        json_path,
+        html_path,
+        counts,
+        findings,
+        errors,
+        event: committed.own()[0].clone(),
+    })
+}
+
+/// What the audit reports as catalog errors (section 9's audit row): a
+/// torn tail its own lock truncated and recorded (3.1), under `E2101`,
+/// since `verify` runs after the truncation; each integrity finding under
+/// its code (`E2101`, `E2102`, `E2103`); and each hash mismatch under
+/// `E3401`.
+fn reported_errors(
+    torn_tail: Option<tm_record::TornTail>,
+    findings: &[Finding],
+    files: &Value,
+) -> Vec<FormatError> {
+    let mut errors: Vec<FormatError> = torn_tail
+        .map(|t| {
+            FormatError::new(
+                Code::E2101,
+                format!(
+                    "a torn tail of {} bytes beyond HEAD.offset {} in segment {} was truncated at lock time and recorded",
+                    t.bytes, t.offset, t.segment
+                ),
+            )
+        })
+        .into_iter()
         .collect();
-    for f in report["files"].as_array().into_iter().flatten() {
+    errors.extend(
+        findings
+            .iter()
+            .map(|f| FormatError::new(f.kind.code(), format!("{}: {}", f.kind.name(), f.message))),
+    );
+    for f in files.as_array().into_iter().flatten() {
         if f.get("observed").is_some_and(|o| !o.is_null()) {
             errors.push(
                 FormatError::new(
@@ -260,16 +298,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
             );
         }
     }
-    Ok(Report {
-        json: report,
-        report_hash,
-        json_path,
-        html_path,
-        counts,
-        findings,
-        errors,
-        event: committed.own()[0].clone(),
-    })
+    errors
 }
 
 /// Files: a full re-hash of every registered input against its latest

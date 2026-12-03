@@ -334,6 +334,25 @@ fn init_creates_the_record_and_refuses_a_second_init_and_a_non_repository() {
         inside.code(&["init", "--record", rec.to_str().unwrap()]),
         "E2002"
     );
+
+    // A config directory that cannot be written: the binding fails, E2006
+    // (skipped as root, who can write anywhere).
+    let unwritable = Project::empty();
+    let config = unwritable.tmp.path().join("config");
+    let mut perms = std::fs::metadata(&config).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o500);
+    std::fs::set_permissions(&config, perms).unwrap();
+    let probe = std::fs::write(config.join("probe"), "x").is_err();
+    if probe {
+        let rec = unwritable.tmp.path().join("record");
+        assert_eq!(
+            unwritable.code(&["init", "--record", rec.to_str().unwrap()]),
+            "E2006"
+        );
+    }
+    let mut perms = std::fs::metadata(&config).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
+    std::fs::set_permissions(&config, perms).unwrap();
 }
 
 #[test]
@@ -654,6 +673,21 @@ fn file_rows_lineage_keep_removable_rename_panels_and_restore() {
     let shown = p.json(&["file", "show", "F3"]);
     assert_eq!(shown["versions"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(p.code(&["file", "rename", "F1", "raw_counts.tsv"]), "E3201");
+    // A keep over keep.budget_mib is refused (E3202): a 2 MiB file against a 1 MiB budget.
+    std::fs::write(p.repo.join("big.bin"), vec![7u8; 2 * 1024 * 1024]).unwrap();
+    let big = p.json(&[
+        "file",
+        "register",
+        "big.bin",
+        "--title",
+        "Big",
+        "--description",
+        "Two MiB",
+    ]);
+    let big_version = big["version"]["version"].as_str().unwrap().to_owned();
+    p.ok(&["settings", "set", "keep.budget_mib", "1"]);
+    assert_eq!(p.code(&["file", "keep", &big_version]), "E3202");
+    p.ok(&["settings", "unset", "keep.budget_mib"]);
     // Panels: on a table is E3301; on the image they are registered.
     assert_eq!(p.code(&["file", "panels", "F1", "A"]), "E3301");
     let shown = p.json(&["file", "show", "F5"]);

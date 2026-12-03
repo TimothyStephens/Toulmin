@@ -2074,3 +2074,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** `LICENSE` is the MIT License, copyright 2026 Timothy Stephens; `docs/spec/LICENSE` dedicates the four specifications to the public domain under CC0 1.0 Universal, by its short notice with the link to the legal code, and says the dedication covers `docs/spec/` alone. Item 97 says "permissive, code" and "public domain dedication" and names neither text; the two chosen are the common ones for each purpose and both are on `deny.toml`'s license allow list. The owner decides the texts; both files are one edit to replace.
 
 **Why.** Item 97 is a P8 item and a repository without a license file ships nothing; the choice is recorded so the owner sees it was made here.
+
+## 2026-12-03 P8 (p8-cli): `tm audit` reports a torn tail its own lock truncated under `E2101`
+
+**What.** `audit::Report.errors` (the entry of 2026-12-03 above) also carries `E2101` when the audit's lock truncated a torn tail beyond `HEAD.offset` at acquisition (`Locked.read_in.torn_tail`, 3.1): the message names the segment, the offset, and the bytes dropped, and the chain carries `chain.torn_tail_truncated` as before. `verify` runs after the truncation, so without this the audit could never report the torn tail section 9's audit row and CUJ 8 say it reports, and no code anywhere constructed `E2101`, which the Verification Plan's error-code test requires of every gate A code. `audit.json` is unchanged; the scenario `audit_tampering::torn_tail_beyond_head_is_truncated_at_lock_time_and_recorded` asserts the code.
+
+**Why.** 11.12's one-condition rule: `E2101`'s row is "torn tail", and a torn tail found and truncated by the audit's own lock is that condition, reported rather than refused, as 3.1 has it.
