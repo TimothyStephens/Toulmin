@@ -1,0 +1,241 @@
+//! One module per `tm` object (item 84), and what they share: opening the
+//! project from the working directory, the lock-wait message, and the
+//! renderers for the values several commands print (flags, verdicts).
+
+pub mod apply;
+pub mod audit;
+pub mod claim;
+pub mod doctor;
+pub mod file;
+pub mod init;
+pub mod lock;
+pub mod report;
+pub mod settings;
+pub mod status;
+pub mod table;
+pub mod view;
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tm_core::api::{LockHolder, SourceKind};
+use tm_core::{Core, Dirs, Error, Result};
+
+/// What a command prints: its `--json` value and its text.
+pub struct Output {
+    /// The `--json` rendering.
+    pub json: Value,
+    /// The text rendering (may be empty).
+    pub text: String,
+}
+
+/// A command's outcome: what to print and the exit code (0, or 4 for an
+/// audit that found an integrity failure).
+pub struct Outcome {
+    /// What to print.
+    pub output: Output,
+    /// The exit code.
+    pub exit: i32,
+}
+
+/// Every command's result.
+pub type Run = Result<Outcome>;
+
+/// A successful command.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command returns `Run`; the helper keeps the call sites uniform"
+)]
+pub fn done(json: Value, text: impl Into<String>) -> Run {
+    Ok(Outcome {
+        output: Output {
+            json,
+            text: text.into(),
+        },
+        exit: 0,
+    })
+}
+
+/// A read verb's result: the JSON is the query's result and the text is its
+/// pretty form, so `--json` equals the page's `tm-data` entry (11.20, G9).
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command returns `Run`; the helper keeps the call sites uniform"
+)]
+pub fn query(result: Value) -> Run {
+    let text = pretty(&result);
+    done(result, text)
+}
+
+/// Pretty JSON for the text form of a read verb.
+pub fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+}
+
+/// The second process of item 30a's rename probe (`tm probe-child`).
+pub fn probe_child() -> Run {
+    tm_core::api::rename_probe_child().map_err(|e| Error::Io {
+        path: PathBuf::from("probe"),
+        source: std::io::Error::other(e.to_string()),
+    })?;
+    done(Value::Null, "")
+}
+
+/// The working directory.
+pub fn cwd() -> Result<PathBuf> {
+    std::env::current_dir().map_err(|e| Error::Io {
+        path: PathBuf::from("."),
+        source: e,
+    })
+}
+
+/// Open the project the working directory is in: the nearest ancestor with
+/// `.toulmin/project.json`, else the directory itself (item 73's `E2004`
+/// then says to run `tm init`). Paths the command was given resolve
+/// against the working directory.
+pub fn open() -> Result<Core> {
+    let cwd = cwd()?;
+    let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
+    let mut core = Core::open(&root, Dirs::from_env(), SourceKind::Cli)?;
+    core.cwd = Some(cwd);
+    Ok(core)
+}
+
+/// The lock-wait message (3.1): the holder's host and process ID and the
+/// time until a takeover is allowed, on standard error.
+pub fn on_wait(holder: &LockHolder, until_takeover: Duration) {
+    eprintln!(
+        "tm: waiting for the lock held by {}:{} (heartbeat {}); takeover allowed in {}s",
+        holder.host,
+        holder.pid,
+        holder.heartbeat,
+        until_takeover.as_secs()
+    );
+}
+
+/// The `possibly agent-issued` note (5.6; item 72), when a harness
+/// variable is set.
+pub fn harness_note(core: &Core) -> String {
+    if core.source.possibly_agent_issued() {
+        match &core.source.harness_name {
+            Some(name) => format!("note: possibly agent-issued (harness {name})\n"),
+            None => "note: possibly agent-issued (a harness variable is set)\n".to_owned(),
+        }
+    } else {
+        String::new()
+    }
+}
+
+/// One line per flag or label, as `flags.list` returns them.
+pub fn flags_text(flags: &[Value]) -> String {
+    let mut out = String::new();
+    for f in flags {
+        let _ = writeln!(
+            out,
+            "{} `{}` on {} {}: {} (next: {})",
+            str_of(f, "kind"),
+            str_of(f, "name"),
+            str_of(f, "subject_kind"),
+            str_of(f, "subject"),
+            str_of(f, "reason"),
+            str_of(f, "next"),
+        );
+    }
+    out
+}
+
+/// A member as text, `-` when absent or not a string.
+pub fn str_of(v: &Value, key: &str) -> String {
+    match v.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => "-".to_owned(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// A `claim.checked` body without its key map: the two outcomes, the
+/// versions checked, the steps with their row counts, the hashes, the
+/// error.
+pub fn verdict_json(body: &Map<String, Value>) -> Value {
+    let get = |k: &str| body.get(k).cloned().unwrap_or(Value::Null);
+    json!({
+        "evidence": get("evidence"),
+        "assertion": get("assertion"),
+        "against": get("against"),
+        "steps": get("steps"),
+        "final_rows_hash": get("final_rows_hash"),
+        "key_map_hash": get("key_map_hash"),
+        "error": get("error"),
+    })
+}
+
+/// The verdict as text: each check with its outcome, then the per-step row
+/// counts (CUJ 6).
+pub fn verdict_text(body: &Map<String, Value>) -> String {
+    let mut out = String::new();
+    let evidence = body.get("evidence").and_then(|e| e.get("outcome"));
+    let _ = write!(out, "evidence exists: {}", outcome_word(evidence));
+    if let Some(detail) = body
+        .get("evidence")
+        .and_then(|e| e.get("detail"))
+        .and_then(Value::as_str)
+    {
+        let _ = write!(out, " ({detail})");
+    }
+    out.push('\n');
+    match body.get("assertion") {
+        Some(Value::Object(a)) => {
+            let _ = write!(out, "assertion: {}", outcome_word(a.get("outcome")));
+            if let Some(obs) = a.get("observed") {
+                let _ = write!(out, " (observed {obs}");
+                if let Some(exp) = a.get("expected").filter(|e| !e.is_null()) {
+                    let _ = write!(out, ", expected {exp}");
+                }
+                out.push(')');
+            }
+            out.push('\n');
+        }
+        _ => out.push_str("assertion: no system check\n"),
+    }
+    if let Some(Value::Object(e)) = body.get("error") {
+        let _ = writeln!(
+            out,
+            "error: {} {}",
+            str_of(&Value::Object(e.clone()), "code"),
+            str_of(&Value::Object(e.clone()), "message")
+        );
+    }
+    if let Some(Value::Array(steps)) = body.get("steps") {
+        for (i, s) in steps.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "step {}: {} -> {} rows ({})",
+                i + 1,
+                str_of(s, "op"),
+                s.get("rows_out").and_then(Value::as_u64).unwrap_or(0),
+                str_of(s, "description")
+            );
+        }
+    }
+    out
+}
+
+/// An outcome as its 7.3 word.
+fn outcome_word(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.replace('_', " "),
+        _ => "-".to_owned(),
+    }
+}
+
+/// Read a line of confirmation from standard input: `y` or `yes`.
+pub fn confirmed(prompt: &str) -> bool {
+    eprint!("{prompt} [y/N] ");
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim(), "y" | "Y" | "yes" | "YES" | "Yes")
+}
