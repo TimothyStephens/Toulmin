@@ -345,7 +345,7 @@ pub struct ClaimAddArgs {
     #[arg(long)]
     pub steps: Option<PathBuf>,
     /// The assertion file (11.9)
-    #[arg(long, name = "assert")]
+    #[arg(long = "assert", value_name = "FILE")]
     pub assert_file: Option<PathBuf>,
     #[arg(long, value_enum)]
     pub kind: KindArg,

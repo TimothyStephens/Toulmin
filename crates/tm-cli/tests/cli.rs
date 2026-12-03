@@ -195,15 +195,20 @@ impl Project {
         c
     }
 
-    /// Run and require success; the standard output.
+    /// Run and require success; the standard output. A failure prints the
+    /// command, its exit code, its standard error, and the start of its
+    /// standard output, so a host run reads without the source.
     fn ok(&self, args: &[&str]) -> String {
         let out = self.tm().args(args).output().unwrap();
         assert!(
             out.status.success(),
-            "looked for exit 0 from tm {}; got {:?} with stderr {}",
+            "looked for exit 0 from `tm {}`; got exit {} with stderr: {}\nstdout: {}",
             args.join(" "),
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr)
+            out.status
+                .code()
+                .map_or("none (signal)".to_owned(), |c| c.to_string()),
+            String::from_utf8_lossy(&out.stderr).trim_end(),
+            excerpt(&String::from_utf8_lossy(&out.stdout))
         );
         String::from_utf8(out.stdout).unwrap()
     }
@@ -237,10 +242,13 @@ impl Project {
         let text = String::from_utf8_lossy(&out.stdout);
         let obj: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
             panic!(
-                "looked for the 11.12 error object on stdout from tm {}; got {} (stderr {})",
+                "looked for the 11.12 error object on stdout from `tm {}`; got exit {} with stdout: {}\nstderr: {}",
                 full.join(" "),
+                out.status
+                    .code()
+                    .map_or("none (signal)".to_owned(), |c| c.to_string()),
                 excerpt(&text),
-                excerpt(&String::from_utf8_lossy(&out.stderr))
+                String::from_utf8_lossy(&out.stderr).trim_end()
             )
         });
         (out.status.code().unwrap_or(-1), obj)
