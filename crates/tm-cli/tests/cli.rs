@@ -1786,6 +1786,84 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
 
 // --------------------------------------------------------- doctor, lock, settings
 
+/// Item 48's parse cache is keyed by the file's and the spec's fingerprints
+/// and read back by the Core's `table_of` with no check against that spec,
+/// so a cache file replaced with a well-formed table of another schema is
+/// met where the batch is first read against its spec (Verification Plan,
+/// Error codes row; owner ruling, 2026-12-03): for a claim with steps that
+/// is the Checker's `Table::from_arrow`, which records verdict `error` with
+/// `E5001`; for a `cells` claim the Core's pinned key test reads it first,
+/// and `tm claim check` fails with `E3102` and records nothing.
+#[test]
+fn a_parse_cache_file_of_another_schema_is_an_e5001_verdict_with_steps_and_e3102_for_cells() {
+    let p = Project::fixture();
+    let cache_file = |table: &str| -> PathBuf {
+        let fingerprint = sha256_hex(&p.repo.join(table));
+        let mut found: Vec<PathBuf> = walk(&p.tmp.path().join("cache"))
+            .into_iter()
+            .filter(|f| {
+                f.extension().is_some_and(|e| e == "parquet")
+                    && f.parent()
+                        .and_then(Path::file_name)
+                        .is_some_and(|n| n == fingerprint.as_str())
+            })
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "looked for one parse-cache file for {table}; got {found:?}"
+        );
+        found.pop().unwrap()
+    };
+    let de = cache_file("de.tsv");
+    let samples = cache_file("samples.tsv");
+    let de_bytes = std::fs::read(&de).unwrap();
+    let samples_bytes = std::fs::read(&samples).unwrap();
+    assert_ne!(de_bytes, samples_bytes);
+    // de.tsv's cache now holds samples.tsv's table (sample_id, condition,
+    // batch), a well-formed Parquet file without de.tsv's spec columns. C1
+    // cites de.tsv whole, with steps: the evidence check hashes the
+    // unchanged file and holds; the Checker reads the batch against the
+    // spec and records the error verdict.
+    std::fs::write(&de, &samples_bytes).unwrap();
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(
+        c["verdict"]["error"]["code"], "E5001",
+        "the Checker met the bad cache; {c}"
+    );
+    assert!(c["verdict"]["assertion"].is_null(), "{c}");
+    assert_eq!(c["verdict"]["evidence"]["outcome"], "holds", "{c}");
+    assert!(
+        c["verdict"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("gene_id"),
+        "the message names the spec column the batch lacks; {c}"
+    );
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(
+        show["verdicts"].as_array().unwrap().len(),
+        2,
+        "the error verdict was recorded as a claim.checked; {show}"
+    );
+    // samples.tsv's cache now holds de.tsv's table. C10 cites samples.tsv
+    // by key: the 7.3 pinned test reads the batch against the spec before
+    // the Checker runs, and the check fails instead of recording.
+    std::fs::write(&samples, &de_bytes).unwrap();
+    let (exit, obj) = p.refused(&["claim", "check", "C10"]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E3102"),
+        "the Core's key test met the bad cache first; {obj}"
+    );
+    let show = p.json(&["claim", "show", "C10"]);
+    assert_eq!(
+        show["verdicts"].as_array().unwrap().len(),
+        1,
+        "nothing was recorded for C10; {show}"
+    );
+}
+
 #[test]
 fn doctor_reports_the_directories_and_the_engine() {
     let p = Project::initialized();
