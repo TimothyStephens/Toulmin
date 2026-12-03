@@ -2128,3 +2128,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Item 82 as edited (ab99a79) states both halves: a table cited whole changes no verdict and is reported under `E3401`; a table cited by key whose bytes are not kept is the path to `not_checkable` and `data changed`.
 
 **Unverified in the sandbox.** The test links DuckDB; `cargo clippy -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): `tm-files`' fixture test checks `expected.json`'s P8 shape instead of the P3 stub (item 4)
+
+**What.** `fixture_specs_steps_assertions_and_citations_are_well_formed` asserted that each claim's entry in `fixtures/expected.json` is `null`, "a stub until P8". Item 82a says P3 writes the stub and P8 fills it from the README's answers, which this branch did (the entry of 2026-12-03 above, `fixtures/expected.json is filled from the README's answers`), so the fixture is as the design has it at P8 and the test's assertion was the P3 condition. The test now holds each entry to item 82a's shape: `verdict.evidence` an outcome, `verdict.assertion` `null` for a qualitative claim (read from the claim's `--kind`) and an outcome otherwise, `flags` a list of names with `promoted, not reviewed` among them. The fixture is unchanged and passes every other rule the test checks.
+
+**Why.** The fixture must stay well formed under every rule the test checks, and the rule that stopped being true at P8 is the stub, which the design itself retires at P8.
+
+**Unverified in the sandbox.** `crates/tm-files/tests/files.rs` links DuckDB through `tm-duckdb` (the parser); `cargo clippy -p tm-files --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
