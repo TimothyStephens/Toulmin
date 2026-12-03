@@ -1,0 +1,4 @@
+# Item 79: the static view's templates live beside the view module, not in
+# the crate-root `templates/` askama would look in.
+[general]
+dirs = ["src/view/templates"]

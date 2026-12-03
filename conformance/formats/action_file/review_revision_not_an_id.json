@@ -1,0 +1,20 @@
+{
+  "description": "a review item whose revision is not an event ID",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "claim.review",
+        "ref": "C3",
+        "revision": "x",
+        "outcome": "confirmed"
+      }
+    ]
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/items/0/revision"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "description": "chain_head is absent (reported before the unknown member that follows it)",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "items": [],
+    "zzz": 1
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/chain_head"
+  }
+}

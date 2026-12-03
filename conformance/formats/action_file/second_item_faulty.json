@@ -1,0 +1,26 @@
+{
+  "description": "the first item is well formed; the second is reported",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "claim.review",
+        "ref": "C3",
+        "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "outcome": "confirmed"
+      },
+      {
+        "op": "claim.review",
+        "ref": "C3",
+        "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "outcome": "ok"
+      }
+    ]
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/items/1/outcome"
+  }
+}

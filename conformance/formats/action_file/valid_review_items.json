@@ -1,0 +1,30 @@
+{
+  "description": "two claim.review items, one with a note, read in full",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "claim.review",
+        "ref": "C3",
+        "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "outcome": "disputed",
+        "note": "see table 2"
+      },
+      {
+        "op": "claim.review",
+        "ref": "C12",
+        "revision": "sha256:00000000000000000000000000000000000000000000000000000000000000ab",
+        "outcome": "confirmed"
+      }
+    ]
+  },
+  "expect": {
+    "valid": true,
+    "items": [
+      "claim.review",
+      "claim.review"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "description": "two unknown members; the first in canonical (UTF-16) order is reported",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [],
+    "zeta": 1,
+    "alpha": 2
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/alpha"
+  }
+}

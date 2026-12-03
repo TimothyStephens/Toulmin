@@ -1841,3 +1841,176 @@ The host is 2.4 times slower than CI on the rebuild.
 **Pragmas in force.** The side-file connection (`index/mod.rs`, `rebuild_into_side_file`) replays with `PRAGMA journal_mode = MEMORY` and `PRAGMA synchronous = OFF`, set after the carry and restored to `DELETE` and `FULL` before the `fsync` (the 2026-11-28 host-run and m8 entries), and `tm-index` prepares statements through `prepare_cached`. So the cost is not per-batch sync and not statement parsing.
 
 **Unmeasured.** The cause of the per-event cost, about 27 microseconds in CI and 63 on the host, is unmeasured: nothing times the phases apart. The candidates are the record scan's per-line parse and the fold's statements (four per `file.registered` event, in one transaction per main-chain batch). The P8 row's instrumentation is what measures it.
+
+## 2026-12-01 P8: the rebuild's phases are measured apart (items 8 and 76; runbook section 6)
+
+**What.** `index::rebuild_timed` returns the events folded and a `Phases` (carry, scan, fold, sync, rename); `rebuild` keeps its signature over it. The scan and the fold run in one pass that interleaves them, so they are measured apart by timing the record iterator's `next` against `apply_batch`, which the design (item 76 as edited in 50d3ecc) names as the way to read the per-event cost off. `examples/index-rebuild.rs` prints the total and then the phases; `scripts/ci/bench-index.sh` reuses the chain under `TM_BENCH_CHAIN` when the directory holds a `record.json`, generates into it otherwise, and leaves it. The per-event cost is not reduced: the runbook row's condition (CI's margin under 60 s below 25 percent) is not met.
+
+**Unverified in the sandbox.** The phases test in `index/mod.rs` links DuckDB; `bench-index.sh` runs on the host.
+
+## 2026-12-01 P8: the static view's gap decisions, made in code with the design edited first (97042f8, c1a967f, 50d3ecc)
+
+**What.** Item 79 (`tm-core`'s `view/` and `ops/view_export.rs`) and the action file's cross-check (items 88 and 90) are built against the design as edited on 2026-12-01. Where 11.20 or section 10 said nothing, the code chose, each choice listed here (rule 2 of the P8 brief):
+- Item 1's `askama`, `pulldown-cmark`, and `ammonia` enter `tm-core`'s dependencies; `pulldown-cmark` with its `html` feature on, since the workspace pin turns default features off and the feature is its HTML renderer. `Cargo.lock` gains 69 crates (the HTML parser behind `ammonia` and its Unicode tables among them) and `deny.toml`'s allow list is extended with every new lock name (the P0 rule).
+- Which strings go through the Markdown sanitizer (11.20: "every owner- or agent-written string"): a claim's sentence and qualifiers, a file's title, description, and source, and a review's note are rendered as CommonMark and cleaned by `ammonia` with images removed (a page loads no external resource) and links given `rel="noopener noreferrer"`; every other value from the record or a registered file (cells, paths, reasons, descriptions of steps, handles) is HTML-escaped as text. A single paragraph loses its `<p>` where it is shown inline.
+- A number longer than 20 characters is displayed in scientific notation with at most 15 significant digits, the positional text in the cell's `title`; `tm-data` carries the positional form (11.6, ruling 32).
+- `claims.list`'s verdict summary gains `error` (the `claim.checked` body's `{"code","message"}` or `null`), so an index, report, or file page shows an error verdict's code (G1, 7.3) without the whole body; `claims.show` already carried it.
+- The claim page's `claims.citing_rows` call names the recorded verdict's first `against` entry as the version and its `key_map` as the keys (11.17: the pair the key map is filed under), is skipped when the current revision has no verdict or a null `key_map` (an error verdict, a qualitative claim), and the page leaves the claim itself out of "other claims citing these rows".
+- A `claims.evidence` that fails with a catalog error (a cited version whose bytes are not on disk and not kept, `E3203`) does not stop the export: the page says the evidence could not be recomputed and names the error, and its `tm-data` entry's `result` is `{"error": <the 11.12 error object>}`; a non-catalog error (I/O, SQLite) still stops it.
+- `tm-data`'s `params` lists a query's optional parameters as explicit `null`s under their section 10 names (`claims.list` with no filter is `{"ref_prefix":null,...}`) and is `{}` for a query that takes none, so the G9 parity test reads the parameters used rather than inferring them.
+- The exporter iterates the handles the index page's `files.list`, `claims.list`, and `reports.list` results returned, and hands a report page its path from that `reports.list`, so every page makes exactly the calls 11.20 lists for it and the exporter makes none of its own.
+- `flags.html` groups by `kind` (flags before labels) and then by name; the index shows the flags and links to it for the labels.
+- `view.export`'s `E8001` covers a `DIR` that exists and is not a directory, or holds any entry other than an `audit/` directory (11.20 as edited).
+- `Error::Render` is the Core's variant for a template that does not render; it carries no catalog code.
+
+**Unverified in the sandbox.** Every `tm-core` test binary links DuckDB: `cargo check -p tm-core --all-targets --locked` is the check that ran, with `cargo clippy -p tm-core --all-targets --locked -- -D warnings`. The view's tests (`view/mod.rs`, `view/actions.rs`, `ops/view_export.rs`: the page set, the per-page query lists, escaping, G1's "holds" rule, `E8001`) are the owner's to run on the host.
+
+## 2026-12-02 P8: ammonia 4.2.4 to 4.2.5 for RUSTSEC-2026-0533 (owner ruling)
+
+**What.** `cargo deny check` failed on RUSTSEC-2026-0533: `ammonia` 4.2.4, mutation XSS through MathML and SVG integration points, patched in 4.2.5. Owner ruling: upgrade, no ignore entry in `deny.toml`. Item 1 names `ammonia` without a version, so the pin is the workspace manifest's alone: `Cargo.toml` pins `=4.2.5` and `cargo update -p ammonia --precise 4.2.5` changed that one lock entry (version and checksum); its 46 dependencies are unchanged and no name enters `deny.toml`'s list. The static view's sanitizer (`view/mod.rs`) is unchanged in configuration and now built as `sanitizer()`, so a test can hold the configuration to what the advisory needs absent: none of `math`, `svg`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext`, `noscript`, `style`, or `script` is allowed, and a nested MathML and SVG input comes out with none of those elements and no event handler attribute.
+
+**Why.** D14's `cargo-audit` and `cargo-deny` checks exist to make exactly this a build failure; the view feeds owner- and agent-written prose through this sanitizer (11.20), so the patched version is the one to ship, and an ignore entry would record a known hole in the one sanitizing step the pages have.
+
+**Unverified in the sandbox.** The new test links DuckDB with the rest of `tm-core`'s test binary; `cargo check -p tm-core --all-targets --locked` and clippy ran. `cargo deny check` is not installed here.
+
+## 2026-12-02 P8 review M1: a refused page query is a `{query, params, error}` entry; the section says it is not available
+
+**What.** Owner ruling on the p8-view review's M1 (reviews/2026-12-02-p8-view-design-decisions.md): keep embedding a refused query, and define it. 11.20 now states the error form of a `tm-data` entry: when a query a page makes is refused with a catalog error, the entry is `{"query","params","error"}` with `error` the 11.12 error object and no `result`; the page section that needed the result shows the code and says the section is not available, never an empty section; the export goes on. Section 10 states that a refused query returns the 11.12 error object and nothing else, which the CLI prints as its `--json`, so the G9 parity test compares the two. In code, `view::Call::result` is `Result<Value, Value>` and `to_json` writes `result` or `error`; the claim page's Evidence section reads "This section is not available: `claims.evidence` was refused with `E3203` (...)" in place of the step tables, and the recorded verdict stays. This supersedes the 2026-12-01 gap-decision bullet that wrote the refusal as `result: {"error": ...}`.
+
+**Why.** A refused query returned no result, so the old shape was the builder's and had no CLI value to compare with (the review's M1); the error object is what the query returned, and both sides now embed or print it.
+
+**Unverified in the sandbox.** The new `view_export.rs` test (`a_refused_query_is_an_error_entry_and_an_unavailable_section`: the table's file deleted and the parse cache emptied, so `claims.evidence` is `E3203`) links DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M3: an outcome span's class names its check; a checks cell leads with holds only when every check holds
+
+**What.** Owner ruling on M3: each outcome span's class names its check as well as its outcome, and on the index a claim's cell neither leads with "holds" nor uses the holds color unless every check on the claim holds. 11.20 now says so; `view::outcome_html` takes the check name and writes `verdict evidence holds`, `verdict assertion fails`, `verdict assertion not-checkable`, `verdict evidence error`; `view::checks_html` builds the one cell the index, report, and file pages show, a check that does not hold first, as `<span class="checks all-hold">` only when every check holds (a qualitative claim's one check is its evidence), else `checks not-all-hold`, inside which `style.css` withholds the holds color. The report page's column is headed "Evidence", not "Verdict". The claim page's "Recomputed now" line shows the recomputed assertion check alone (an error run shows the assertion check as `error` with its code): the run's combined outcome was an overall verdict word, which 11.20 now forbids.
+
+**Why.** On the accepted case (evidence holds, assertion fails) the index led with a green "holds", and item 82's `holds_scan.rs` could not pair a word with its check from the class alone (the review's M3).
+
+**Unverified in the sandbox.** The `view/mod.rs` unit tests of the two functions and the `view_export.rs` page assertions link DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M2: section 9's `view.export` row names the exporter's two Record calls
+
+**What.** Owner ruling on M2: section 9's `view.export` row lists, beside the read interface, the two Record calls the exporter makes, `Record::head()` for the chain head the pages and the action file state, and the copy of the last audit's report files from the record's `audit/` directory into `DIR/audit/`; 11.20 says the view module itself reads only through the read interface and that the two calls are the exporter's. No code change: `ops/view_export.rs` already makes exactly these two calls and `view/` makes none.
+
+**Why.** The row said the only library calls were the read interface, and the code made two more (the review's M2); the design now states what the code does, and the alternative (an `audit.last` that returns the report's source path) would have put a record-directory fact into a read-interface result.
+
+## 2026-12-02 P8 review M4: the audit report is linked only when the export holds it
+
+**What.** Owner ruling on M4: no dead link. 11.20's `audit.html` row now says the page links the report only when the export holds it (`DIR/audit/` already had the two files, or the export copied them from the record's `audit/`); otherwise, as after `tm audit --out OTHER`, the page shows the report hash, says the report is not in this export, and links nothing; the index's last-audit line follows the same rule. In code the exporter, which does the copy and makes the Record calls (M2), hands `pages::index` and `pages::audit_page` a predicate (`pages::InExport`: a relative path is in `DIR` or in the record), and `AuditView::href` is `None` when it says no; the view module still reads only through the read interface. `copy_audit_report` is unchanged: it copies when the record has the files and `DIR` lacks them. The alternative the review offered, `tm audit --out` also writing the record's copy, was not taken: `--out` exists to keep a report out of the record.
+
+**Why.** After `tm audit --out OTHER` the record holds no copy, the copy step found nothing, and the page linked a file that was not there (the review's M4).
+
+**Unverified in the sandbox.** The new test `the_audit_report_is_linked_only_when_the_export_holds_it` (an audit with `--out` elsewhere, then one to the record) links DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M5: every block of the claim page is bounded by `view.rows_per_page`
+
+**What.** Owner ruling on M5: restore the limit the P1 view check set (docs/design/view-read-interface-check.md, finding 1); no block on the claim page may grow with the final row count beyond it. Section 10 and 11.20 were written first. `claims.show` takes `limit` (default `view.rows_per_page`) and returns each verdict as `{"event","at","key_map_count","body"}`, the body's `key_map` cut to its first `limit` tuples and `key_map_count` its true length (`null` for a `null` map); `key_map_hash` stays, so the whole map is still named. `claims.citing_rows` takes `ref` and `limit` in place of a version and a key list and returns `{"ref","revision","version","rows","row_count","limit"}`: the first `limit` key tuples of the current verdict's key map that another claim's key map also holds, in key map order, each with the other claims (the claim itself and grouped claims left out, 11.17), and the true count; it reads `claim_keys` in one self-join. 11.20 states the bound: the step tables through `claims.evidence`'s `limit`, the key maps through `claims.show`'s, the citing rows through `claims.citing_rows`'s, each with its true count, so the CLI's `--json` for the same query and parameters stays equal to the page's block. The claim page passes `view.rows_per_page` as every `limit`, makes the `claims.citing_rows` call on every claim (a qualitative claim's result has `version` `null` and no rows), and names `tm claim citing-rows <ref> --json` as the way to read the rest. No `revision` parameter: `claim_keys` holds one key map per `(ref, version)` pair, the latest check's (11.17), so a superseded revision's key map could not be answered from it; the result names the revision it answers for. This supersedes the 2026-12-01 gap-decision bullet that passed the key map as the keys and skipped the call for a claim without one.
+
+**The bound.** Stated in 11.20 (the sentence before the review tick boxes) and in section 10's `claims.show` and `claims.citing_rows` rows: `view.rows_per_page` (default 500) per block; the rows the assertion names beyond the cap are bounded by the assertion (at most two).
+
+**Why.** `claims.show` embedded every verdict's whole key map, one tuple per final row, and the page repeated it as the `keys` parameter, so a claim over a large final table embedded it twice with no cap (the review's M5).
+
+**Unverified in the sandbox.** The fixture gained a third claim (C3, holding over the same two rows as C2) so the citing rows are not empty; the new test `the_claim_page_blocks_are_bounded_by_the_limit` and the updated page-set test link DuckDB; `cargo check`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review M6: `E8001` is one condition, the output path exists and is not an empty directory apart from `audit/`
+
+**What.** Owner ruling on M6: reword the `E8001` catalog row and section 9's condition to one condition that covers both cases. The catalog row (`crates/tm-formats/src/catalog.rs`) reads "output path exists and is not an empty directory"; section 9's `view.export` Errors column reads "`E8001` output path exists and is not an empty directory: a file at the path, or a directory holding any entry other than an `audit/` directory (absent, or `audit/`-only, is accepted)"; `docs/errors.md` is regenerated from `build.rs`. `check_dir` is unchanged in behaviour: both of its returns were already this one condition. This supersedes the 2026-12-01 gap-decision bullet's two-case wording.
+
+**Why.** Under the 2026-11-27 one-condition rule (11.12) "output directory not empty" named one case and the code used the code for two (the review's M6); the row now states the condition the code is used for.
+
+**Verified.** `cargo test -p tm-formats --locked` (the catalog round-trip among them) and `python3 -I reference/formats/test_formats.py` pass; clippy and `cargo fmt --check` ran; `scripts/ci/spec-drift.sh` with `TM_ERRORS_OUT` runs at the end of this batch.
+
+## 2026-12-02 P8 review M7: a sanitized link keeps only an `http`, `https`, or `mailto` URL
+
+**What.** Owner ruling on M7: sanitized links keep only `http`, `https`, and `mailto` URLs; a relative, `data:`, or `javascript:` URL is dropped and the link text kept. 11.20 says so in one sentence; `view::sanitizer` sets `ammonia`'s `url_schemes` to the three and `url_relative` to `Deny`, under which a denied URL loses its `href` and the `<a>` keeps its text with no target (probed in a throwaway crate against ammonia 4.2.5 and pulldown-cmark 0.13.6 in the sandbox). The test `links_keep_only_http_https_and_mailto_urls` has one case per scheme the ruling names and one each for a protocol-relative, root-relative, plain relative, fragment, upper-case `javascript:`, and `ftp:` URL, and holds the scheme set to the three.
+
+**Why.** The old configuration left relative URLs to ammonia's pass-through default, so `[x](//host/p)` survived as a navigating link, and the `data:` case the earlier ruling named was untested (the review's M7); no owner prose needs a relative link, since the pages' own links are the exporter's.
+
+**Unverified in the sandbox.** The test links DuckDB with the rest of `tm-core`'s test binary; the behaviour it asserts was reproduced outside the crate with the same library versions.
+
+## 2026-12-02 P8 review M8: `audit.html`'s block follows 11.20's escaping rule
+
+**What.** Owner ruling on M8: `audit.html`'s embedded block follows the `tm-data` rule as this branch states it. Item 80 now says the block is the report object itself (not 11.20's list of calls), written under 11.20's escaping rule; `audit::html` writes it through `view::script_json` (every `<`, `>`, and `&` as a `\u` escape) in place of the P7 `</` to `<\/` replacement. A unit test (`the_audit_page_block_is_the_report_object_under_the_escaping_rule`) feeds a report whose message holds `</script><script>`, `&`, and `<!--`, and whose path holds markup, and checks the block has no raw character, decodes to the report, and the cells are escaped.
+
+**Why.** The export copies `audit.html` into `DIR/audit/`, so one page of the export disagreed with the rule the branch states for every `tm-data` block (the review's M8); the layout stays the report object, which is what that page's data is.
+
+**Unverified in the sandbox.** The test links DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N2: the escaping test's fixture carries markup in a sentence, a column name, a review note, and a title
+
+**What.** Owner ruling on N2: add markup to the fixture wherever the design allows that text, and assert each reaches every page escaped. The `view_export.rs` fixture now has a title and C1's sentence and review note holding a `<script>` element (owner prose, rendered as Markdown and sanitized, so the element is dropped and the rest, `<em>table</em>`, `<em>fine</em>`, stays), and a third table column named `note<b>` (a column name is text, escaped as `note&lt;b&gt;` in the step tables' heads and the parse spec's list). A column name with markup is a legal header: 11.7 and `tm-files`' parse put no rule on a header's characters beyond matching the spec, and the Checker double-quotes every identifier (`tm_duckdb::quote_ident`), so it is in. The test asserts the raw forms on none of the eight pages (`flags.html`, `audit.html`, and `claims/C3.html` now included in the sweep) and the escaped or sanitized forms where each value is shown. A `<b>` in a Markdown field would survive, since `b` is in ammonia's allow list, so the Markdown fields carry a script element instead and the plain-text column name carries `<b>`.
+
+**Why.** Until item 82's scenario tests exist this test stands for 11.20's rule; it would not have caught raw markup in a sentence, a column name, a review note, or a title (the review's N2).
+
+**Unverified in the sandbox.** The test links DuckDB; whether `note<b>` passes `table.spec` and the Checker is the host run's to confirm (the reasoning above is from reading `parse.rs` and `translate.rs`). Clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N1: the report page renders both drift columns as sanitized Markdown
+
+**What.** Owner ruling on the review's Nits as listed: N1, the report page rendered the recorded sentence as Markdown and the current text as escaped plain text, so the two columns a reader compares for drift rendered differently. 11.20's report row now says both are rendered as Markdown through the sanitizer; `SpanView::text_html` is `markdown_inline` of the scanned text.
+
+**Why.** Both strings are owner-written; a `*X*` in one column beside a raw `*X*` in the other reads as drift that is not there.
+
+**Unverified in the sandbox.** The page test links DuckDB; clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N3: `bench-index.sh` checks a reused chain's size
+
+**What.** N3: with `TM_BENCH_CHAIN` set, `bench-index.sh` reused whatever chain the directory held without checking that it holds `EVENTS` events. Item 8 now says the script fails when the folded count the runner prints differs from `EVENTS`; the script captures the runner's output (still shown, through `tee`), reads the count off its `index-rebuild: N events folded` line, and compares it when the variable is set. CI never sets the variable, so its result is unchanged.
+
+**Why.** A host run against a smaller chain passed the budget trivially (the review's N3).
+
+**Verified.** `bash -n` on the script and the `sed` extraction on a sample line; the script itself runs on the host.
+
+## 2026-12-02 P8 review N4: the rebuild's phase timing is always on
+
+**What.** N4, recorded as the review asks and with no code change: `index::fold_after` calls `fold_after_timed`, so every rebuild and every incremental `sync` takes two `Instant::now()` per event, and `bench-index.sh` measures the instrumentation with the rebuild. Against about 27 microseconds per event in CI the cost is noise [likely; a monotonic clock read is well under a microsecond]. The timing moves behind a flag only if the bench moves (the runbook row's condition: CI's margin under the 60 s budget below 25 percent).
+
+## 2026-12-02 P8 review N5: ticks for earlier chain heads stay in the browser
+
+**What.** N5: 11.20 gains the sentence that ticks made against an earlier chain head stay in the browser's local storage under that head until cleared there, and that an export at a new head neither reads nor removes them. No code change: `static/actions.js` keys ticks by `tm-actions:<chain_head>` and clears only the current head's key.
+
+**Why.** The behaviour was unstated; a reviewer who exports twice should know the old ticks are still there and harmless.
+
+## 2026-12-02 P8 review N6: an emphasized cell keeps the positional text
+
+**What.** N6: a number longer than 20 characters was shown at 15 significant digits in every cell, emphasized assertion cells included. 11.20 now says an emphasized cell (one in a row or column the assertion names) keeps the positional text; `view::typed_cell` takes the cell's emphasis and `typed_table` passes it (the column's or the row's), so scientific notation stays for the other cells and `tm-data` carries the positional form as before (11.6; ruling 32).
+
+**Why.** A reviewer comparing an emphasized cell with a 34-digit `expected` by eye saw a rounded value (the review's N6).
+
+**Supersession (added 2026-12-02, the re-audit's N11).** This entry changes the 2026-12-01 gap-decision bullet on scientific notation ("A number longer than 20 characters is displayed in scientific notation with at most 15 significant digits, the positional text in the cell's `title`; `tm-data` carries the positional form (11.6, ruling 32)"): that bullet applied to every cell, and it now applies to every cell that is not emphasized; an emphasized cell keeps the positional text. The rest of the bullet (the 20-character threshold, the 15 significant digits, the positional text in `title`, `tm-data` positional) stands.
+
+**Unverified in the sandbox.** The two unit tests link DuckDB with `tm-core`'s test binary; clippy and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 review N7: `params` holds every parameter, `null` when not given
+
+**What.** N7: 11.20 said `params` holds "the parameters used"; the pages write every optional parameter as an explicit `null`. The sentence now reads "every parameter of the query under its section 10 name, `null` for one not given, and `{}` for a query that takes none", which is what the pages do; `view::Call::params`'s doc says the same. No code change. The 2026-12-01 gap-decision bullet on explicit nulls stands and is now the design's text.
+
+**Why.** The G9 parity test reads the parameters off the entry; stating every parameter leaves it nothing to infer (the review's N7).
+
+## 2026-12-02 P8 re-audit N8: `claims.citing_rows` does not apply to a grouped subject claim
+
+**What.** Owner ruling on the re-audit's N8 (reviews/2026-12-02-p8-view-reaudit.md): a grouped subject claim's key map holds `by` tuples, not row keys, so they must not be matched against other claims' row keys. Section 10's `claims.citing_rows` row, written first, gains `applies`: `false` for a claim whose own current revision's steps hold a `group`, with `version` `null`, `rows` `[]`, and `row_count` 0, since the query does not apply to it; `true` for every other claim, one with no key map included. 11.20's claim row says the section states that the query does not apply to a grouped claim and never shows an empty list that would read as no other claim citing these rows. In code `read/claims.rs` applies `has_group` to the subject's current revision before the self-join and skips the join when it holds; `pages.rs` carries `citing_applies` and `claim.html` shows the not-applicable text in place of the list. The listing rule for the other claims (11.17) is unchanged.
+
+**Why.** The join matched a grouped subject's `by` tuples against other claims' row keys for the same version, and section 10 called the result "rows another claim cites", which a `by` tuple is not (the re-audit's N8); an empty list would have read as a finding. This is the symmetric rule to 11.17's listing rule for the other claims. No 2026-12-01 gap-decision bullet is changed: the citing-rows bullet was superseded by M5's entry, and the grouped-subject case was not in it.
+
+**Unverified in the sandbox.** The test `a_grouped_claim_gets_no_citing_rows_and_the_not_applicable_text` (a fourth claim grouping `F1@v1` by `gene_id`, so its `by` tuples equal C2's and C3's row keys) links DuckDB; `cargo check -p tm-core --all-targets --locked`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 re-audit N9: the index and file pages head the checks column "Checks"
+
+**What.** Owner ruling on the re-audit's N9: `index.html` and `file.html` headed the one cell that lists a claim's checks "Verdict"; both now read "Checks", the cell's class. 11.20 names no heading, so no design edit; the page test asserts the heading on both pages and that neither has a column headed "Verdict". No `view_export` assertion matched the old heading.
+
+**Why.** 11.20 says a claim has no overall verdict word (M3); a column headed "Verdict" named one over a cell that lists two checks (the re-audit's N9).
+
+**Unverified in the sandbox.** The page test links DuckDB; `cargo check -p tm-core --all-targets --locked`, clippy, and `cargo fmt --check` ran.
+
+## 2026-12-02 P8 re-audit N10: 11.20's one-cell sentence names the index and the file page, not the report page
+
+**What.** Owner ruling on the re-audit's N10: 11.20's one-cell sentence listed "a report page" among the pages where one cell lists a claim's checks, but the report page shows the two checks in two columns, each headed with its check ("Evidence", "Assertion"). The sentence now names the index and a file page and says the report page uses two columns. The report page is unchanged; the owner's choice was the wording, not the one cell.
+
+**Why.** The sentence and the page disagreed (the re-audit's N10); the report row's own text already said "evidence outcome, assertion outcome", and each column head names its check, so the M3 rule that no outcome word appears without its check holds there without the cell.
+
+## 2026-12-02 P8 re-audit N12: item 83's `claim show`, `claim evidence`, and `claim citing-rows` need `--limit`; recorded for the CLI half
+
+**What.** Owner ruling on the re-audit's N12: not built here, since it is the CLI half's (p8-cli). Section 6 of docs/design/runbook-to-p1.md gains one row: item 83's `claim show REF`, `claim evidence REF`, and `claim citing-rows REF` carry no `--limit`, while section 10 gives the three queries `limit` (default `view.rows_per_page`) and every claim page passes it as an explicit `params.limit` (11.20); the fix is `[--limit N]` on the three verbs, default `view.rows_per_page`, with the G9 parity test passing each `tm-data` entry's `params.limit`, so the test can run with a non-default `view.rows_per_page`. Item 83 is not edited in this branch; the row says it is edited when the verbs are built. No code change.
+
+**Why.** The G9 parity test compares a page's block with the CLI's `--json` for the same query and parameters (11.20); without `--limit` the CLI could only reproduce a page exported under the default setting (the re-audit's N12).

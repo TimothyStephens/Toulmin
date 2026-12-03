@@ -1,0 +1,8 @@
+{
+  "description": "the file is a list, not an object",
+  "input": [],
+  "expect": {
+    "code": "E8103",
+    "field": ""
+  }
+}

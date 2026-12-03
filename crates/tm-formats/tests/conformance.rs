@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tm_formats::Error;
+use tm_formats::action_file::ActionFile;
 use tm_formats::assertion::Assertion;
 use tm_formats::canonical;
 use tm_formats::citation::Citation;
@@ -314,6 +315,28 @@ fn run_case(kind: &str, case: &Value) -> Result<(), String> {
             }
             other => Err(format!("case {other:?}")),
         },
+        "action_file" => {
+            // Item 19a's gate A half (11.15), the shape of a parsed file; the
+            // I-JSON level is `canonical/`'s.
+            let got = ActionFile::from_json(&case["input"]);
+            if expect.get("valid").is_some() {
+                let f = got.map_err(|e| e.to_string())?;
+                let ops: Vec<Value> = f
+                    .items
+                    .iter()
+                    .map(|i| Value::String(i.op().to_owned()))
+                    .collect();
+                if Value::Array(ops.clone()) != expect["items"] {
+                    return Err(format!(
+                        "items read as {ops:?}; expected {}",
+                        expect["items"]
+                    ));
+                }
+                Ok(())
+            } else {
+                expect_error(expect, got.map(|_| ()))
+            }
+        }
         other => Err(format!("unknown case directory {other}")),
     }
 }
@@ -382,6 +405,7 @@ fn conformance_formats() {
         std::fs::write(out, &listing).expect("write TM_FORMATS_IDS_OUT");
     }
     for k in [
+        "action_file",
         "assertions",
         "canonical",
         "citations",

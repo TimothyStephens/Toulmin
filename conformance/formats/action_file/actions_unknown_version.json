@@ -1,0 +1,13 @@
+{
+  "description": "actions 2 is not a version this reader knows",
+  "input": {
+    "actions": 2,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": []
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/actions"
+  }
+}

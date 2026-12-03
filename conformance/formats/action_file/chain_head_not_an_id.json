@@ -1,0 +1,13 @@
+{
+  "description": "chain_head is not an event ID",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "abc",
+    "items": []
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/chain_head"
+  }
+}

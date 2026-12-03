@@ -13,6 +13,8 @@ crates/tm-formats/README.md):
   `E1001`, `E1003`) is refused the same way; every other invalid line has
   a correct line form and ID, so its error is the one the Rust envelope
   validator names (the body checks are Rust's in P1);
+* action_file/: the 11.15 gate A shape, the same outcome, code, and field
+  as `tm-formats` (item 88's `action_file.py`);
 * every case file: its own ID and its subject ID.
 
 With TM_FORMATS_IDS_OUT set, writes `<path> <file id> <subject>` per case
@@ -28,6 +30,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+from action_file import read_action_file  # noqa: E402
 from canonical_json import FormatError, canonical, parse  # noqa: E402
 from ids import genesis, id_of, read_line  # noqa: E402
 
@@ -142,6 +145,20 @@ class Envelope(unittest.TestCase):
                     _, event_id = read_line(line)
                     if "id" in exp:
                         self.assertEqual(event_id, exp["id"])
+
+
+class ActionFile(unittest.TestCase):
+    def test_cases(self):
+        cases = cases_in("action_file")
+        self.assertTrue(cases)
+        for rel, case in cases:
+            with self.subTest(rel):
+                try:
+                    f = read_action_file(case["input"])
+                    got = {"valid": True, "items": [i["op"] for i in f["items"]]}
+                except FormatError as e:
+                    got = {"code": e.code, "field": e.field}
+                self.assertEqual(got, case["expect"])
 
 
 class CaseIds(unittest.TestCase):

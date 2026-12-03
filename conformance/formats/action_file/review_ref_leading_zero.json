@@ -1,0 +1,20 @@
+{
+  "description": "a review item whose ref has a leading zero",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "claim.review",
+        "ref": "C01",
+        "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "outcome": "confirmed"
+      }
+    ]
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/items/0/ref"
+  }
+}

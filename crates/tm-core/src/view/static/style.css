@@ -1,0 +1,35 @@
+/* The static view's one shared style sheet (11.20). No external resources. */
+body { font-family: system-ui, sans-serif; margin: 2em auto; max-width: 72em; padding: 0 1em; color: #222; line-height: 1.4; }
+nav { font-size: .9em; margin-bottom: 1.5em; }
+nav a + a::before { content: " · "; color: #888; }
+h1, h2, h3 { line-height: 1.2; }
+table { border-collapse: collapse; margin: .5em 0 1em; font-size: .92em; }
+td, th { border: 1px solid #bbb; padding: .2em .5em; text-align: left; vertical-align: top; }
+th { background: #f0f0f0; }
+code, pre { font-family: ui-monospace, monospace; font-size: .95em; }
+pre { white-space: pre-wrap; background: #f6f6f6; padding: .5em; border: 1px solid #ddd; }
+details { margin: .6em 0; }
+summary { cursor: pointer; font-weight: 600; }
+.verdict { font-weight: 600; }
+.verdict.holds { color: #1a7f37; }
+.verdict.fails { color: #b3261e; }
+.verdict.not-checkable { color: #8a6d00; }
+.verdict.error { color: #b3261e; }
+/* 11.20: the holds color only where every check on the claim holds. */
+.checks.not-all-hold .verdict.holds { color: inherit; }
+.unavailable { color: #b3261e; font-weight: 600; }
+.flag { display: inline-block; padding: 0 .4em; border-radius: .3em; background: #fff3cd; border: 1px solid #e0c36a; margin: 0 .2em .2em 0; }
+.flag.label { background: #e8eef7; border-color: #a9bcd9; }
+tr.cited td { background: #fbfbe6; }
+tr.emphasized td { background: #fff0c2; }
+td.em, th.em { font-weight: 600; background: #ffe9a8; }
+tr.emphasized td.em { background: #ffd966; }
+.missing { color: #888; font-style: italic; }
+.drifted { color: #b3261e; }
+.same { color: #1a7f37; }
+.muted { color: #666; font-size: .9em; }
+.tm-review fieldset { border: 1px solid #bbb; padding: .5em 1em; }
+.tm-review label { margin-right: 1em; }
+.tm-review input[type=text] { width: 24em; }
+.tree ul { list-style: none; padding-left: 1.2em; }
+.tree li::before { content: "└ "; color: #888; }

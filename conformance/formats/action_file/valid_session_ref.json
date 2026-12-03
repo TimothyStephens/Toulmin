@@ -1,0 +1,22 @@
+{
+  "description": "a claim.review item naming a session ref (11.16's ref form holds in every gate)",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-01T10:00:00Z",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "claim.review",
+        "ref": "S4.12",
+        "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "outcome": "confirmed"
+      }
+    ]
+  },
+  "expect": {
+    "valid": true,
+    "items": [
+      "claim.review"
+    ]
+  }
+}

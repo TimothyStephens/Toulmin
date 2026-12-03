@@ -1,0 +1,38 @@
+{#- 11.20 `index.html`: counts, open flags with next commands, current settings, links. -#}
+<h1>Toulmin review</h1>
+<p class="muted">Exported {{ exported_at }} at chain head <code>{{ chain_head }}</code>.</p>
+<h2>Counts</h2>
+<table>
+<tr><th>Registered files</th><td>{{ n_files }}</td></tr>
+<tr><th>Claims</th><td>{{ n_claims }}</td></tr>
+<tr><th>Reports</th><td>{{ n_reports }}</td></tr>
+<tr><th>Open flags</th><td>{{ n_flags }}</td></tr>
+<tr><th>Labels</th><td>{{ n_labels }}</td></tr>
+</table>
+<h2>Open flags</h2>
+{% if flags.is_empty() %}<p>No open flags.</p>{% else %}
+<table><thead><tr><th>Flag</th><th>On</th><th>Reason</th><th>Next command</th></tr></thead><tbody>
+{% for f in flags %}<tr><td><span class="flag">{{ f.name }}</span></td><td>{{ f.subject_kind }} {% if let Some(h) = f.subject_href %}<a href="{{ h }}">{{ f.subject }}</a>{% else %}{{ f.subject }}{% endif %}</td><td>{{ f.reason }}</td><td>{{ f.next }}</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+<p>All flags and labels: <a href="flags.html">flags.html</a>.</p>
+<h2>Claims</h2>
+{% if claims.is_empty() %}<p>No claims.</p>{% else %}
+<table><thead><tr><th>Ref</th><th>State</th><th>Sentence</th><th>Checks</th></tr></thead><tbody>
+{% for c in claims %}<tr><td><a href="{{ c.href }}">{{ c.claim_ref }}</a></td><td>{{ c.state }}</td><td>{{ c.sentence_html|safe }}</td><td>{{ c.verdict_html|safe }}</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+<h2>Reports</h2>
+{% if reports.is_empty() %}<p>No registered reports.</p>{% else %}
+<table><thead><tr><th>Report</th><th>Path</th><th>Spans</th><th>Drifted</th><th>Not checkable</th></tr></thead><tbody>
+{% for r in reports %}<tr><td><a href="{{ r.href }}">{{ r.report }}</a></td><td>{{ r.path }}</td><td>{{ r.spans }}</td><td>{{ r.drifted }}</td><td>{{ r.not_checkable }}</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+<h2>Files</h2>
+{% if files.is_empty() %}<p>No registered files.</p>{% else %}
+<table><thead><tr><th>File</th><th>Path</th><th>Title</th><th>Latest version</th><th>Cited by</th></tr></thead><tbody>
+{% for f in files %}<tr><td><a href="{{ f.href }}">{{ f.file }}</a></td><td>{{ f.path }}</td><td>{{ f.title_html|safe }}</td><td>{{ f.latest }}</td><td>{{ f.cited }} claims</td></tr>
+{% endfor %}</tbody></table>{% endif %}
+<h2>Settings</h2>
+<table><thead><tr><th>Key</th><th>Value</th><th>Default</th><th>Set by</th></tr></thead><tbody>
+{% for s in settings %}<tr><td><code>{{ s.key }}</code></td><td>{{ s.value }}</td><td>{{ s.default }}</td><td>{{ s.set_by }}</td></tr>
+{% endfor %}</tbody></table>
+<h2>Last audit</h2>
+{% if let Some(a) = audit %}<p>Audit at {{ a.at }}: report {% if let Some(h) = a.href %}<a href="{{ h }}"><code>{{ a.report_hash }}</code></a>{% else %}<code>{{ a.report_hash }}</code> (not in this export){% endif %}; {{ a.summary }}. Details: <a href="audit.html">audit.html</a>.</p>{% else %}<p>No audit has run (<code>tm audit</code>).</p>{% endif %}

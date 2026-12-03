@@ -86,7 +86,7 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E7103` | core and permissions | B | already confirmed |
 | `E7105` | core and permissions | B | session not open or not confirmed |
 | `E7201` | core and permissions | A | unknown audit |
-| `E8001` | front ends | A | output directory not empty |
+| `E8001` | front ends | A | output path exists and is not an empty directory |
 | `E8101` | front ends | A | outdated action |
 | `E8102` | front ends | A | action not available in this gate |
 | `E8103` | front ends | A | malformed action file |
