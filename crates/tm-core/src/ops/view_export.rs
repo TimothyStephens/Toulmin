@@ -210,7 +210,9 @@ mod tests {
     use tm_claims::reviews::ReviewOutcome;
 
     use super::*;
-    use crate::ops::{claim_add, claim_review, file_register, report_add, table_spec};
+    use crate::ops::{
+        claim_add, claim_review, file_register, report_add, settings_set, table_spec,
+    };
     use crate::read::claims;
     use crate::testutil::Fixture;
     use crate::view::escape;
@@ -531,6 +533,78 @@ mod tests {
         assert!(
             v["key_map_count"].is_null() && v["body"]["key_map"].is_null(),
             "a null key map has a null count; {v}"
+        );
+    }
+
+    /// 11.19 (owner ruling, 2026-12-03): after `settings.unset` the default
+    /// is in force for every reader. The view is exported with
+    /// `view.rows_per_page` set to 1 (C2's two-row filter result is capped)
+    /// and again after the unset: the claim page's cap text and its
+    /// queries' `limit`, the index page's settings row, and the embedded
+    /// `settings.show` entry all read the default, 500, with no `set_by`.
+    #[test]
+    fn the_export_after_an_unset_uses_the_default_limit() {
+        let mut fx = project();
+        settings_set::set(
+            &mut fx.core,
+            &fx.cap,
+            "view.rows_per_page",
+            &["1".to_owned()],
+        )
+        .unwrap();
+        let limits = |page: &str| -> Vec<Value> {
+            tm_data(page)
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c["query"].as_str(),
+                        Some("claims.show" | "claims.evidence" | "claims.citing_rows")
+                    )
+                })
+                .map(|c| c["params"]["limit"].clone())
+                .collect()
+        };
+        let capped = fx.tmp.path().join("review-capped");
+        export(&mut fx.core, &fx.cap, &capped).unwrap();
+        let c2 = std::fs::read_to_string(capped.join("claims/C2.html")).unwrap();
+        assert!(
+            c2.contains("capped at 1 rows") && c2.contains("(first 1 shown)"),
+            "with the setting at 1 the page says so and caps the filter's two rows; got {}",
+            excerpt(&c2, "capped at")
+        );
+        assert_eq!(limits(&c2), vec![json!(1), json!(1), json!(1)], "{c2}");
+
+        settings_set::unset(&mut fx.core, &fx.cap, "view.rows_per_page").unwrap();
+        let out = fx.tmp.path().join("review-unset");
+        export(&mut fx.core, &fx.cap, &out).unwrap();
+        let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
+        assert!(
+            c2.contains("capped at 500 rows") && !c2.contains("shown)"),
+            "after the unset the default limit is in force and nothing is capped; got {}",
+            excerpt(&c2, "capped at")
+        );
+        assert_eq!(
+            limits(&c2),
+            vec![json!(500), json!(500), json!(500)],
+            "every query of the page takes the default limit; {c2}"
+        );
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(
+            index.contains("<td><code>view.rows_per_page</code></td><td>500 (default)</td><td>500</td><td></td>"),
+            "the index page shows the default as after no set at all; got {}",
+            excerpt(&index, "view.rows_per_page")
+        );
+        let row = tm_data(&index)
+            .iter()
+            .find(|c| c["query"] == "settings.show")
+            .and_then(|c| c["result"].as_array())
+            .and_then(|a| a.iter().find(|r| r["key"] == "view.rows_per_page"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (&row["value"], &row["set_by"]),
+            (&json!({"t": "int", "v": "500"}), &Value::Null),
+            "settings.show after an unset: the default, no event; {row}"
         );
     }
 

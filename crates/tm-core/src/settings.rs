@@ -375,15 +375,20 @@ fn strings(v: &TypedValue) -> Option<Vec<String>> {
     }
 }
 
-/// The resolved settings: every key's current typed value, from the index
-/// (`settings` table) with 11.19's defaults for the rest.
+/// The resolved settings: every set key's typed value and the event that
+/// set it, from the index (`settings` table), with 11.19's defaults for
+/// the rest. A key `settings.unset` cleared is not here: 11.17 keeps its
+/// row with a `NULL` value beside the unset event, and 11.19 says such a
+/// key reads, for every reader, exactly as one never set.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    values: Vec<(String, Option<TypedValue>, Option<String>)>,
+    values: Vec<(String, TypedValue, Option<String>)>,
 }
 
 impl Settings {
-    /// Read the `settings` table.
+    /// Read the `settings` table: the rows that hold a value. A row whose
+    /// value is `NULL` (after an unset) or does not read as a typed value
+    /// is an unset key.
     ///
     /// # Errors
     /// `Error::Index`.
@@ -392,12 +397,12 @@ impl Settings {
         let mut values = Vec::new();
         for r in rows {
             let key = r.text(0).unwrap_or_default().to_owned();
-            let value = match r.text(1) {
-                Some(text) => {
-                    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-                    TypedValue::from_json(&v, "").ok()
-                }
-                None => None,
+            let Some(text) = r.text(1) else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+            let Ok(value) = TypedValue::from_json(&v, "") else {
+                continue;
             };
             values.push((key, value, r.text(2).map(str::to_owned)));
         }
@@ -415,7 +420,7 @@ impl Settings {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<TypedValue> {
         if let Some((_, v, _)) = self.values.iter().find(|(k, _, _)| k == key) {
-            return v.clone();
+            return Some(v.clone());
         }
         let d = DEFS.iter().find(|d| d.key == key)?;
         default_value(d)
@@ -655,5 +660,66 @@ mod tests {
         assert_eq!(s.harness_env_vars(), vec!["AGENTBOX_SESSION", "CLAUDECODE"]);
         assert_eq!(s.manifest_ignore().len(), DEFAULT_IGNORE.len());
         assert_eq!(s.show().as_array().unwrap().len(), DEFS.len());
+    }
+
+    /// 11.19 (owner ruling, 2026-12-03): a set key reads its value with the
+    /// event that set it; after an unset the key reads as never set, the
+    /// default with no event, for `get`, the typed readers, and `show`
+    /// alike. `load` reads the rows as 11.17 leaves them: a set key's value
+    /// beside its event, and after an unset a `NULL` value beside the unset
+    /// event.
+    #[test]
+    fn a_set_key_reads_its_value_and_an_unset_one_reads_as_never_set() {
+        let mut fx = crate::testutil::Fixture::init();
+        let row_of = |s: &Settings| {
+            s.show()
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == "view.rows_per_page")
+                .cloned()
+                .unwrap()
+        };
+        let mut load_after = |sql: &str| -> Settings {
+            let mut tx = fx.core.tx().unwrap();
+            tx.execute(sql, &[]).unwrap();
+            let s = Settings::load(&mut tx).unwrap();
+            tx.commit().unwrap();
+            s
+        };
+        let set = load_after(
+            "INSERT OR REPLACE INTO settings (key, value, event_id) \
+             VALUES ('view.rows_per_page', '{\"t\":\"int\",\"v\":\"3\"}', 'sha256:set')",
+        );
+        assert_eq!(
+            set.get("view.rows_per_page"),
+            Some(TypedValue::Int(3.into()))
+        );
+        assert_eq!(set.rows_per_page(), 3);
+        assert_eq!(set.set_by("view.rows_per_page"), Some("sha256:set"));
+        assert_eq!(row_of(&set)["value"], json!({"t": "int", "v": "3"}));
+        assert_eq!(row_of(&set)["set_by"], "sha256:set");
+        let unset = load_after(
+            "INSERT OR REPLACE INTO settings (key, value, event_id) \
+             VALUES ('view.rows_per_page', NULL, 'sha256:unset')",
+        );
+        assert_eq!(
+            unset.get("view.rows_per_page"),
+            Some(TypedValue::Int(500.into())),
+            "after an unset the effective value is the 11.19 default"
+        );
+        assert_eq!(
+            unset.rows_per_page(),
+            500,
+            "the reader behind every page cap"
+        );
+        assert_eq!(
+            unset.set_by("view.rows_per_page"),
+            None,
+            "the unset event is not a set_by"
+        );
+        assert_eq!(row_of(&unset)["value"], json!({"t": "int", "v": "500"}));
+        assert_eq!(row_of(&unset)["set_by"], Value::Null);
+        assert_eq!(unset.get("keep.budget_mib"), None, "no default: unset");
     }
 }
