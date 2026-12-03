@@ -1,0 +1,17 @@
+CC0 1.0 Universal (public domain dedication)
+
+The specifications in this directory (formats.md, record.md, checker.md,
+claims.md) are dedicated to the public domain.
+
+To the extent possible under law, Timothy Stephens has waived all copyright
+and related or neighboring rights to these specifications. They may be
+copied, modified, distributed, and performed, even for commercial purposes,
+all without asking permission. They are provided as is, without warranty of
+any kind.
+
+The full text of the dedication is CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+This dedication covers the specifications only. The code in this
+repository is under the MIT license in the repository's LICENSE file, and
+the design document under docs/design/ is not part of this dedication.

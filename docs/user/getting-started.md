@@ -1,0 +1,364 @@
+# Getting started with Toulmin
+
+Toulmin links every claim in a report to the exact evidence behind it: a
+registered file version, the declared query steps applied to it, the rows
+those steps produce, and the recorded check that the sentence still holds.
+This guide walks through one small project, the fixture under
+`fixtures/` in the repository: three tables, a two-page PDF, a PNG with
+two panels, and a report with ten claims. Every command below is run
+against that fixture by the test suite (`crates/tm-cli/tests/cli.rs`) or
+by the smoke script (`scripts/ci/smoke.sh`), so what you read here is what
+the binary does.
+
+Toulmin runs beside git. Git keeps your code and your report text; Toulmin
+fingerprints your data files, records your claims and their checks, and
+copies into its record only the files that claims cite.
+
+## Install
+
+`tm` is one static binary. Copy it somewhere on your `PATH`:
+
+```sh
+cp tm-x86_64-linux-musl ~/bin/tm && chmod +x ~/bin/tm
+tm --version
+```
+
+Nothing else is installed: no daemon, no database server, no root. The
+only runtime dependency is `git` on the path. A second build,
+`tm-x86_64-linux-gnu2.17`, is for machines where the static binary cannot
+run; it needs glibc 2.17 or newer and takes `log` and `exp` from the
+host's maths library, so a verdict that depends on them may differ in its
+last digit between machines (the static binary carries its own).
+
+Every command accepts `--json`, which prints the result as JSON. For a
+read command (`show`, `list`, `rows`, `evidence`, and the rest) that JSON
+is the query's result, the same data the static view embeds in its pages.
+
+## 1. Initialize the project
+
+Run `tm init` in the root of a git repository. The record directory holds
+the append-only event history and the kept files; put it outside the
+repository, on a filesystem every machine that will run `tm` can see:
+
+```sh
+cd cold-stress
+tm init --record ~/toulmin-records/cold-stress
+```
+
+This writes `.toulmin/project.json` (commit it: it holds the project ID
+only) and binds this checkout to the record in
+`~/.config/toulmin/projects/`. On a second checkout or another machine,
+bind the same record with `tm init --attach ~/toulmin-records/cold-stress`.
+
+`tm doctor` checks the record directory (atomic create, rename visibility
+across two processes) and the local cache directory, and reports the
+engine version:
+
+```sh
+tm doctor
+```
+
+## 2. Register the input files
+
+A registered file has an identity (its path in the repository), a title, a
+description, and a source. The first version is hashed on the spot:
+
+```sh
+tm file register de.tsv \
+  --title "Differential expression, cold stress" \
+  --description "Per-gene log2 fold change, adjusted p-value, and base mean" \
+  --source fixture
+tm file register samples.tsv --title "Sample sheet" --description "Six samples, two conditions, three batches"
+tm file register counts.tsv --title "Raw counts" --description "Integer counts per gene and sample"
+tm file register figure.pdf --title "Figure 1" --description "Two pages of plots"
+tm file register figure.png --title "Figure 1 panels" --description "Panels A and B"
+```
+
+Files get handles in registration order: `F1` is `de.tsv`, `F2` is
+`samples.tsv`, and so on; a version is `F1@v1`. A title and a description
+are required (a file without them is refused with `E3002`). For a large
+file or directory, register the identity now and hash later, inside a
+batch job if you like, and compare a provider's checksum list (GNU or BSD
+form, MD5 or SHA-256) once; had `counts.tsv` been registered that way:
+
+```sh
+tm file register counts.tsv --title "Raw counts" --description "Integer counts per gene and sample" --defer-hash
+sha256sum counts.tsv > counts.sha256
+tm file hash F3 --checksums counts.sha256
+```
+
+Look at what is registered:
+
+```sh
+tm file list
+tm file show F1
+tm file versions de.tsv
+```
+
+Panels on an image version are registered by name, so a claim can cite one:
+
+```sh
+tm file panels F5 A B
+```
+
+## 3. Set each table's parse spec
+
+A table is citable by rows once it has a parse spec: a key that is unique
+in the file, a type per column, and the tokens that mean missing. The spec
+is frozen with the file, so every check reads the table the same way:
+
+```sh
+tm table spec de.tsv --key gene_id \
+  --types gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec \
+  --missing padj:NA
+tm table spec samples.tsv --key condition,batch \
+  --types sample_id:str,condition:str,batch:int
+tm table spec counts.tsv --key gene_id \
+  --types gene_id:str,S1:int,S2:int,S3:int,S4:int,S5:int,S6:int
+```
+
+The format comes from the file's extension (`.tsv`, `.csv`, `.parquet`),
+or pass `--format`. `--missing padj:NA` lists the missing tokens of one
+column; `--missing NA` would list them for every column. A duplicate key
+is refused with the offending values (`E3101`); a cell that does not read
+as its column's type is refused naming the row and column (`E3102`).
+
+### Column types: `dec` or `float64`
+
+Choose each numeric column's type by what the numbers are.
+
+- `int` and `dec` are exact. A `dec` column is read as decimals at one
+  scale for the whole column, the largest number of decimal places seen,
+  so `1.5` in a column whose other values have four places is `1.5000`.
+  A `dec` cell holds at most 38 digits at that scale. Arithmetic on
+  `dec` values, and every computed value a claim's steps derive, lives in
+  decimal128: 34 significant digits, with an exponent up to 6144; a
+  computed `int` is bounded the same way. Use `dec` for exact quantities:
+  the fixture's `log2FoldChange` (two places) and `baseMean` (one place),
+  and its `padj`, whose values are between 0.0010 and 0.5 and fit four
+  places.
+- `float64` is for measurements that span many orders of magnitude or
+  are very small or very large: p-values like `3.2e-15`, concentrations,
+  anything a pipeline writes in scientific notation. A `float64` column is
+  read as IEEE doubles; its values enter a claim's steps as decimals
+  written at full precision, and `log`, `exp`, `mean`, and `median` are
+  computed as doubles. Had the fixture's `padj` held real genome-wide
+  p-values (`1e-300`), one such value would set the whole column's scale
+  to 300 places and the next smaller one would be refused; that column is
+  declared `float64`.
+
+The rule of thumb: counts, fold changes read off a table at two places,
+and identifiers are `dec` or `int`; p-values and other quantities that
+range across exponents are `float64`.
+
+Preview a table through its spec before writing a claim against it:
+
+```sh
+tm table preview F1@v1 --limit 3
+tm file rows F1@v1#gene_id=G10 --columns padj
+```
+
+## 4. Register the report and add claims
+
+Claims live in a Markdown report as spans: `[sentence]{.claim ref=C1}`.
+Register the report, then add each claim with the same ref the span
+carries. The ref is allocated in order (`C1`, `C2`, ...), and `--ref` says
+which one you expect; a mismatch is refused.
+
+```sh
+tm report add report.md
+tm claim add --report report.md --ref C1 \
+  --sentence "G05 has the fifth highest fold change among significant genes" \
+  --cited F1@v1 --steps claims/1/steps.json --assert claims/1/assert.json \
+  --kind quantitative
+```
+
+The command writes the claim into the record, runs both checks (the
+evidence exists; the assertion holds), and prints the verdict with the
+row count after each step:
+
+```text
+C1 added (1 spans in the report)
+evidence exists: holds
+assertion: holds (observed {"position":5}, expected {"t":"int","v":"5"})
+step 1: filter -> 8 rows (Keep rows where padj < 0.05 ...)
+step 2: sort -> 8 rows (Sort by log2FoldChange descending ...)
+step 3: take -> 5 rows (Take the first 5 rows ...)
+flag `promoted, not reviewed` on claim C1: ...
+```
+
+A qualitative claim cites a whole file, a page, or a panel and has no
+steps and no assertion; a mixed claim cites cells by key and asserts on
+them without steps:
+
+```sh
+tm claim add --report report.md --ref C7 \
+  --sentence "Six samples were sequenced, three per condition, one per batch" \
+  --cited F2@v1 --kind qualitative
+tm claim add --report report.md --ref C8 \
+  --sentence "The second page of the figure shows the treated samples" \
+  --cited F4@v1#page=2 --kind qualitative
+tm claim add --report report.md --ref C9 \
+  --sentence "Panel B shows the treated samples" \
+  --cited F5@v1#panel=B --kind qualitative
+tm claim add --report report.md --ref C10 \
+  --sentence "The treated sample from batch 2 is S5" \
+  --cited F2@v1#condition=treated#batch=2 --assert claims/10/assert.json \
+  --kind mixed --qualifiers "in this experiment"
+```
+
+`docs/user/claims.md` describes the citation syntax, the steps file, and
+the assertion file. Before writing a steps file against real data, run it
+without recording anything:
+
+```sh
+tm table describe --steps claims/1/steps.json
+tm table preview --steps claims/1/steps.json
+```
+
+Read a claim back:
+
+```sh
+tm claim list
+tm claim show C1
+tm claim evidence C1 --limit 3
+tm claim citing-rows C1
+tm claim history C2
+```
+
+`tm claim list --flag "assertion fails"` lists the claims whose assertion
+failed; in the fixture that is `C2`, whose sentence overstates a fold
+change.
+
+## 5. Spans, drift, and corrections
+
+`tm status` reads in, scans the registered inputs for changes, rescans
+the report's spans, and lists every open flag with the command that
+clears it:
+
+```sh
+tm status
+tm status --flags
+tm status --flags --name "assertion fails"
+```
+
+`tm report spans T1` lists each span with its recorded sentence, its
+current text, and whether the two drifted; `tm report check` rescans and
+reports drift per span; `tm report list` counts them per report:
+
+```sh
+tm report spans T1
+tm report check
+tm report list
+```
+
+When you edit a sentence in the report, `tm status` flags that claim
+`text drifted`; record the new text and re-run the checks with:
+
+```sh
+tm claim update-text C3
+```
+
+A claim that is wrong is retracted with a reason and stays visible; one
+that should be replaced is superseded by a new claim that points back at
+it; a claim you have checked by hand gets a review:
+
+```sh
+tm claim retract C2 --reason "wrong contrast"
+tm claim supersede C6 --report report.md --ref C11 \
+  --sentence "Exactly three genes pass padj below 0.01" \
+  --cited F1@v1 --steps claims/6/steps.json --assert claims/6/assert.json \
+  --kind quantitative
+tm claim review C1 --outcome confirmed --note "checked by hand"
+tm claim check C1
+```
+
+Nothing is overwritten: every revision, verdict, and review is a new
+event, and `tm claim show` lists them all.
+
+## 6. The static view and the review round trip
+
+`tm view --out DIR` writes one page per claim, file, and report, plus an
+index, the open flags, and the last audit, into an empty directory:
+
+```sh
+tm view --out review/
+```
+
+Open `review/index.html`. Each claim page shows the sentence, every step's
+table with the cited rows highlighted, the assertion and its verdict, the
+flags, the reviews, the other claims citing the same rows, and the
+analysis tree. Each page embeds the data it was built from in a
+`tm-data` block, the same JSON `tm ... --json` prints.
+
+Tick "confirm", "dispute", or "question" on the claim pages; the page's
+script assembles an action file and offers it as a download. Save it and
+apply it; `tm apply` prints one line per item and asks before writing:
+
+```sh
+tm apply review/actions.json
+```
+
+## 7. Audit
+
+`tm audit` re-hashes every registered file, verifies the chain and the
+kept files, re-runs every claim check, and compares each with its stored
+verdict. On an unchanged project it reports zero differences; run twice,
+the two reports differ only in their time:
+
+```sh
+tm audit
+tm audit last
+tm audit --since LAST
+tm audit --out reports/
+```
+
+A changed byte in a segment, a removed line, a changed kept file, or a
+table edited by hand is reported by name (and the command exits 4 when
+the chain's integrity failed). The report is written as `audit.json` and
+`audit.html` under the record's `audit/` directory, or under `DIR/audit/`
+with `--out`.
+
+## 8. Keeping files, settings, and the lock
+
+The first promotion of a claim copies the cited version into the record;
+before that you can keep a version yourself, or keep its fingerprint only:
+
+```sh
+tm file keep F2@v1
+tm file keep F3 --fingerprint-only
+tm file removable F3
+tm file rename F3 raw_counts.tsv
+tm file lineage F1@v1
+```
+
+Settings are recorded as events, so every reader sees them:
+
+```sh
+tm settings show
+tm settings set view.rows_per_page 3
+tm settings set manifest.ignore "*.log" tmp/
+tm settings unset view.rows_per_page
+```
+
+Every writing command takes a short lock on the record. A command that
+finds the lock held waits and says who holds it; `tm lock status` shows
+the holder and `tm lock break` takes over a lock whose heartbeat has
+stopped (and refuses one that still beats):
+
+```sh
+tm lock status
+tm lock break
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Refused by a catalog error; the code (`E6201`, ...) is printed, and `--json` prints the error object |
+| 2 | Usage: a missing or malformed argument |
+| 3 | The lock was not acquired (a live holder) |
+| 4 | An integrity failure was found (a torn tail, a fork, corruption, or an audit with integrity findings) |
+
+The error catalog is `docs/errors.md`.

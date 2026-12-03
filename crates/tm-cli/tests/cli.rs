@@ -443,11 +443,11 @@ fn file_register_hash_show_list_and_refusals() {
         "register",
         "de.tsv",
         "--title",
-        "DE",
+        "Differential expression, cold stress",
         "--description",
-        "A table",
+        "Per-gene log2 fold change, adjusted p-value, and base mean",
         "--source",
-        "ENA",
+        "fixture",
     ]);
     assert_eq!(v["file"], "F1", "{v}");
     assert_eq!(v["version"]["version"], "F1@v1", "{v}");
@@ -457,47 +457,44 @@ fn file_register_hash_show_list_and_refusals() {
             .unwrap()
             .starts_with("sha256:")
     );
-    // A deferred registration has no version until tm file hash.
+    p.ok(&[
+        "file",
+        "register",
+        "samples.tsv",
+        "--title",
+        "Sample sheet",
+        "--description",
+        "Six samples, two conditions, three batches",
+    ]);
+    // A deferred registration has no version until tm file hash, which
+    // compares a provider checksum list once (the docs' example).
     let v = p.json(&[
         "file",
         "register",
         "counts.tsv",
         "--title",
-        "Counts",
+        "Raw counts",
         "--description",
-        "Counts",
+        "Integer counts per gene and sample",
         "--defer-hash",
     ]);
+    assert_eq!(v["file"], "F3", "{v}");
     assert!(v["version"].is_null(), "deferred: no version yet; {v}");
-    let shown = p.json(&["file", "show", "F2"]);
+    let shown = p.json(&["file", "show", "F3"]);
     assert!(shown["latest_version"].is_null(), "{shown}");
-    let h = p.json(&["file", "hash", "F2"]);
-    assert_eq!(h["version"]["version"], "F2@v1", "{h}");
-    assert_eq!(p.code(&["file", "hash", "F2"]), "E3005");
-    let again = p.json(&["file", "hash", "F2", "--again"]);
+    let sum = sha256_hex(&p.repo.join("counts.tsv"));
+    std::fs::write(p.repo.join("counts.sha256"), format!("{sum}  counts.tsv\n")).unwrap();
+    let h = p.json(&["file", "hash", "F3", "--checksums", "counts.sha256"]);
+    assert_eq!(h["version"]["version"], "F3@v1", "{h}");
+    assert_eq!(h["checksum"]["matched"], true, "{h}");
+    assert_eq!(h["checksum"]["algorithm"], "sha256", "{h}");
+    assert_eq!(p.code(&["file", "hash", "F3"]), "E3005");
+    let again = p.json(&["file", "hash", "F3", "--again"]);
     assert!(
         again["version"].is_null(),
         "same bytes: no version added; {again}"
     );
-    // A checksum list: GNU form, matching, then one that mismatches.
-    let sum = sha256_hex(&p.repo.join("samples.tsv"));
-    std::fs::write(
-        p.tmp.path().join("sums.txt"),
-        format!("{sum}  samples.tsv\n"),
-    )
-    .unwrap();
-    let v = p.json(&[
-        "file",
-        "register",
-        "samples.tsv",
-        "--title",
-        "Samples",
-        "--description",
-        "Samples",
-        "--checksums",
-        p.tmp.path().join("sums.txt").to_str().unwrap(),
-    ]);
-    assert_eq!(v["checksum"]["matched"], true, "{v}");
+    // A mismatching list and an unreadable one refuse the registration.
     std::fs::write(
         p.tmp.path().join("bad.txt"),
         format!("{}  figure.pdf\n", "0".repeat(64)),
@@ -578,6 +575,17 @@ fn file_register_hash_show_list_and_refusals() {
     assert_eq!(none.as_array().unwrap().len(), 0, "no claim yet; {none}");
     let found = p.json(&["file", "list", "--text", "samples"]);
     assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    let registered = p.json(&[
+        "file",
+        "list",
+        "--level",
+        "registered",
+        "--kind",
+        "input",
+        "--retired",
+        "false",
+    ]);
+    assert_eq!(registered.as_array().unwrap().len(), 3, "{registered}");
     let versions = p.json(&["file", "versions", "de.tsv"]);
     assert_eq!(
         versions["versions"].as_array().unwrap().len(),
@@ -619,6 +627,8 @@ fn file_rows_lineage_keep_removable_rename_panels_and_restore() {
         "a file with no parse spec"
     );
     // Lineage: the registered input is the only node in gate A.
+    let plain = p.json(&["file", "lineage", "F1@v1"]);
+    assert!(plain["depth"].is_null(), "{plain}");
     let lin = p.json(&["file", "lineage", "F1@v1", "--depth", "3"]);
     assert_eq!(lin["nodes"].as_array().unwrap().len(), 1, "{lin}");
     assert_eq!(lin["nodes"][0]["kind"], "registered_input", "{lin}");
@@ -670,6 +680,9 @@ fn table_spec_preview_and_describe() {
     // Preview by range, by key, and by steps.
     let pre = p.json(&["table", "preview", "F2@v1", "--limit", "2"]);
     assert_eq!(pre["rows"].as_array().unwrap().len(), 2, "{pre}");
+    let pre = p.json(&["table", "preview", "F1@v1", "--limit", "3"]);
+    assert_eq!(pre["rows"].as_array().unwrap().len(), 3, "{pre}");
+    assert_eq!(pre["row_count"], 12, "{pre}");
     let pre = p.json(&["table", "preview", "F2@v1#condition=treated#batch=2"]);
     assert_eq!(pre["rows"][0]["values"][0]["v"], "S5", "{pre}");
     let steps = p.json(&["table", "preview", "--steps", "claims/1/steps.json"]);
@@ -931,6 +944,11 @@ fn claim_read_verbs_show_evidence_history_citing_rows_and_list_filters() {
         .map(|e| e["type"].as_str().unwrap())
         .collect();
     assert_eq!(types, ["claim.added", "claim.checked"], "{hist}");
+    let plain = p.json(&["claim", "citing-rows", "C1"]);
+    assert_eq!(
+        plain["limit"], 500,
+        "the default limit is view.rows_per_page; {plain}"
+    );
     let citing = p.json(&["claim", "citing-rows", "C1", "--limit", "2"]);
     assert_eq!(citing["applies"], true, "{citing}");
     assert_eq!(citing["version"], "F1@v1", "{citing}");
@@ -1312,9 +1330,12 @@ fn claim_check_review_update_text_retract_and_supersede() {
     // Supersede (CUJ 5c): a new ref pointing back; the old one is labeled.
     let mut args = vec!["claim".to_owned(), "supersede".to_owned(), "C6".to_owned()];
     let mut add = p.claim_args(6);
-    // The replacement keeps C6's arguments but takes the next ref.
+    // The replacement keeps C6's steps and assertion, takes the next ref,
+    // and states the sentence more carefully (the docs' example).
     let pos = add.iter().position(|a| a == "--ref").unwrap();
     add[pos + 1] = "C11".to_owned();
+    let pos = add.iter().position(|a| a == "--sentence").unwrap();
+    add[pos + 1] = "Exactly three genes pass padj below 0.01".to_owned();
     args.extend(add);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let s = p.json(&refs);

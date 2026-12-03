@@ -2068,3 +2068,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Item 82a leaves `expected.json`'s `verdict` member's form unstated (`{"claims":{"<n>":{"verdict","flags"}}}`). It is `{"evidence","assertion"}`, the two outcomes of the recorded `claim.checked` (`assertion` `null` for a qualitative claim, 7.2), and `flags` is the list of 5.6 names open on the claim after `tm claim add`: `promoted, not reviewed` on every claim and `assertion fails` on C2. The file is written from `fixtures/README.md`'s stated answers (nine hold, C2 fails), not from a test's output, as item 82a requires; `register_and_claim.rs` and `tests/cli.rs` assert that the fixture reproduces it. The README's paragraph on the file says so.
 
 **Why.** A claim has two checks and no overall verdict word (11.20); a single `verdict` value would have had to be one of them or an invention.
+
+## 2026-12-03 P8 (p8-cli): the licenses (item 97) are MIT for the code and CC0 1.0 for the specifications
+
+**What.** `LICENSE` is the MIT License, copyright 2026 Timothy Stephens; `docs/spec/LICENSE` dedicates the four specifications to the public domain under CC0 1.0 Universal, by its short notice with the link to the legal code, and says the dedication covers `docs/spec/` alone. Item 97 says "permissive, code" and "public domain dedication" and names neither text; the two chosen are the common ones for each purpose and both are on `deny.toml`'s license allow list. The owner decides the texts; both files are one edit to replace.
+
+**Why.** Item 97 is a P8 item and a repository without a license file ships nothing; the choice is recorded so the owner sees it was made here.

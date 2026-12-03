@@ -1,0 +1,178 @@
+# Writing claims
+
+A claim is a sentence in your report, the file versions it rests on, the
+query steps that produce the cells it rests on, and an assertion about
+those cells. Toulmin checks two things about every claim and records both
+outcomes: that the cited evidence exists, and, for a quantitative claim,
+that the assertion holds. It never judges whether the sentence is good
+science; that stays with you and your reviewers.
+
+Every command here is run against the fixture under `fixtures/` by the
+test suite; `docs/user/getting-started.md` walks the fixture end to end.
+
+## The span in the report
+
+Write the sentence in the Markdown report as a span with the claim's ref:
+
+```markdown
+[G05 has the fifth highest fold change among significant genes]{.claim ref=C1}.
+```
+
+The ref is `C<n>` for a claim you add yourself. The span's text is the
+sentence Toulmin records; when you edit it later, `tm status` flags the
+claim `text drifted` until `tm claim update-text C1` records the new text
+and re-runs the checks. A span inside a fenced code block is not a span;
+a span whose text holds inline code is recorded but its drift is not
+checkable.
+
+## Citations: `--cited`
+
+Each `--cited` names one version of a registered file, in one of four
+forms:
+
+| Form | Cites | Kind |
+| --- | --- | --- |
+| `F1@v1` | The whole file | `whole_file` |
+| `F1@v1#gene_id=G10` | The row whose key is `G10`; one `#<column>=<value>` per key column, in the spec's key order (`F2@v1#condition=treated#batch=2` for a composite key) | `cells` |
+| `F4@v1#page=2` | Page 2 of a PDF | `page` |
+| `F5@v1#panel=B` | Panel `B` of an image, registered with `tm file panels` | `panel` |
+
+Repeat `--cited` to cite more rows or more files. Inside a value, `\#`,
+`\=`, and `\\` escape the three special characters. A cited key that is
+not in the table is refused at add time (`E6003`); a cited version must be
+registered and current, and a table cited by rows must have a parse spec.
+
+## The kind: `--kind`
+
+| Kind | Needs | Checks |
+| --- | --- | --- |
+| `quantitative` | `--steps` and `--assert` (or `--assert` alone with a `cells` citation) | Evidence exists, and the assertion |
+| `qualitative` | Neither | Evidence exists only; the page shows "no system check" for the assertion |
+| `mixed` | `--assert`, with or without `--steps` | Both, for the quantitative part |
+
+`--qualifiers "in this experiment"` records free text shown beside the
+sentence ("likely", "in this dataset").
+
+## The steps file: `--steps`
+
+The steps file names the tables the pipeline reads, the one it starts
+from, and the operations in order. The fixture's claim 1:
+
+```json
+{
+  "steps": 1,
+  "tables": {"de": "F1@v1"},
+  "from": "de",
+  "ops": [
+    {"op": "filter", "v": 1, "where": "padj < 0.05"},
+    {"op": "sort", "v": 1, "by": [{"column": "log2FoldChange", "dir": "desc"}], "missing": "last"},
+    {"op": "take", "v": 1, "n": 5}
+  ]
+}
+```
+
+The operations and the choices each one must state (a choice left out is
+refused with the field named):
+
+| Op | Required fields | What it does |
+| --- | --- | --- |
+| `filter` | `where` | Keeps the rows where the expression is true; a missing value never matches |
+| `select` | `columns` | Keeps the listed columns (the key stays) |
+| `sort` | `by` (a list of `{column, dir}`), `missing` (`first` or `last`) | Orders the rows; the table's key breaks every tie |
+| `take` | `n` | Keeps the first `n` rows; needs an earlier `sort` or `rank` |
+| `rank` | `by`, `dir`, `ties` (`min`, `max`, `dense`, `ordinal`), `missing` (`first`, `last`, `exclude`), `scope` (`all` or `group`, with `group_by`) | Adds a `rank` column |
+| `derive` | `as`, `expr` | Adds a computed column: arithmetic, comparison, `abs`, `log`, `log2`, `log10`, `exp`, `coalesce`, string equality |
+| `group` | `by`, `aggregates` (a list of `{as, fn, column}`; `fn` in `count`, `sum`, `mean`, `min`, `max`, `median`) | One row per group, with the member count and a fingerprint of the members' keys |
+| `join` | `right`, `on` (a list of `{left, right}`), `kind` (`inner` or `left`) | Joins a second table from `tables`; the pairs must cover the right table's key |
+
+Expressions use the column names (in backticks when they hold spaces or
+punctuation), numbers (`0.05`, `1e-3`), strings in double quotes, `and`,
+`or`, `not`, and the comparison operators. Every number is exact decimal
+arithmetic except `log`, `exp`, `mean`, and `median`, which are computed
+as doubles and rounded to 15 significant digits so the result is the same
+on every machine.
+
+`tm table describe --steps claims/1/steps.json` validates a steps file
+and describes each step in a sentence without reading any table;
+`tm table preview --steps claims/1/steps.json` runs it and shows every
+step's output without recording anything.
+
+### Numbers: `dec`, `int`, and `float64`
+
+The steps compute in decimal128: 34 significant digits, with an exponent
+up to 6144, half-even rounding. A `dec` column is read at one scale for
+the whole column (the largest number of decimal places seen, so `1.5` in
+a scale-4 column is `1.5000`), a `dec` cell holds at most 38 digits at
+that scale, and a computed `int` is bounded like a computed `dec`: a
+result whose exponent passes 6144 is an overflow, recorded as verdict
+`error` with `E5002`. A column of very small or very large measurements,
+such as p-values, is declared `float64` in the parse spec; its values
+enter the steps as exact decimals of the doubles read, and the operations
+above apply to them unchanged. See the column-type section of
+`docs/user/getting-started.md` for the choice.
+
+## The assertion file: `--assert`
+
+The assertion compares the final table with what the sentence says. The
+fixture's claim 1 asserts the rank of `G05`:
+
+```json
+{
+  "assert": 1,
+  "kind": "rank",
+  "row": [{"t": "str", "v": "G05"}],
+  "expected": {"t": "int", "v": "5"}
+}
+```
+
+| Kind | Fields | Holds when |
+| --- | --- | --- |
+| `value` | `row`, `column`, `op`, `expected`, optional `tol` | The cell compares to `expected` |
+| `rank` | `row`, `expected` | The row's 1-based position in the final order equals `expected` |
+| `count` | `op`, `expected` | The final row count compares to `expected` |
+| `compare_rows` | `left` and `right` (each `{row, column}`), `op`, optional `tol` | The two cells compare |
+| `exists` | `row` | The row is in the final table |
+
+`row` lists the key values in key order as typed values
+(`{"t":"str","v":"G05"}`, `{"t":"int","v":"2"}`, `{"t":"dec","v":"0.0010"}`);
+`op` is one of `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `between` (with
+`expected` a two-element list); `tol` is `{"abs":"0.01","rel":"0"}` and
+must be stated when a tolerance is meant, since an absent `tol` means
+exact. A decimal is written in positional notation, never with an
+exponent. A missing value never satisfies a comparison, so the assertion
+fails rather than passing by accident.
+
+The fixture's claim 2 asserts that `G10`'s fold change is `-2.50` within
+`0.01`; the table says `-2.40`, so its assertion fails and the claim
+carries the `assertion fails` flag. That is the paper's error, left in the
+fixture so the view has something to show.
+
+## Reading a claim page
+
+`tm view --out review/` writes `review/claims/C1.html`. Top to bottom:
+
+- **Sentence, kind, qualifiers**, and the ref.
+- **Verdict**: the two checks by name, "Evidence exists" and "Assertion",
+  each with its own outcome (`holds`, `fails`, `not checkable`, or
+  `error` with its code). A claim has no single verdict word; a check that
+  does not hold is listed first wherever the two are summarized.
+- **Evidence**: step 0, the cited table as the first operation sees it,
+  then every step's output, each collapsible, capped at
+  `view.rows_per_page` rows with its true count stated. The final step's
+  rows are the cited rows; the row and the column the assertion names
+  are emphasized, and a named row beyond the cap is shown with its
+  position. `tm claim evidence C1 --json` returns the same tables.
+- **Flags** with the command that clears each; **Reviews**.
+- **Other claims citing these rows**: the rows of this claim's final
+  table that another claim also cites, with those claims. For a claim
+  whose steps group rows, the section says the query does not apply,
+  since a group's key is not a row key.
+- **Analysis tree**: in gate A, the registered input itself; later gates
+  add the runs and code versions that produced the cited version.
+- **History**: every event of the claim in order.
+- **Review**: tick boxes whose ticks the page's script assembles into
+  `actions.json` for `tm apply`.
+
+The same data is in the page's `tm-data` block and in
+`tm claim show C1 --json`, `tm claim evidence C1 --json`,
+`tm claim citing-rows C1 --json`, and `tm claim history C1 --json`.
