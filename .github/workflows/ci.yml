@@ -432,15 +432,22 @@ jobs:
   error-codes:
     name: every gate A error code is produced
     runs-on: ubuntu-24.04
+    # The Verification Plan's Error codes row: every suite runs with
+    # TM_ERROR_LOG set, then the diff runs as its own step, ignored in the
+    # workspace run (it would otherwise run before the later crates' suites
+    # have written their codes), with the same log. No continue-on-error:
+    # the diff is a gate.
+    env:
+      TM_ERROR_LOG: ${{ runner.temp }}/tm-error-log
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-      - run: |
-          if [ ! -f crates/tm-cli/tests/error_codes.rs ]; then echo "::notice::no-op until P8: crates/tm-cli/tests/error_codes.rs absent"; exit 0; fi
-          export TM_ERROR_LOG="$RUNNER_TEMP/tm-error-log"
+      - name: every suite, writing the log
+        run: |
           : > "$TM_ERROR_LOG"
           cargo test --workspace --locked --no-fail-fast
-          cargo test -p tm-cli --test error_codes --locked
+      - name: diff the log against the gate A catalog
+        run: cargo test -p tm-cli --test error_codes --locked -- --ignored

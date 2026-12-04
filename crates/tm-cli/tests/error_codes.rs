@@ -4,10 +4,17 @@
 //! codes unproduced), every gate A code of the catalog appears in that
 //! file; a code never produced fails the test. This file holds no list of
 //! its own: the codes the Error codes row names as not produced by any
-//! test, each with its reason, are read from that row of the design text
-//! (`E5001` as of 2026-12-03), and a named code that is not a gate A
-//! catalog code fails the test. Skipped with a notice when the variable is
-//! unset, since the log is written by the other suites, not by this one.
+//! test, each with its reason, are read from that row of the design text,
+//! and a named code that is not a gate A catalog code fails the test.
+//!
+//! The diff is not part of the workspace run (owner ruling, 2026-12-04):
+//! `cargo test --workspace` runs the test binaries in package order and
+//! reaches this one before `tm-core`, `tm-files`, `tm-formats`, and
+//! `tm-record` have written their codes, so the test is `#[ignore]`d and
+//! CI runs it as its own step afterwards, `cargo test -p tm-cli --test
+//! error_codes --locked -- --ignored`, with the same `TM_ERROR_LOG`. Run
+//! that way it fails when the variable is unset or the log is missing,
+//! empty, or lacks a gate A code.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test")]
 
@@ -42,19 +49,29 @@ fn named_as_not_produced() -> BTreeSet<String> {
 }
 
 #[test]
+#[ignore = "the error-code diff is not part of the workspace run, which reaches tm-cli's test binaries before the later crates' suites have written TM_ERROR_LOG; CI runs it afterwards with `-- --ignored` and the same variable (Verification Plan, Error codes row)"]
 fn every_gate_a_code_was_produced() {
-    let Some(path) = std::env::var_os("TM_ERROR_LOG") else {
-        eprintln!(
-            "error_codes: TM_ERROR_LOG is unset; nothing to diff (CI sets it and runs this after the other suites)"
-        );
-        return;
-    };
-    let log = std::fs::read_to_string(&path).unwrap_or_default();
+    let path = std::env::var_os("TM_ERROR_LOG").unwrap_or_else(|| {
+        panic!(
+            "TM_ERROR_LOG is unset; set it, run the suites with it (cargo test --workspace --locked --no-fail-fast), then run this test with -- --ignored"
+        )
+    });
+    let log = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "looked for the error log at {}; it does not read: {e} (did the suites run with TM_ERROR_LOG set to this path?)",
+            path.to_string_lossy()
+        )
+    });
     let produced: BTreeSet<&str> = log
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
+    assert!(
+        !produced.is_empty(),
+        "the error log at {} is empty: no suite wrote a code to it (did the suites run with TM_ERROR_LOG set to this path?)",
+        path.to_string_lossy()
+    );
     let gate_a: Vec<&str> = Code::ALL
         .iter()
         .filter(|c| c.gate() == tm_core::Gate::A)
