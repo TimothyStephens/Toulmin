@@ -2168,3 +2168,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Ruling: the diff is not part of the workspace run; it is a real gate run after every step that writes the log.
 
 **Unverified in the sandbox.** The test binary links DuckDB, so neither the ignored run nor the workspace run ran here; `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran. The CI job's two-step order is read from the workflow file, not from a run.
+
+## 2026-12-07 P8 (p8-cli) review item 8: the parse cache's trust is fixed on its own branch before gate A acceptance (owner ruling 1)
+
+**What.** The review (`reviews/2026-12-07-p8-cli-design-decisions.md`, M1 and item 8) found that the parse cache is trusted as the pinned table on every path that produces or shows a verdict, with no check against the spec, the pinned bytes, or a recorded hash. The owner chose the review's option 3, all three parts: a schema check at every cache load with a mismatch counted as a miss; the assertion not checkable whenever the pinned bytes are unavailable; `tm audit` re-parsing cited tables from the pinned bytes and reporting a differing cache under a new code. It is built on its own branch before gate A acceptance, not here. Runbook section 6 gains the row naming the review file and the ruling; the parse-cache test and the code it exercises are left as they are, and the entries of 2026-12-03 on item 2 and on the parse-cache ruling stand until that branch supersedes them.
+
+**Why.** Ruling 1: the change is Core-side and alters no stored format, so it does not gate the merge; it gates acceptance, whose exercise is an owner entering claims on registered tables and seeing their verdicts.
