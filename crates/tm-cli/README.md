@@ -24,5 +24,8 @@ G9). A refused command prints the 11.12 error object as its `--json`.
 
 Every test binary links DuckDB (through `tm-core`), so `cargo test -p
 tm-cli` runs on the host, not in the sandbox. `tests/error_codes.rs` is
-skipped unless `TM_ERROR_LOG` is set; CI sets it and runs it after the
-other suites.
+`#[ignore]`d, so the workspace run passes it over; run with `-- --ignored`
+it fails when `TM_ERROR_LOG` is unset or the log is missing, empty, or
+lacks a gate A code. CI's `error-codes` job sets the variable, runs every
+suite as one step, and runs the ignored test as the next step with the
+same log (the Verification Plan's Error codes row).

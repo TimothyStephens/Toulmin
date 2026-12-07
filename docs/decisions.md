@@ -2180,3 +2180,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** D23 reads "a known harness variable triggers confirmation and a label" and assigns no gate. The confirmation's home in the design is the unisolated setup: 2.2's setup 3 ("asks for confirmation on owner actions when a known harness environment variable is set" is the last sentence of the unisolated paragraph), 5.3's row "Agent runs `tm` owner commands directly" (actor "Session, unisolated"), and the gate B design document's scope under Future Improvements ("unisolated sessions and the D23 labels"). Gate A's item 72 names the `src` facts and the label and not the prompt. So it belongs to gate B: item 83 says no owner verb asks and why, runbook section 6 gains the row, and nothing is built.
 
 **Why.** Ruling 5: build it in gate A only if D23 assigns it there; D23 does not, and every sentence that places it puts it beside unisolated sessions, which gate A does not have.
+
+## 2026-12-07 P8 (p8-cli) review n1: `tm-cli`'s README describes the error-code diff as it runs since 4f374a0
+
+**What.** `crates/tm-cli/README.md` said `tests/error_codes.rs` "is skipped unless `TM_ERROR_LOG` is set"; since 4f374a0 it is `#[ignore]`d, fails when the variable is unset, and runs as CI's own step with `-- --ignored`. The README now says that.
+
+**Why.** The sentence described the build before the owner's ruling of 2026-12-04.
