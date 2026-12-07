@@ -2186,3 +2186,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** `crates/tm-cli/README.md` said `tests/error_codes.rs` "is skipped unless `TM_ERROR_LOG` is set"; since 4f374a0 it is `#[ignore]`d, fails when the variable is unset, and runs as CI's own step with `-- --ignored`. The README now says that.
 
 **Why.** The sentence described the build before the owner's ruling of 2026-12-04.
+
+## 2026-12-07 P8 (p8-cli) review n4: the override gate moves into the Core when gate B's `draft.promote` arrives
+
+**What.** Runbook section 6 gains the row: `tm apply`'s `--yes-override` gate lives in `commands/apply.rs` and `ops::apply::commit` takes no flag, so another front end could commit an override item; unreachable in gate A, where no item sets an override; gate B moves the check into `ops::apply::commit` (4.2 rule 4) when `draft.promote` arrives. Nothing is built now.
+
+**Why.** The review's n4; a runbook row records the rule 4 debt where the gate B work will find it.
