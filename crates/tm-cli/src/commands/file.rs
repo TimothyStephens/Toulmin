@@ -143,13 +143,16 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
             start,
             limit,
             columns,
-        } => query(files::rows_from_cli(
-            &mut core,
-            &cited,
-            start,
-            limit,
-            columns.as_deref(),
-        )?),
+        } => {
+            super::range_flags_with_keys("file rows", &cited, start, limit);
+            query(files::rows_from_spelling(
+                &mut core,
+                &cited,
+                start,
+                limit,
+                columns.as_deref(),
+            )?)
+        }
         FileCmd::Lineage { handle, depth } => {
             query(files::files_lineage(&mut core, &handle, depth)?)
         }

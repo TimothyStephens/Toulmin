@@ -2163,6 +2163,10 @@ fn a_malformed_argument_is_a_usage_fault_and_an_unknown_one_a_catalog_refusal() 
     usage(&["claim", "list", "--state", "x"]);
     usage(&["claim", "list", "--kind", "x"]);
     usage(&["audit", "--since", "nonsense"]);
+    // Review n8: --start and --limit belong to the row range; beside the
+    // cells spelling they are a usage fault, not ignored.
+    usage(&["file", "rows", "F1@v1#gene_id=G01", "--start", "2"]);
+    usage(&["table", "preview", "F1@v1#gene_id=G01", "--limit", "2"]);
     usage(&[
         "claim",
         "add",

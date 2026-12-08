@@ -2270,3 +2270,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The review's n7, its first option; the Core half already met the case and the CLI half now does too.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n8: `rows_from_spelling`, and `--start` or `--limit` beside the `cells` spelling is a usage fault
+
+**What.** Item 83 was edited first (e8d91c8). `read::files::rows_from_cli` is `rows_from_spelling`, named after the 11.23 spelling it parses and not its first caller, since gate B's agent `query` passes the same spelling. `--start` and `--limit` were accepted and ignored beside the `cells` spelling; `file rows` and `table preview` now refuse them as a usage fault (exit 2, no code) through `commands::range_flags_with_keys`, a check the parser alone can make (a bare handle never holds a `#`), under item 83's one rule for a malformed argument. The CLI's malformed-argument test asserts both verbs.
+
+**Why.** The review's n8: an ignored flag is a silent decision.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

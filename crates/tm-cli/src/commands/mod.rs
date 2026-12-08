@@ -241,6 +241,19 @@ fn outcome_word(v: Option<&Value>) -> String {
     }
 }
 
+/// `--start` or `--limit` beside the 11.23 `cells` spelling is a usage
+/// fault, exit 2, no catalog code (item 83): the keys name the rows, every
+/// one. A bare version handle never holds a `#`, so the parser's check is
+/// the presence of one.
+pub fn range_flags_with_keys(verb: &str, cited: &[String], start: Option<u64>, limit: Option<usize>) {
+    if cited.iter().any(|c| c.contains('#')) && (start.is_some() || limit.is_some()) {
+        eprintln!(
+            "tm {verb}: --start and --limit select a row range after a bare version handle; the #<column>=<value> spelling names its rows, so neither applies"
+        );
+        std::process::exit(2);
+    }
+}
+
 /// Read a line of confirmation from standard input: `y` or `yes`.
 pub fn confirmed(prompt: &str) -> bool {
     eprint!("{prompt} [y/N] ");

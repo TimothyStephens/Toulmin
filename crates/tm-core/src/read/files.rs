@@ -310,19 +310,22 @@ pub fn files_rows(
     }))
 }
 
-/// `files.rows` from the CLI's spelling (item 83's `file rows CITED...` and
-/// `table preview CITED...`): every `CITED` is a version handle or the
-/// 11.23 `cells` spelling, all naming one version. Bare handles select the
-/// row range from `start` (0-based, default 0) of `limit` rows (default
-/// `view.rows_per_page`); the `cells` spelling selects the rows whose keys
-/// it names, parsed per the version's parse spec. The spelling is parsed
-/// here and not in the CLI, which holds no logic and reads no spec.
+/// `files.rows` from the 11.23 spelling (item 83's `file rows CITED...` and
+/// `table preview CITED...`; gate B's agent `query` passes the same
+/// spelling, so the function is named after it and not its first caller):
+/// every `CITED` is a version handle or the 11.23 `cells` spelling, all
+/// naming one version. Bare handles select the row range from `start`
+/// (0-based, default 0) of `limit` rows (default `view.rows_per_page`);
+/// the `cells` spelling selects every row whose key it names, parsed per
+/// the version's parse spec, and the front end refuses `start` or `limit`
+/// beside it as a usage fault (item 83). The spelling is parsed here and
+/// not in the CLI, which holds no logic and reads no spec.
 ///
 /// # Errors
 /// `E6007` for a spelling 11.23 does not allow, for a `cells` spelling
 /// beside a bare handle, or for arguments naming more than one version;
 /// [`files_rows`]'s codes.
-pub fn rows_from_cli(
+pub fn rows_from_spelling(
     core: &mut Core,
     cited: &[String],
     start: Option<u64>,

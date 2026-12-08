@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::ops::{claim_add, table_spec};
 use tm_core::read::checker::{describe_steps, preview_steps};
-use tm_core::read::files::rows_from_cli;
+use tm_core::read::files::rows_from_spelling;
 use tm_owner_cap::OwnerCap;
 
 use super::{Run, done, open, query, str_of};
@@ -102,13 +102,16 @@ pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
                 let steps = claim_add::read_json_file(&file)?;
                 query(preview_steps(&mut core, &steps, limit)?)
             }
-            None => query(rows_from_cli(
-                &mut core,
-                &cited,
-                start,
-                limit,
-                columns.as_deref(),
-            )?),
+            None => {
+                super::range_flags_with_keys("table preview", &cited, start, limit);
+                query(rows_from_spelling(
+                    &mut core,
+                    &cited,
+                    start,
+                    limit,
+                    columns.as_deref(),
+                )?)
+            }
         },
         TableCmd::Describe { steps } => {
             let steps = claim_add::read_json_file(&steps)?;
