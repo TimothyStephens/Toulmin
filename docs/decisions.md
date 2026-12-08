@@ -2262,3 +2262,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The review's n6, its first option: drop them, so the table has no copy to drift from.
 
 **Unverified in the sandbox.** The unit test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n7: the CLI half of the G9 parity test meets a refused entry
+
+**What.** The CLI half's `error` branch was written but the export it read had no refused entry. The comparison is now a function, `parity`, run twice: over the fixture's export, asserting no entry is refused, and over a second export made after `de.tsv` is removed and its parse-cache file dropped, asserting at least one refused entry and every one `E3203` (bytes missing; `claims.evidence` on C1 to C6), each compared with the verb's `--json` error object. The parse-cache lookup the cache test used is a shared helper, `cache_file`.
+
+**Why.** The review's n7, its first option; the Core half already met the case and the CLI half now does too.
+
+**Unverified in the sandbox.** The test links DuckDB.

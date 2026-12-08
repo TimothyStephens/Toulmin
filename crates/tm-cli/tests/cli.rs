@@ -277,6 +277,27 @@ fn excerpt(text: &str) -> String {
     }
 }
 
+/// The parse-cache file of a registered table (item 48: under the file's
+/// fingerprint, named by the spec's), found by hashing the file on disk.
+fn cache_file(p: &Project, table: &str) -> PathBuf {
+    let fingerprint = sha256_hex(&p.repo.join(table));
+    let mut found: Vec<PathBuf> = walk(&p.tmp.path().join("cache"))
+        .into_iter()
+        .filter(|f| {
+            f.extension().is_some_and(|e| e == "parquet")
+                && f.parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == fingerprint.as_str())
+        })
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "looked for one parse-cache file for {table}; got {found:?}"
+    );
+    found.pop().unwrap()
+}
+
 /// The fixture project built once for the read-only tests (its temporary
 /// directory lives for the whole test process).
 fn shared() -> &'static Project {
@@ -1854,26 +1875,8 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
 #[test]
 fn a_parse_cache_file_of_another_schema_is_an_e5001_verdict_with_steps_and_e3102_for_cells() {
     let p = Project::fixture();
-    let cache_file = |table: &str| -> PathBuf {
-        let fingerprint = sha256_hex(&p.repo.join(table));
-        let mut found: Vec<PathBuf> = walk(&p.tmp.path().join("cache"))
-            .into_iter()
-            .filter(|f| {
-                f.extension().is_some_and(|e| e == "parquet")
-                    && f.parent()
-                        .and_then(Path::file_name)
-                        .is_some_and(|n| n == fingerprint.as_str())
-            })
-            .collect();
-        assert_eq!(
-            found.len(),
-            1,
-            "looked for one parse-cache file for {table}; got {found:?}"
-        );
-        found.pop().unwrap()
-    };
-    let de = cache_file("de.tsv");
-    let samples = cache_file("samples.tsv");
+    let de = cache_file(&p, "de.tsv");
+    let samples = cache_file(&p, "samples.tsv");
     let de_bytes = std::fs::read(&de).unwrap();
     let samples_bytes = std::fs::read(&samples).unwrap();
     assert_ne!(de_bytes, samples_bytes);
@@ -2493,7 +2496,10 @@ fn args_for(query: &str, params: &Value) -> Vec<String> {
 
 /// G9, the CLI half: every `tm-data` entry of every page equals the verb's
 /// `--json` for the same query and parameters, refused entries included,
-/// under a non-default `view.rows_per_page` so the limits are passed.
+/// under a non-default `view.rows_per_page` so the limits are passed. A
+/// second export (review n7), made after `de.tsv` is removed and its parse
+/// cache dropped, has `claims.evidence` refused with `E3203` on the page
+/// and from the verb, so the refused branch runs.
 #[test]
 fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
     let p = Project::fixture();
@@ -2508,11 +2514,36 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
         "which batch?",
     ]);
     p.ok(&["audit"]);
-    let out = p.tmp.path().join("parity");
+    let (compared, refused) = parity(&p, &p.tmp.path().join("parity"));
+    assert!(
+        compared >= 60,
+        "looked for every page's calls; compared only {compared}"
+    );
+    assert!(
+        refused.is_empty(),
+        "looked for no refused entry in the fixture's export; got {refused:?}"
+    );
+    let de_cache = cache_file(&p, "de.tsv");
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    std::fs::remove_file(&de_cache).unwrap();
+    let (compared_again, refused) = parity(&p, &p.tmp.path().join("parity-refused"));
+    assert!(
+        compared_again >= compared,
+        "looked for every entry of the first export in the second; compared {compared_again} against {compared}"
+    );
+    assert!(
+        !refused.is_empty() && refused.iter().all(|c| c == "E3203"),
+        "looked for refused claims.evidence entries, every one E3203 (bytes missing); got {refused:?}"
+    );
+}
+
+/// Export into `out` and compare every page's `tm-data` entries with the
+/// verbs' `--json`: (entries compared, the codes of the refused ones).
+fn parity(p: &Project, out: &Path) -> (usize, Vec<String>) {
     p.ok(&["view", "--out", out.to_str().unwrap()]);
     let mut pages = Vec::new();
     let mut reports = Vec::new();
-    for entry in walk(&out) {
+    for entry in walk(out) {
         if entry.extension().is_some_and(|e| e == "html") {
             // 11.20: the last audit's report is copied into `DIR/audit/`;
             // it is item 80's own page, not an 11.20 page.
@@ -2534,6 +2565,7 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
     );
     assert_eq!(pages.len(), 19, "the gate A page set; got {pages:?}");
     let mut compared = 0;
+    let mut refused = Vec::new();
     for page in &pages {
         let html = std::fs::read_to_string(page).unwrap();
         if page.file_name().is_some_and(|n| n == "audit.html") && !html.contains("id=\"tm-data\"") {
@@ -2546,6 +2578,7 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
             let got = if entry.get("error").is_some() {
                 let (exit, obj) = p.refused(&refs);
                 assert_eq!(exit, 1, "a refused query exits 1; {obj}");
+                refused.push(obj["code"].as_str().unwrap_or_default().to_owned());
                 obj
             } else {
                 p.json(&refs)
@@ -2562,10 +2595,7 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
             compared += 1;
         }
     }
-    assert!(
-        compared >= 60,
-        "looked for every page's calls; compared only {compared}"
-    );
+    (compared, refused)
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
