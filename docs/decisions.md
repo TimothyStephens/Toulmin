@@ -2208,3 +2208,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Ruling 3: the audit resolves its baseline from the chain by event ID, as section 9's resolve-by-ID rule says. Not changed here: `claim_check`'s evidence step reads each cited version's pinned fingerprint from `file_versions` (`cited_versions`, P7), so a forged fingerprint there shows as a changed verdict, reported and never read as clean; confirming cited versions on the chain in every check is the Core's check path, not the audit's baseline, and is left for the owner.
 
 **Unverified in the sandbox.** The scenario links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review m3: the table spec draft rule is the Core's (owner ruling 4)
+
+**What.** Item 83 and section 9's `table.spec` row were edited first (0d06e7b). `tm table spec`'s draft rule (the format from the extension, `.tsv` and `.tab`, `.csv`, `.parquet` and `.pq`, the default delimiter per format, `header` unless `--no-header`, which column each `--missing` applies to, `nan` and `inf`) lived in `commands/table.rs`; it is a rule about 11.7's document and moves into the Core as `table_spec::draft` over a `Flags` struct holding the flags as parsed, with `table_spec::set_from_flags` running the draft and `set` as the one function the command calls. An extension that tells no format, or a `--types` entry without a colon, is the Core's `E3105`, invalid parse spec, whose message names `--format`; before, it was a usage fault the CLI chose (the entry of 2026-12-03 "the CLI's gap decisions", whose `tm table spec` bullet this supersedes). Two unit tests hold the rule and the refusals; the CLI test asserts `E3105` for `figure.pdf` without `--format`.
+
+**Why.** Ruling 4 and 4.2 rule 3: the command parses, calls one Core function, and renders; a rule about a stored document is not the front end's.
+
+**Unverified in the sandbox.** The unit tests are in `tm-core`'s library test binary and the CLI test links DuckDB.

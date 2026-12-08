@@ -756,7 +756,7 @@ fn table_spec_preview_and_describe() {
     assert_eq!(d["valid"], false, "{d}");
     assert_eq!(d["error"]["code"], "E6005", "{d}");
     // Spec refusals: a duplicate key, a cell that is not its type, an unknown
-    // column, an unknown type, a format that cannot be told (usage).
+    // column, an unknown type, a format that cannot be told (E3105).
     let q = Project::initialized();
     q.ok(&[
         "file",
@@ -850,23 +850,26 @@ fn table_spec_preview_and_describe() {
         "--description",
         "P",
     ]);
-    let out = q
-        .tm()
-        .args([
-            "table",
-            "spec",
-            "figure.pdf",
-            "--key",
-            "x",
-            "--types",
-            "x:str",
-        ])
-        .output()
-        .unwrap();
+    // The draft rule is the Core's (item 83, review m3): an extension that
+    // tells no format is its E3105, not a usage fault, and the message
+    // names --format.
+    let (exit, obj) = q.refused(&[
+        "table",
+        "spec",
+        "figure.pdf",
+        "--key",
+        "x",
+        "--types",
+        "x:str",
+    ]);
     assert_eq!(
-        out.status.code(),
-        Some(2),
-        "no format from .pdf is a usage fault"
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E3105"),
+        "looked for the Core's E3105 for .pdf without --format; got {obj}"
+    );
+    assert!(
+        obj["message"].as_str().unwrap().contains("--format"),
+        "looked for --format in the message; got {obj}"
     );
 }
 
