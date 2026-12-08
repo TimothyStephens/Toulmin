@@ -2254,3 +2254,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The review's n5: one `id_of` before the copy; a derived report is served under its hash only while it is that report.
 
 **Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n6: the per-reader setting fallbacks are gone
+
+**What.** After 836515e the effective value comes from `Settings::get`, which applies the 11.19 table, so the per-reader fallbacks (`u64_or("view.rows_per_page", 500)` and the rest) were dead for every key with a default and a second copy of the numbers. `u64_or` and `bool_or` are replaced by `u64_of` and `bool_of`, which read `get` and hold no number: a key with a default always reads it, and a key with no default reads 0 or `false` when unset (`keep.budget_mib` is read through `int`, which keeps its `None`). The unit test asserts that every typed reader (`rows_per_page`, `hash_settings`, `rehash_settings`, `lock_options`, `engine_settings`, `keep.warn_mib`) gives the `DEFS` default on empty settings. The entry of 2026-12-03 "a setting reads as its effective value for every reader" described the fallbacks; they no longer exist.
+
+**Why.** The review's n6, its first option: drop them, so the table has no copy to drift from.
+
+**Unverified in the sandbox.** The unit test is in `tm-core`'s library test binary, which links DuckDB.

@@ -444,21 +444,23 @@ impl Settings {
         }
     }
 
-    /// An integer setting as `u64`, `fallback` when unset.
+    /// An integer setting as `u64`. [`Settings::get`] supplies the 11.19
+    /// default, so a key with a default always reads a value here and no
+    /// reader keeps a second copy of the table's numbers (review n6); a key
+    /// with no default reads 0 when unset (`keep.budget_mib` is read
+    /// through [`Settings::int`], which keeps the `None`).
     #[must_use]
-    pub fn u64_or(&self, key: &str, fallback: u64) -> u64 {
+    pub fn u64_of(&self, key: &str) -> u64 {
         self.int(key)
             .and_then(|n| u64::try_from(n).ok())
-            .unwrap_or(fallback)
+            .unwrap_or(0)
     }
 
-    /// A boolean setting, `fallback` when unset.
+    /// A boolean setting through [`Settings::get`]; `false` when unset
+    /// with no default.
     #[must_use]
-    pub fn bool_or(&self, key: &str, fallback: bool) -> bool {
-        match self.get(key) {
-            Some(TypedValue::Bool(b)) => b,
-            _ => fallback,
-        }
+    pub fn bool_of(&self, key: &str) -> bool {
+        matches!(self.get(key), Some(TypedValue::Bool(true)))
     }
 
     /// A string setting.
@@ -498,8 +500,8 @@ impl Settings {
     #[must_use]
     pub fn hash_settings(&self) -> tm_fsfacts::hash::HashSettings {
         tm_fsfacts::hash::HashSettings {
-            threads: usize::try_from(self.u64_or("hashing.threads", 1)).unwrap_or(1),
-            bandwidth_mib: self.u64_or("hashing.bandwidth_mib", 0),
+            threads: usize::try_from(self.u64_of("hashing.threads")).unwrap_or(usize::MAX),
+            bandwidth_mib: self.u64_of("hashing.bandwidth_mib"),
         }
     }
 
@@ -507,8 +509,8 @@ impl Settings {
     #[must_use]
     pub fn rehash_settings(&self) -> tm_fsfacts::needs_rehash::RehashSettings {
         tm_fsfacts::needs_rehash::RehashSettings {
-            inline_threshold_mib: self.u64_or("hashing.inline_threshold", 64),
-            trust_ctime: self.bool_or("hashing.trust_ctime", true),
+            inline_threshold_mib: self.u64_of("hashing.inline_threshold"),
+            trust_ctime: self.bool_of("hashing.trust_ctime"),
         }
     }
 
@@ -516,8 +518,8 @@ impl Settings {
     #[must_use]
     pub fn lock_options(&self) -> tm_record::LockOptions {
         tm_record::LockOptions {
-            heartbeat: std::time::Duration::from_secs(self.u64_or("lock.heartbeat_seconds", 5)),
-            takeover: std::time::Duration::from_secs(self.u64_or("lock.takeover_seconds", 300)),
+            heartbeat: std::time::Duration::from_secs(self.u64_of("lock.heartbeat_seconds")),
+            takeover: std::time::Duration::from_secs(self.u64_of("lock.takeover_seconds")),
             ..tm_record::LockOptions::default()
         }
     }
@@ -527,18 +529,18 @@ impl Settings {
     #[must_use]
     pub fn engine_settings(&self, parse_cache_dir: &std::path::Path) -> tm_duckdb::EngineSettings {
         tm_duckdb::EngineSettings {
-            memory_limit_mib: self.u64_or("checker.memory_limit_mib", 2048),
+            memory_limit_mib: self.u64_of("checker.memory_limit_mib"),
             temp_directory: self
                 .str("checker.temp_directory")
                 .unwrap_or_else(|| parse_cache_dir.to_string_lossy().into_owned()),
-            call_seconds: self.u64_or("checker.call_seconds", 30),
+            call_seconds: self.u64_of("checker.call_seconds"),
         }
     }
 
     /// `view.rows_per_page`.
     #[must_use]
     pub fn rows_per_page(&self) -> usize {
-        usize::try_from(self.u64_or("view.rows_per_page", 500)).unwrap_or(500)
+        usize::try_from(self.u64_of("view.rows_per_page")).unwrap_or(usize::MAX)
     }
 
     /// `settings.show`: every key with its value, default, and the event
@@ -656,6 +658,44 @@ mod tests {
         );
         let s = Settings::defaults();
         assert_eq!(s.int("view.rows_per_page"), Some(500));
+        // Review n6: the typed readers hold no numbers of their own; each
+        // reads 11.19's default through `get`.
+        let default_of = |k: &str| -> u64 {
+            match default_value(def(k).unwrap()).unwrap() {
+                TypedValue::Int(n) => u64::try_from(n).unwrap(),
+                other => panic!("{k} has a non-integer default {other:?}"),
+            }
+        };
+        let as_u64 = |n: usize| u64::try_from(n).unwrap();
+        let checks = [
+            ("view.rows_per_page", as_u64(s.rows_per_page())),
+            ("hashing.threads", as_u64(s.hash_settings().threads)),
+            ("hashing.bandwidth_mib", s.hash_settings().bandwidth_mib),
+            ("hashing.inline_threshold", s.rehash_settings().inline_threshold_mib),
+            ("lock.heartbeat_seconds", s.lock_options().heartbeat.as_secs()),
+            ("lock.takeover_seconds", s.lock_options().takeover.as_secs()),
+            (
+                "checker.memory_limit_mib",
+                s.engine_settings(std::path::Path::new("/tmp")).memory_limit_mib,
+            ),
+            (
+                "checker.call_seconds",
+                s.engine_settings(std::path::Path::new("/tmp")).call_seconds,
+            ),
+            ("keep.warn_mib", s.u64_of("keep.warn_mib")),
+        ];
+        for (key, read) in checks {
+            assert_eq!(
+                read,
+                default_of(key),
+                "looked for {key}'s reader to give the DEFS default; got {read}"
+            );
+        }
+        assert!(
+            s.rehash_settings().trust_ctime,
+            "looked for hashing.trust_ctime's default, true"
+        );
+        assert_eq!(s.u64_of("keep.budget_mib"), 0, "no default: 0 when unset");
         assert_eq!(s.int("keep.budget_mib"), None);
         assert_eq!(s.harness_env_vars(), vec!["AGENTBOX_SESSION", "CLAUDECODE"]);
         assert_eq!(s.manifest_ignore().len(), DEFAULT_IGNORE.len());

@@ -63,7 +63,7 @@ pub fn keep(
     state.latest = Some(row.kept());
     // The transition is checked before any bytes move.
     state.apply(tm_files::Action::Keep { fingerprint_only })?;
-    let warn_mib = core.settings.u64_or("keep.warn_mib", 1024);
+    let warn_mib = core.settings.u64_of("keep.warn_mib");
     if !fingerprint_only && !confirm_large && v.size > warn_mib.saturating_mul(1_048_576) {
         return Ok(Keep::NeedsConfirmation {
             size: v.size,
