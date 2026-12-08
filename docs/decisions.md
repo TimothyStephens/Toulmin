@@ -2232,3 +2232,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Ruling 7: a script and the smoke run read the result from the exit code, and 2.3 and 3.4 say the doctor refuses.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n2: three wording slips in the guides, and the unreachable `E2101` exit arm
+
+**What.** Item 83 was edited first (1af5a80): exit 4 is `E2102`, `E2103`, or an audit whose `integrity` list is not empty, and `E2101` is reported under exit 0 and refuses nothing. `getting-started.md`'s exit table no longer lists a torn tail under exit 4 and says what happens to one; `claims.md` says a `float64` value enters the steps as the shortest decimal that reads back as the same double (11.6), not "exact decimals of the doubles read", and `getting-started.md`'s column-type section says the same; both guides name all six double functions (`log`, `log2`, `log10`, `exp`, `mean`, `median`). The `E2101` arm of `exit_code` in `main.rs` was dropped in 8a0b10a, where m5 changed that function's argument.
+
+**Why.** The review's n2; each is the design's sentence, not the guide's.

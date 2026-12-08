@@ -88,9 +88,9 @@ refused with the field named):
 Expressions use the column names (in backticks when they hold spaces or
 punctuation), numbers (`0.05`, `1e-3`), strings in double quotes, `and`,
 `or`, `not`, and the comparison operators. Every number is exact decimal
-arithmetic except `log`, `exp`, `mean`, and `median`, which are computed
-as doubles and rounded to 15 significant digits so the result is the same
-on every machine.
+arithmetic except `log`, `log2`, `log10`, `exp`, `mean`, and `median`,
+which are computed as doubles and rounded to 15 significant digits so the
+result is the same on every machine.
 
 `tm table describe --steps claims/1/steps.json` validates a steps file
 and describes each step in a sentence without reading any table;
@@ -106,9 +106,10 @@ a scale-4 column is `1.5000`), a `dec` cell holds at most 38 digits at
 that scale, and a computed `int` is bounded like a computed `dec`: a
 result whose exponent passes 6144 is an overflow, recorded as verdict
 `error` with `E5002`. A column of very small or very large measurements,
-such as p-values, is declared `float64` in the parse spec; its values
-enter the steps as exact decimals of the doubles read, and the operations
-above apply to them unchanged. See the column-type section of
+such as p-values, is declared `float64` in the parse spec; each value
+enters the steps as the shortest decimal that reads back as the same
+double (`3.2e-15` becomes `0.0000000000000032`; an integral double has no
+fraction), and the operations above apply to them unchanged. See the column-type section of
 `docs/user/getting-started.md` for the choice.
 
 ## The assertion file: `--assert`

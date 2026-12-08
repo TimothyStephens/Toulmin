@@ -141,8 +141,9 @@ Choose each numeric column's type by what the numbers are.
 - `float64` is for measurements that span many orders of magnitude or
   are very small or very large: p-values like `3.2e-15`, concentrations,
   anything a pipeline writes in scientific notation. A `float64` column is
-  read as IEEE doubles; its values enter a claim's steps as decimals
-  written at full precision, and `log`, `exp`, `mean`, and `median` are
+  read as IEEE doubles; each value enters a claim's steps as the shortest
+  decimal that reads back as the same double (an integral double without
+  a fraction), and `log`, `log2`, `log10`, `exp`, `mean`, and `median` are
   computed as doubles. Had the fixture's `padj` held real genome-wide
   p-values (`1e-300`), one such value would set the whole column's scale
   to 300 places and the next smaller one would be refused; that column is
@@ -360,6 +361,6 @@ tm lock break
 | 1 | Refused by a catalog error; the code (`E6201`, ...) is printed, and `--json` prints the error object |
 | 2 | Usage: a missing or malformed argument |
 | 3 | The lock was not acquired (a live holder) |
-| 4 | An integrity failure was found (a torn tail, a fork, corruption, or an audit with integrity findings) |
+| 4 | An integrity failure was found (a fork, corruption, or an audit with integrity findings); a torn tail is not one: `tm audit` truncates it, records it, and reports it under `E2101` with exit 0 |
 
 The error catalog is `docs/errors.md`.
