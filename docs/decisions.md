@@ -2192,3 +2192,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Runbook section 6 gains the row: `tm apply`'s `--yes-override` gate lives in `commands/apply.rs` and `ops::apply::commit` takes no flag, so another front end could commit an override item; unreachable in gate A, where no item sets an override; gate B moves the check into `ops::apply::commit` (4.2 rule 4) when `draft.promote` arrives. Nothing is built now.
 
 **Why.** The review's n4; a runbook row records the rule 4 debt where the gate B work will find it.
+
+## 2026-12-07 P8 (p8-cli) review m1: a stopped audit's report says which parts ran (owner ruling 2)
+
+**What.** Item 80 was edited first (29fd39c). `audit.json` gains `ran`, `{"verification","rehash","rerun"}`: `verification` is `true` in every report, `rehash` and `rerun` only when the audit took the lock on a record that verified. In a stopped audit `files`, `verdicts`, and `open` are `null`, meaning not run, where before they were `[]` and `{"flags":[],"unreviewed":[]}`, the shape of a clean audit that found nothing; `audit.html` prints "not run: verification found N finding(s)" under Hash mismatches, Verdict changes, Open flags, and Unreviewed claims instead of "none", and its heading line says whether the re-hash and the re-run ran; the `tm audit` text says the same. `audit_names` in `audit_tampering.rs`, the CLI's removed-line test, and the exit 4 test assert the nulls, the `ran` object, and the page's not-run cell; a unit test renders a stopped and a clean report and asserts the page of each. The entry of 2026-12-03 "`tm audit` verifies before the lock and stops with its report on any finding but a torn tail" said the three were empty; this supersedes that sentence.
+
+**Why.** Ruling 2: a reader of `audit.json` or the page must not be able to read a stopped audit as a clean one; only a non-empty `integrity` and an absent event said so before, and the page said "none" three times.
+
+**Unverified in the sandbox.** The scenario and the CLI tests link DuckDB; the unit test is in `tm-core`'s library test binary, which links DuckDB too.

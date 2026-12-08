@@ -2103,6 +2103,12 @@ fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
         "no audit.completed on a tampered record (item 80); got {}",
         v["event"]
     );
+    assert_eq!(
+        (&v["report"]["ran"]["rerun"], &v["report"]["verdicts"]),
+        (&json!(false), &Value::Null),
+        "the stopped audit's report says the re-run did not run (item 80); got {}",
+        v["report"]
+    );
     assert!(
         Path::new(v["json_path"].as_str().unwrap()).is_file(),
         "the report was written before the exit; {}",
@@ -2207,14 +2213,25 @@ fn audit_on_a_record_with_a_removed_line_writes_its_report_and_takes_no_lock() {
         report["integrity"]
     );
     assert_eq!(
-        (&report["files"], &report["verdicts"]),
-        (&json!([]), &json!([])),
-        "a stopped audit re-hashes and re-runs nothing; {report}"
+        (&report["files"], &report["verdicts"], &report["open"]),
+        (&Value::Null, &Value::Null, &Value::Null),
+        "a stopped audit re-hashes and re-runs nothing, and says so with null, not [] (item 80); {report}"
+    );
+    assert_eq!(
+        report["ran"],
+        json!({"verification": true, "rehash": false, "rerun": false}),
+        "looked for ran naming verification alone; got {}",
+        report["ran"]
     );
     let page = std::fs::read_to_string(v["html_path"].as_str().unwrap()).unwrap();
     assert!(
         page.contains("segment_line_removed") && page.contains("E2103"),
         "the page names the case and its code; page opens {}",
+        excerpt(&page)
+    );
+    assert!(
+        page.contains("not run: verification found 1 finding(s)"),
+        "looked for the not-run cell on the stopped audit's page (item 80); page opens {}",
         excerpt(&page)
     );
     assert_eq!(

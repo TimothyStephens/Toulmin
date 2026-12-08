@@ -130,19 +130,20 @@ fn audit_names(fx: &mut Fx, name: &str) -> audit::Report {
         "no audit.completed is recorded on a tampered record; got {:?}",
         report.event
     );
-    for k in ["files", "verdicts"] {
-        assert_eq!(
-            report.json[k],
-            json!([]),
-            "the stopped audit lists no {k}; got {}",
+    // Item 80 (review m1): the parts that did not run are null, never
+    // `[]`, and the report says which ran.
+    for k in ["files", "verdicts", "open"] {
+        assert!(
+            report.json[k].is_null(),
+            "looked for {k} null (not run) in the stopped audit's report; got {}",
             report.json[k]
         );
     }
     assert_eq!(
-        report.json["open"],
-        json!({"flags": [], "unreviewed": []}),
-        "the stopped audit lists no open items; {}",
-        report.json["open"]
+        report.json["ran"],
+        json!({"verification": true, "rehash": false, "rerun": false}),
+        "looked for ran naming verification alone; got {}",
+        report.json["ran"]
     );
     assert!(
         report.json_path.is_file() && report.html_path.is_file(),
@@ -155,6 +156,15 @@ fn audit_names(fx: &mut Fx, name: &str) -> audit::Report {
         page.contains(name) && page.contains(kind.code().as_str()),
         "the page names {name} and {}; page opens: {}",
         kind.code(),
+        crate::common::excerpt(&page)
+    );
+    let not_run = format!(
+        "not run: verification found {} finding(s)",
+        report.findings.len()
+    );
+    assert!(
+        page.contains(&not_run) && page.contains("the re-hash and the re-run did not run"),
+        "looked for {not_run:?} and the heading line on the stopped audit's page; page opens: {}",
         crate::common::excerpt(&page)
     );
     let head_after = std::fs::read(main.join("HEAD")).unwrap();

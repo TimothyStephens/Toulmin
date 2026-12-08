@@ -61,7 +61,7 @@ pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
         None => {
             let _ = writeln!(
                 text,
-                "audit {}: verification found {} finding(s); no lock taken, no audit.completed recorded",
+                "audit {}: verification found {} finding(s); the re-hash and the re-run did not run, no lock taken, no audit.completed recorded",
                 report.report_hash,
                 report.findings.len()
             );

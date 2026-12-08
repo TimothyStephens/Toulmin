@@ -244,6 +244,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         "audit": 1,
         "at": at,
         "since": since_id,
+        "ran": ran(true),
         "integrity": [],
         "files": files_json,
         "verdicts": verdicts_json,
@@ -277,9 +278,21 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     })
 }
 
+/// Item 80's `ran` object: which parts of the audit ran. Verification
+/// runs in every audit; the re-hash and the re-run only when the audit
+/// took the lock on a record that verified.
+fn ran(rehash_and_rerun: bool) -> Value {
+    json!({
+        "verification": true,
+        "rehash": rehash_and_rerun,
+        "rerun": rehash_and_rerun,
+    })
+}
+
 /// The audit that verification stopped (item 80): the report names each
-/// finding with its code, `files`, `verdicts`, and `open` are empty, no
-/// `audit.completed` is recorded.
+/// finding with its code, `ran` says the re-hash and the re-run did not
+/// run, `files`, `verdicts`, and `open` are `null` (not run; `[]` would
+/// mean ran and found nothing), and no `audit.completed` is recorded.
 fn stopped(
     core: &mut Core,
     args: &Args,
@@ -290,10 +303,11 @@ fn stopped(
         "audit": 1,
         "at": core.at,
         "since": since,
+        "ran": ran(false),
         "integrity": findings.iter().map(finding_json).collect::<Vec<_>>(),
-        "files": [],
-        "verdicts": [],
-        "open": {"flags": [], "unreviewed": []},
+        "files": Value::Null,
+        "verdicts": Value::Null,
+        "open": Value::Null,
     });
     let (report_hash, json_path, html_path) = write_report(core, args, &report)?;
     let errors = reported_errors(None, &findings, &report["files"]);
@@ -541,11 +555,26 @@ fn cell(v: &Value) -> String {
 }
 
 fn table(rows: &[Value], columns: &[&str]) -> String {
+    section(Some(rows), columns, 0)
+}
+
+/// A section's table; `None` rows is a part that did not run (item 80): a
+/// stopped audit's `files`, `verdicts`, and `open` are `null`, and the
+/// page says so instead of printing an empty table that reads as "none".
+fn section(rows: Option<&[Value]>, columns: &[&str], findings: usize) -> String {
     let mut out = String::from("<table><thead><tr>");
     for c in columns {
         let _ = write!(out, "<th>{}</th>", escape(c));
     }
     out.push_str("</tr></thead><tbody>");
+    let Some(rows) = rows else {
+        let _ = write!(
+            out,
+            "<tr><td colspan=\"{}\">not run: verification found {findings} finding(s)</td></tr></tbody></table>",
+            columns.len()
+        );
+        return out;
+    };
     if rows.is_empty() {
         let _ = write!(out, "<tr><td colspan=\"{}\">none</td></tr>", columns.len());
     }
@@ -566,32 +595,35 @@ fn table(rows: &[Value], columns: &[&str]) -> String {
 /// table per section; no external resources.
 #[must_use]
 pub fn html(report: &Value, report_hash: &EventId) -> String {
-    let rows = |k: &str| -> Vec<Value> {
-        report
-            .get(k)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
+    // A part that did not run (item 80) is `null`; `[]` ran and found
+    // nothing.
+    let rows = |k: &str| -> Option<Vec<Value>> { report.get(k).and_then(Value::as_array).cloned() };
+    let findings = rows("integrity").map_or(0, |f| f.len());
     let open = report.get("open").cloned().unwrap_or(Value::Null);
-    let flags = open
-        .get("flags")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let unreviewed: Vec<Value> = open
+    let flags = open.get("flags").and_then(Value::as_array).cloned();
+    let unreviewed: Option<Vec<Value>> = open
         .get("unreviewed")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| json!({"ref": r}))
-        .collect();
+        .map(|u| u.iter().map(|r| json!({"ref": r})).collect());
+    let ran_flag = |k: &str| {
+        report
+            .get("ran")
+            .and_then(|r| r.get(k))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let ran = if ran_flag("rehash") && ran_flag("rerun") {
+        "Verification, the re-hash, and the re-run ran.".to_owned()
+    } else {
+        format!(
+            "Verification ran and found {findings} finding(s); the re-hash and the re-run did not run, no lock was taken, and no audit.completed was recorded."
+        )
+    };
     let data = crate::view::script_json(report);
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>tm audit {hash}</title>\
 <style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:.2em .5em;text-align:left}}</style>\
-</head><body><h1>tm audit</h1><p>Report <code>{hash}</code>, at {at}{since}.</p>\
+</head><body><h1>tm audit</h1><p>Report <code>{hash}</code>, at {at}{since}. {ran}</p>\
 <h2>Integrity</h2>{integrity}<h2>Hash mismatches</h2>{files}<h2>Verdict changes</h2>{verdicts}\
 <h2>Open flags</h2>{flags}<h2>Unreviewed claims</h2>{unreviewed}\
 <script type=\"application/json\" id=\"tm-data\">{data}</script></body></html>\n",
@@ -602,11 +634,11 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
             _ => String::new(),
         },
         integrity = table(
-            &rows("integrity"),
+            &rows("integrity").unwrap_or_default(),
             &["finding", "code", "segment", "offset", "object", "message"]
         ),
-        files = table(
-            &rows("files"),
+        files = section(
+            rows("files").as_deref(),
             &[
                 "path",
                 "version",
@@ -614,17 +646,20 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
                 "observed",
                 "last_confirmed",
                 "dependents"
-            ]
+            ],
+            findings
         ),
-        verdicts = table(
-            &rows("verdicts"),
-            &["ref", "revision", "stored", "observed", "cause"]
+        verdicts = section(
+            rows("verdicts").as_deref(),
+            &["ref", "revision", "stored", "observed", "cause"],
+            findings
         ),
-        flags = table(
-            &flags,
-            &["kind", "name", "subject_kind", "subject", "reason", "next"]
+        flags = section(
+            flags.as_deref(),
+            &["kind", "name", "subject_kind", "subject", "reason", "next"],
+            findings
         ),
-        unreviewed = table(&unreviewed, &["ref"]),
+        unreviewed = section(unreviewed.as_deref(), &["ref"], findings),
     )
 }
 
@@ -686,6 +721,49 @@ mod tests {
         assert!(
             !page.contains("<script>alert"),
             "no raw script element on the page: {page}"
+        );
+    }
+
+    /// Item 80 (review m1): a stopped audit's `files`, `verdicts`, and
+    /// `open` are `null`, and the page says each did not run and why,
+    /// instead of printing "none" as a clean audit would.
+    #[test]
+    fn a_stopped_audit_page_says_which_parts_did_not_run() {
+        let hash = EventId::parse(&format!("sha256:{}", "cd".repeat(32))).unwrap();
+        let stopped = json!({
+            "audit": 1,
+            "at": "2026-12-07T00:00:00Z",
+            "since": null,
+            "ran": {"verification": true, "rehash": false, "rerun": false},
+            "integrity": [{"finding": "segment_line_removed", "code": "E2103", "segment": 1,
+                           "offset": 0, "object": null, "message": "m"}],
+            "files": null,
+            "verdicts": null,
+            "open": null,
+        });
+        let page = html(&stopped, &hash);
+        let not_run = page.matches("not run: verification found 1 finding(s)").count();
+        assert_eq!(
+            not_run, 4,
+            "looked for the not-run cell under hash mismatches, verdict changes, open flags, and unreviewed claims; found {not_run} in {page}"
+        );
+        assert!(
+            page.contains("the re-hash and the re-run did not run"),
+            "looked for the heading line naming the parts that did not run; page: {page}"
+        );
+        assert!(
+            !page.contains(">none<"),
+            "a stopped audit prints no `none` cell that reads as a clean section; page: {page}"
+        );
+        let clean = json!({
+            "audit": 1, "at": "2026-12-07T00:00:00Z", "since": null,
+            "ran": {"verification": true, "rehash": true, "rerun": true},
+            "integrity": [], "files": [], "verdicts": [], "open": {"flags": [], "unreviewed": []},
+        });
+        let page = html(&clean, &hash);
+        assert!(
+            page.contains("Verification, the re-hash, and the re-run ran.") && !page.contains("not run:"),
+            "a clean audit's page says every part ran; page: {page}"
         );
     }
 
