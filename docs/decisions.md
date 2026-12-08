@@ -2246,3 +2246,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The review's n3: a silently chosen table is a decision the design did not make.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n5: an audit report edited in place is not served under its hash
+
+**What.** `view.export` copied `<record>/audit/<hash>.json` and `.html` into the export without checking the content against the name. `report_file_verifies` reads the file (the JSON as the object, the HTML's `tm-data` block as the object, item 80) and requires `id_of` to equal `sha256:<stem>`; a file that fails is not copied, `Written.audit_skipped` names it (`tm view` prints a line per skipped file and `--json` lists them), and the pages' link rule uses the same predicate, so they say the report is not in this export rather than link a file the export lacks (11.20). The export test edits both files of a recorded report and asserts nothing is copied, both are skipped, and the audit page says the report is absent.
+
+**Why.** The review's n5: one `id_of` before the copy; a derived report is served under its hash only while it is that report.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
