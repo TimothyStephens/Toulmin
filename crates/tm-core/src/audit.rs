@@ -795,7 +795,9 @@ mod tests {
             "open": null,
         });
         let page = html(&stopped, &hash);
-        let not_run = page.matches("not run: verification found 1 finding(s)").count();
+        let not_run = page
+            .matches("not run: verification found 1 finding(s)")
+            .count();
         assert_eq!(
             not_run, 4,
             "looked for the not-run cell under hash mismatches, verdict changes, open flags, and unreviewed claims; found {not_run} in {page}"
@@ -815,7 +817,8 @@ mod tests {
         });
         let page = html(&clean, &hash);
         assert!(
-            page.contains("Verification, the re-hash, and the re-run ran.") && !page.contains("not run:"),
+            page.contains("Verification, the re-hash, and the re-run ran.")
+                && !page.contains("not run:"),
             "a clean audit's page says every part ran; page: {page}"
         );
     }

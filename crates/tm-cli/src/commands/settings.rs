@@ -36,11 +36,19 @@ pub fn run(cap: &OwnerCap, cmd: SettingsCmd) -> Run {
         SettingsCmd::Set { key, values } => {
             let v = settings_set::set(&mut core, cap, &key, &values)?;
             let j = v.to_json();
-            owner_done(&core, json!({"key": key, "value": j}), format!("{key} = {j}"))
+            owner_done(
+                &core,
+                json!({"key": key, "value": j}),
+                format!("{key} = {j}"),
+            )
         }
         SettingsCmd::Unset { key } => {
             settings_set::unset(&mut core, cap, &key)?;
-            owner_done(&core, json!({"key": key, "value": null}), format!("{key} unset"))
+            owner_done(
+                &core,
+                json!({"key": key, "value": null}),
+                format!("{key} unset"),
+            )
         }
     }
 }

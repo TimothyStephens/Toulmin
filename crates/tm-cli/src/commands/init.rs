@@ -44,7 +44,8 @@ pub fn run(cap: &OwnerCap, args: &InitArgs) -> Run {
             init.record.display()
         ),
     };
-    owner_done(&core, 
+    owner_done(
+        &core,
         json!({
             "project_id": init.project_id,
             "record": init.record.to_string_lossy(),

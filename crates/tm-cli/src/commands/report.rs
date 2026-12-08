@@ -28,7 +28,8 @@ pub fn run(cap: &OwnerCap, cmd: ReportCmd) -> Run {
                 },
                 r.spans
             );
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"report": r.report.to_string(), "path": r.path, "registered": r.registered, "spans": r.spans}),
                 text,
             )

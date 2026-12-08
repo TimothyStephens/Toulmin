@@ -58,8 +58,7 @@ fn report_handle(s: &str) -> Result<ReportHandle, String> {
 
 /// A claim state word.
 fn claim_state(s: &str) -> Result<State, String> {
-    State::parse(s)
-        .ok_or_else(|| format!("{s:?} is not added, reviewed, retracted, or superseded"))
+    State::parse(s).ok_or_else(|| format!("{s:?} is not added, reviewed, retracted, or superseded"))
 }
 
 /// A claim kind word.

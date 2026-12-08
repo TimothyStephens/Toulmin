@@ -23,7 +23,8 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
         std::process::exit(2);
     }
     if lines.is_empty() {
-        return owner_done(&core, 
+        return owner_done(
+            &core,
             json!({"applied": [], "items": lines, "chain_head": plan.chain_head}),
             "the action file holds no items; nothing applied",
         );
@@ -34,7 +35,8 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
         plan.exported_at,
         plan.chain_head
     )) {
-        return owner_done(&core, 
+        return owner_done(
+            &core,
             json!({"applied": [], "items": lines, "chain_head": plan.chain_head, "confirmed": false}),
             "not confirmed; nothing applied",
         );
@@ -45,7 +47,8 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
         lines.len(),
         ids.len()
     );
-    owner_done(&core, 
+    owner_done(
+        &core,
         json!({
             "applied": ids.iter().map(EventId::as_str).collect::<Vec<_>>(),
             "items": lines,

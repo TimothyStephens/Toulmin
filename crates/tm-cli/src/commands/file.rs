@@ -78,7 +78,8 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     if c.matched { "matched" } else { "mismatched" }
                 );
             }
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({
                     "file": r.identity.file.to_string(),
                     "path": r.identity.path,
@@ -101,7 +102,8 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     format!("{handle}: the bytes are those of the latest version; no version added")
                 }
             };
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({
                     "version": h.version.as_ref().map(|v| json!({
                         "version": v.handle.to_string(),
@@ -166,7 +168,8 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     "{handle} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes?"
                 ));
                 if !ok {
-                    return owner_done(&core, 
+                    return owner_done(
+                        &core,
                         json!({"kept": false, "size": size, "warn_mib": warn_mib}),
                         "not confirmed; nothing kept (use --fingerprint-only to keep the fingerprint alone)",
                     );
@@ -178,7 +181,8 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     version,
                     compressed_size,
                     event,
-                } => owner_done(&core, 
+                } => owner_done(
+                    &core,
                     json!({
                         "kept": true,
                         "version": version.handle.to_string(),
@@ -202,28 +206,32 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
         }
         FileCmd::Removable { handle } => {
             let (id, ev) = file_attrs::removable(&mut core, cap, &handle)?;
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"file": id.file.to_string(), "path": id.path, "event": ev.as_str()}),
                 format!("{} {} marked removable", id.file, id.path),
             )
         }
         FileCmd::Restore { handle } => {
             let (id, ev) = file_attrs::restore(&mut core, cap, &handle)?;
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"file": id.file.to_string(), "path": id.path, "event": ev.as_str()}),
                 format!("{} {} restored", id.file, id.path),
             )
         }
         FileCmd::Rename { from, to } => {
             let (id, ev) = file_attrs::rename(&mut core, cap, &from, Path::new(&to))?;
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"file": id.file.to_string(), "path": id.path, "event": ev.as_str()}),
                 format!("{} renamed to {}", id.file, id.path),
             )
         }
         FileCmd::Panels { handle, names } => {
             let ev = file_panels::set(&mut core, cap, &handle, &names)?;
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"version": handle, "panels": names, "event": ev.as_str()}),
                 format!("panels {} set on {handle}", names.join(", ")),
             )

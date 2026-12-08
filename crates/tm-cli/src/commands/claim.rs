@@ -49,7 +49,8 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
     );
     text.push_str(&verdict_text(body));
     text.push_str(&flags_text(&flags));
-    owner_done(core, 
+    owner_done(
+        core,
         json!({
             "ref": added.claim_ref.to_string(),
             "event": added.event.as_str(),
@@ -110,7 +111,8 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
             let body = r.checked.event.body();
             let mut text = format!("{claim_ref} checked again ({})\n", r.event);
             text.push_str(&verdict_text(body));
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"ref": claim_ref.to_string(), "checked_event": r.event.as_str(), "verdict": verdict_json(body)}),
                 text.trim_end().to_owned(),
             )
@@ -126,7 +128,8 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
                 OutcomeArg::Question => ReviewOutcome::Question,
             };
             let ev = claim_review::review(&mut core, cap, claim_ref, outcome, note.clone())?;
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"ref": claim_ref.to_string(), "outcome": outcome.as_str(), "note": note, "event": ev.as_str()}),
                 format!("{claim_ref} reviewed: {}", outcome.as_str()),
             )
@@ -136,7 +139,8 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
             let body = u.check.event.body();
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
             text.push_str(&verdict_text(body));
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({
                     "ref": claim_ref.to_string(),
                     "sentence": u.sentence,
@@ -152,7 +156,8 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
             reason,
         } => {
             let ev = claim_retract::retract(&mut core, cap, claim_ref, &reason)?;
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({"ref": claim_ref.to_string(), "reason": reason, "event": ev.as_str()}),
                 format!("{claim_ref} retracted: {reason}"),
             )

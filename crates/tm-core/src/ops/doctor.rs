@@ -63,7 +63,7 @@ impl Report {
     /// visible to a second process; 3.4: the index and stat cache
     /// directory in use must be local and writable. A probe that did not
     /// run (`None`) is a warning, not a refusal, as are a network
-    /// filesystem for the record whose probes pass and DuckDB not opening.
+    /// filesystem for the record whose probes pass and `DuckDB` not opening.
     /// The front end prints the full report and exits with this refusal's
     /// code.
     #[must_use]

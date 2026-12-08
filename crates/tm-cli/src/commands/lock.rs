@@ -30,7 +30,11 @@ pub fn run(cap: &OwnerCap, cmd: LockCmd) -> Run {
                 ),
                 None => "no lock was held; nothing to break".to_owned(),
             };
-            owner_done(&core, json!({"taken_over": displaced.map(|h| h.to_json())}), text)
+            owner_done(
+                &core,
+                json!({"taken_over": displaced.map(|h| h.to_json())}),
+                text,
+            )
         }
     }
 }

@@ -81,7 +81,8 @@ pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
                     }
                 }
             }
-            owner_done(&core, 
+            owner_done(
+                &core,
                 json!({
                     "spec": spec,
                     "spec_fingerprint": set.spec_fingerprint.as_str(),
@@ -97,12 +98,11 @@ pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
             limit,
             columns,
             steps,
-        } => match steps {
-            Some(file) => {
+        } => {
+            if let Some(file) = steps {
                 let steps = claim_add::read_json_file(&file)?;
                 query(preview_steps(&mut core, &steps, limit)?)
-            }
-            None => {
+            } else {
                 super::range_flags_with_keys("table preview", &cited, start, limit);
                 query(rows_from_spelling(
                     &mut core,
@@ -112,7 +112,7 @@ pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
                     columns.as_deref(),
                 )?)
             }
-        },
+        }
         TableCmd::Describe { steps } => {
             let steps = claim_add::read_json_file(&steps)?;
             query(describe_steps(&mut core, &steps)?)

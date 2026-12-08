@@ -671,12 +671,19 @@ mod tests {
             ("view.rows_per_page", as_u64(s.rows_per_page())),
             ("hashing.threads", as_u64(s.hash_settings().threads)),
             ("hashing.bandwidth_mib", s.hash_settings().bandwidth_mib),
-            ("hashing.inline_threshold", s.rehash_settings().inline_threshold_mib),
-            ("lock.heartbeat_seconds", s.lock_options().heartbeat.as_secs()),
+            (
+                "hashing.inline_threshold",
+                s.rehash_settings().inline_threshold_mib,
+            ),
+            (
+                "lock.heartbeat_seconds",
+                s.lock_options().heartbeat.as_secs(),
+            ),
             ("lock.takeover_seconds", s.lock_options().takeover.as_secs()),
             (
                 "checker.memory_limit_mib",
-                s.engine_settings(std::path::Path::new("/tmp")).memory_limit_mib,
+                s.engine_settings(std::path::Path::new("/tmp"))
+                    .memory_limit_mib,
             ),
             (
                 "checker.call_seconds",

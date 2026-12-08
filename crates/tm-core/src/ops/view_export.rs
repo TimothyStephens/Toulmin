@@ -1095,6 +1095,10 @@ mod tests {
     /// record, so nothing is copied and the pages show the hash and say the
     /// report is not in this export.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one export per audit report case, each with its assertions"
+    )]
     fn the_audit_report_is_linked_only_when_the_export_holds_it() {
         use crate::audit::{Args as AuditArgs, audit};
 

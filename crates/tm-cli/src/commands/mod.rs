@@ -254,7 +254,12 @@ fn outcome_word(v: Option<&Value>) -> String {
 /// fault, exit 2, no catalog code (item 83): the keys name the rows, every
 /// one. A bare version handle never holds a `#`, so the parser's check is
 /// the presence of one.
-pub fn range_flags_with_keys(verb: &str, cited: &[String], start: Option<u64>, limit: Option<usize>) {
+pub fn range_flags_with_keys(
+    verb: &str,
+    cited: &[String],
+    start: Option<u64>,
+    limit: Option<usize>,
+) {
     if cited.iter().any(|c| c.contains('#')) && (start.is_some() || limit.is_some()) {
         eprintln!(
             "tm {verb}: --start and --limit select a row range after a bare version handle; the #<column>=<value> spelling names its rows, so neither applies"
