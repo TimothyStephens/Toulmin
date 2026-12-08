@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::api::EventId;
-use tm_core::audit::{self, Since};
+use tm_core::audit;
 use tm_core::read::audit::audit_last;
 use tm_owner_cap::OwnerCap;
 
@@ -21,26 +21,14 @@ pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
     // (section 9's audit row), so the open-time index catch-up is skipped;
     // the lock brings the index to the head on a record that verified.
     let mut core = open_unsynced()?;
-    let since = match args.since.as_deref() {
-        None => None,
-        Some("LAST") => Some(Since::Last),
-        Some(text) => {
-            if let Some(id) = EventId::parse(text) {
-                Some(Since::Event(id))
-            } else {
-                // Not a value the operation can look up at all: a usage
-                // fault (exit 2), not E7201, which is for a well-formed
-                // name that is not an audit.completed on the chain.
-                eprintln!("tm audit: --since takes LAST or an event ID (sha256:...), not {text:?}");
-                std::process::exit(2);
-            }
-        }
-    };
+    // `--since` is parsed by clap (item 83: a value not of its form is a
+    // usage fault); a well-formed ID that names no audit.completed on the
+    // chain is the Core's E7201.
     let report = audit::audit(
         &mut core,
         cap,
         &audit::Args {
-            since,
+            since: args.since.clone(),
             out: args.out.clone(),
         },
     )?;

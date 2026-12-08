@@ -2006,6 +2006,70 @@ fn exit_code_2_is_usage() {
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("tm "));
 }
 
+/// Item 83's one rule for a malformed argument (review m5): a value not
+/// of its form is a usage fault, exit 2, met by clap with no catalog code;
+/// a well-formed handle or ref that names nothing is the Core's refusal
+/// with its code.
+#[test]
+fn a_malformed_argument_is_a_usage_fault_and_an_unknown_one_a_catalog_refusal() {
+    let p = Project::initialized();
+    let usage = |args: &[&str]| {
+        let out = p.tm().args(args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "looked for exit 2 (usage) from tm {}; got {:?} with stderr {}",
+            args.join(" "),
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "looked for no error object on a usage fault; got {}",
+            excerpt(&String::from_utf8_lossy(&out.stdout))
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !err.contains("E3007") && !err.contains("E6201"),
+            "looked for no catalog code on a usage fault; got {err}"
+        );
+    };
+    usage(&["file", "lineage", "X"]);
+    usage(&["file", "lineage", "F1"]);
+    usage(&["claim", "show", "X"]);
+    usage(&["claim", "evidence", "7"]);
+    usage(&["claim", "list", "--cited", "X"]);
+    usage(&["claim", "list", "--report", "report.md"]);
+    usage(&["claim", "list", "--state", "x"]);
+    usage(&["claim", "list", "--kind", "x"]);
+    usage(&["audit", "--since", "nonsense"]);
+    usage(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "qualitative",
+        "--cited",
+        "F1@v1",
+        "--ref",
+        "X",
+    ]);
+    // Well formed and unknown: the Core's codes.
+    assert_eq!(
+        p.code(&["file", "lineage", "F1@v9"]),
+        "E3007",
+        "a well-formed version handle that names nothing"
+    );
+    assert_eq!(
+        p.code(&["claim", "show", "C7"]),
+        "E6201",
+        "a well-formed ref that names nothing"
+    );
+}
+
 #[test]
 fn exit_code_1_prints_the_error_object_with_json_and_the_code_without() {
     let p = Project::initialized();

@@ -6,24 +6,13 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tm_core::api::{Compared, EventId, Level, Registration, VersionHandle};
+use tm_core::api::{Compared, EventId, Level, Registration};
 use tm_core::ops::{file_attrs, file_hash, file_panels, file_register};
 use tm_core::read::files::{self, ListFilter};
-use tm_core::{Code, Error, FormatError};
 use tm_owner_cap::OwnerCap;
 
 use super::{Run, confirmed, done, harness_note, open, query};
 use crate::{FileCmd, LevelArg};
-
-/// A version handle argument, `E3007` when the text is not one.
-pub fn version_arg(text: &str) -> Result<VersionHandle, Error> {
-    VersionHandle::parse(text).ok_or_else(|| {
-        Error::Format(FormatError::new(
-            Code::E3007,
-            format!("{text:?} is not a version handle F<n>@v<m>"),
-        ))
-    })
-}
 
 fn version_json(v: &tm_core::ops::file_register::Registered) -> Value {
     match &v.version {
@@ -162,8 +151,7 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
             columns.as_deref(),
         )?),
         FileCmd::Lineage { handle, depth } => {
-            let v = version_arg(&handle)?;
-            query(files::files_lineage(&mut core, &v, depth)?)
+            query(files::files_lineage(&mut core, &handle, depth)?)
         }
         FileCmd::Keep {
             handle,

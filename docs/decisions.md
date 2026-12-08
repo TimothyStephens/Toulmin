@@ -2216,3 +2216,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Ruling 4 and 4.2 rule 3: the command parses, calls one Core function, and renders; a rule about a stored document is not the front end's.
 
 **Unverified in the sandbox.** The unit tests are in `tm-core`'s library test binary and the CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review m5: one rule for a malformed argument (owner ruling 6)
+
+**What.** Item 83 was edited first (94879f6). The CLI constructed `E3007` for a non-handle (`file lineage X`, `claim list --cited X`) and `E6201` for a non-ref or a non-report-handle (`claim show X`, `claim list --report X`), while `--since nonsense`, `--state x`, and `--kind x` were usage faults. Now one rule: a value not of its form is a usage fault, exit 2, with no catalog code, met by `clap`'s value parsers in `main.rs` (`version_handle`, `claim_ref`, `report_handle`, `claim_state`, `claim_kind`, `since`, each over the Core's own `parse`), so the arguments arrive typed, and `version_arg`, `ref_arg`, the `--report` arm, the `--since` arm, and `claim list`'s `usage` are gone; a well-formed handle or ref that names nothing is the Core's `E3007` or `E6201`, and a well-formed `--since` ID that names no audit is `E7201`. `tm-cli` constructs no catalog error. A CLI test runs ten malformed arguments and asserts exit 2 with no error object and no code, and two well-formed unknown ones for the Core's codes. The entry of 2026-12-03 "the CLI's gap decisions" listed the usage faults the verbs found; its three CLI-side catalog constructions are gone.
+
+**Why.** Ruling 6: a front end that picks a catalog code decides what 11.12 reserves for the catalog's condition ("unknown ref" is not "not a ref"), and `E3007` was not among `claims.list`'s codes.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

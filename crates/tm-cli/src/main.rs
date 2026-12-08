@@ -26,12 +26,57 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tm_core::Code;
+use tm_core::api::{ClaimRef, EventId, Kind, ReportHandle, State, VersionHandle};
+use tm_core::audit::Since;
 use tm_owner_cap::OwnerCap;
 
 use crate::commands::{Outcome, Run};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+// Item 83's one rule for a malformed argument: a value not of its form is
+// a usage fault (exit 2, no catalog code), met by clap's value parsers
+// here, each over the Core's own `parse`; whether a well-formed handle or
+// ref names anything is the Core's to decide, with its catalog code. The
+// CLI constructs no catalog error.
+
+/// `F<n>@v<m>`.
+fn version_handle(s: &str) -> Result<VersionHandle, String> {
+    VersionHandle::parse(s).ok_or_else(|| format!("{s:?} is not a version handle F<n>@v<m>"))
+}
+
+/// `C<n>` (or `S<n>.<m>`, gate B).
+fn claim_ref(s: &str) -> Result<ClaimRef, String> {
+    ClaimRef::parse(s).ok_or_else(|| format!("{s:?} is not a claim ref C<n>"))
+}
+
+/// `T<n>`.
+fn report_handle(s: &str) -> Result<ReportHandle, String> {
+    ReportHandle::parse(s).ok_or_else(|| format!("{s:?} is not a report handle T<n>"))
+}
+
+/// A claim state word.
+fn claim_state(s: &str) -> Result<State, String> {
+    State::parse(s)
+        .ok_or_else(|| format!("{s:?} is not added, reviewed, retracted, or superseded"))
+}
+
+/// A claim kind word.
+fn claim_kind(s: &str) -> Result<Kind, String> {
+    Kind::parse(s).ok_or_else(|| format!("{s:?} is not quantitative, qualitative, or mixed"))
+}
+
+/// `LAST` or an event ID; whether the ID is an `audit.completed` on the
+/// chain is the Core's `E7201`.
+fn since(s: &str) -> Result<Since, String> {
+    if s == "LAST" {
+        return Ok(Since::Last);
+    }
+    EventId::parse(s)
+        .map(Since::Event)
+        .ok_or_else(|| format!("{s:?} is not LAST or an event ID (sha256:<64 hex>)"))
+}
 
 /// Toulmin links every claim in a report to the exact evidence behind it.
 #[derive(Parser)]
@@ -198,7 +243,8 @@ pub enum FileCmd {
     /// The tree from a version back to registered inputs (files.lineage)
     Lineage {
         /// F<n>@v<m>
-        handle: String,
+        #[arg(value_parser = version_handle)]
+        handle: VersionHandle,
         #[arg(long)]
         depth: Option<u64>,
     },
@@ -331,8 +377,8 @@ pub struct ClaimAddArgs {
     #[arg(long)]
     pub report: String,
     /// The ref you expect to be allocated (refused when it is not the next C<n>)
-    #[arg(long, value_name = "REF")]
-    pub r#ref: Option<String>,
+    #[arg(long, value_name = "REF", value_parser = claim_ref)]
+    pub r#ref: Option<ClaimRef>,
     /// The sentence as written in the report
     #[arg(long)]
     pub sentence: String,
@@ -360,7 +406,8 @@ pub enum ClaimCmd {
     Add(ClaimAddArgs),
     /// The full claim: revisions, verdicts, reviews, flags, spans (claims.show)
     Show {
-        r#ref: String,
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
         /// Key map tuples per verdict (default view.rows_per_page)
         #[arg(long)]
         limit: Option<usize>,
@@ -370,61 +417,75 @@ pub enum ClaimCmd {
         #[arg(long)]
         ref_prefix: Option<String>,
         /// added, reviewed, retracted, superseded
-        #[arg(long)]
-        state: Option<String>,
+        #[arg(long, value_parser = claim_state)]
+        state: Option<State>,
         /// quantitative, qualitative, mixed
-        #[arg(long)]
-        kind: Option<String>,
+        #[arg(long, value_parser = claim_kind)]
+        kind: Option<Kind>,
         /// A cited version F<n>@v<m>
-        #[arg(long)]
-        cited: Option<String>,
+        #[arg(long, value_parser = version_handle)]
+        cited: Option<VersionHandle>,
         /// A flag name the claim carries
         #[arg(long)]
         flag: Option<String>,
         /// A report T<n>
-        #[arg(long)]
-        report: Option<String>,
+        #[arg(long, value_parser = report_handle)]
+        report: Option<ReportHandle>,
     },
     /// Every step's table, the highlighted rows, the assertion result,
     /// recomputed now (claims.evidence)
     Evidence {
-        r#ref: String,
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
         /// Rows per step (default view.rows_per_page)
         #[arg(long)]
         limit: Option<usize>,
     },
     /// The claim's events in order (claims.history)
-    History { r#ref: String },
+    History {
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
+    },
     /// The other claims citing the rows this claim's verdict cites
     /// (claims.citing_rows)
     CitingRows {
-        r#ref: String,
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
         /// Rows (default view.rows_per_page)
         #[arg(long)]
         limit: Option<usize>,
     },
     /// Re-run both checks on the current revision and record the verdict
-    Check { r#ref: String },
+    Check {
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
+    },
     /// Record a review: confirmed, disputed, or a question, with a note
     Review {
-        r#ref: String,
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
         #[arg(long, value_enum)]
         outcome: OutcomeArg,
         #[arg(long)]
         note: Option<String>,
     },
     /// Record the span's current text as the claim's sentence and re-check
-    UpdateText { r#ref: String },
+    UpdateText {
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
+    },
     /// Withdraw a claim with a reason; it stays visible
     Retract {
-        r#ref: String,
+        #[arg(value_parser = claim_ref)]
+        r#ref: ClaimRef,
         #[arg(long)]
         reason: String,
     },
     /// Replace a claim with a new one that points back at it
     Supersede {
         /// The claim replaced
-        old: String,
+        #[arg(value_parser = claim_ref)]
+        old: ClaimRef,
         #[command(flatten)]
         add: ClaimAddArgs,
     },
@@ -471,8 +532,8 @@ pub struct AuditArgs {
     pub sub: Option<AuditSub>,
     /// LAST, or an audit.completed event ID: skip re-hashing files confirmed
     /// at or after that audit
-    #[arg(long)]
-    pub since: Option<String>,
+    #[arg(long, value_parser = since)]
+    pub since: Option<Since>,
     /// Write the report under DIR/audit/ instead of the record's audit/
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -545,17 +606,19 @@ fn real_main() -> i32 {
             if json && let Some(f) = e.as_format() {
                 println!("{}", f.to_json());
             }
-            exit_code(&e)
+            exit_code(e.catalog_code())
         }
     }
 }
 
-/// Item 83's exit code for an error: 3 when the lock was not acquired, 4
-/// when an integrity failure was found, else 1 (the code is printed).
-fn exit_code(e: &tm_core::Error) -> i32 {
-    match e.catalog_code() {
+/// Item 83's exit code for a refusal: 3 when the lock was not acquired
+/// (`E2201`), 4 when an integrity failure was found (`E2102`, `E2103`;
+/// `E2101`, a torn tail, is reported by the audit and refuses nothing,
+/// 3.1), else 1 (the code is printed).
+pub(crate) fn exit_code(code: Option<Code>) -> i32 {
+    match code {
         Some(Code::E2201) => 3,
-        Some(Code::E2101 | Code::E2102 | Code::E2103) => 4,
+        Some(Code::E2102 | Code::E2103) => 4,
         _ => 1,
     }
 }
