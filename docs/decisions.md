@@ -2278,3 +2278,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The review's n8: an ignored flag is a silent decision.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n9: every owner verb prints the `possibly agent-issued` note from one place
+
+**What.** Item 83 was edited first (adac5ea). The note was printed by `file register`, `claim add`, and `status` and by no other owner verb, while the label is recorded on every one. `commands::owner_done` prints it first in the text output of every owner verb (`init`, `status`, `file register|hash|keep|removable|restore|rename|panels`, `table spec`, `claim add|check|review|update-text|retract|supersede`, `report add`, `apply`, `lock break`, `settings set|unset`), and `tm audit`, which builds its own outcome for exit 4, prints it the same way; the three explicit calls are gone, and no read verb prints it (`report check` and `view` are reads in section 9 and print none). A CLI test runs six owner verbs and six read verbs under `CLAUDECODE` and `AGENTBOX_AGENT` and asserts the note first in each owner verb's output and absent from each read verb's.
+
+**Why.** The review's n9, its first option: 5.6's label is on owner actions, and item 72 says the harness name is shown at the time of the command.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

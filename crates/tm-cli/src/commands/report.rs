@@ -9,7 +9,7 @@ use tm_core::ops::report_check::{self, SpanDrift};
 use tm_core::read::reports::{reports_list, reports_spans};
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, done, open, query, str_of};
+use super::{Run, done, open, owner_done, query, str_of};
 use crate::ReportCmd;
 
 pub fn run(cap: &OwnerCap, cmd: ReportCmd) -> Run {
@@ -28,7 +28,7 @@ pub fn run(cap: &OwnerCap, cmd: ReportCmd) -> Run {
                 },
                 r.spans
             );
-            done(
+            owner_done(&core, 
                 json!({"report": r.report.to_string(), "path": r.path, "registered": r.registered, "spans": r.spans}),
                 text,
             )

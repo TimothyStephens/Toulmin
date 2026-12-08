@@ -2003,6 +2003,63 @@ fn doctor_exits_1_with_e2003_when_a_refused_check_fails_and_still_prints_its_rep
     );
 }
 
+/// Item 83 (review n9): the `possibly agent-issued` note is printed by
+/// every owner verb from one place and by no read verb.
+#[test]
+fn the_possibly_agent_issued_note_is_on_every_owner_verb_and_no_read_verb() {
+    let p = Project::initialized();
+    let run = |args: &[&str]| -> String {
+        let out = p
+            .tm()
+            .args(args)
+            .env("CLAUDECODE", "1")
+            .env("AGENTBOX_AGENT", "claude")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "looked for exit 0 from tm {} under a harness variable; got {:?} with {}",
+            args.join(" "),
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let note = "note: possibly agent-issued (harness claude)";
+    for owner in [
+        &["settings", "set", "view.rows_per_page", "9"][..],
+        &["settings", "unset", "view.rows_per_page"],
+        &["report", "add", "report.md"],
+        &["lock", "break"],
+        &["audit"],
+        &["status"],
+    ] {
+        let text = run(owner);
+        assert!(
+            text.starts_with(note),
+            "looked for the note first in tm {}'s output; got {}",
+            owner.join(" "),
+            excerpt(&text)
+        );
+    }
+    for read in [
+        &["settings", "show"][..],
+        &["report", "list"],
+        &["lock", "status"],
+        &["status", "--flags"],
+        &["audit", "last"],
+        &["doctor"],
+    ] {
+        let text = run(read);
+        assert!(
+            !text.contains("possibly agent-issued"),
+            "looked for no note from the read verb tm {}; got {}",
+            read.join(" "),
+            excerpt(&text)
+        );
+    }
+}
+
 #[test]
 fn lock_status_and_break_without_a_holder() {
     let p = Project::initialized();

@@ -7,7 +7,7 @@ use serde_json::json;
 use tm_core::ops::settings_set;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, done, open, str_of};
+use super::{Run, done, open, owner_done, str_of};
 use crate::SettingsCmd;
 
 pub fn run(cap: &OwnerCap, cmd: SettingsCmd) -> Run {
@@ -36,11 +36,11 @@ pub fn run(cap: &OwnerCap, cmd: SettingsCmd) -> Run {
         SettingsCmd::Set { key, values } => {
             let v = settings_set::set(&mut core, cap, &key, &values)?;
             let j = v.to_json();
-            done(json!({"key": key, "value": j}), format!("{key} = {j}"))
+            owner_done(&core, json!({"key": key, "value": j}), format!("{key} = {j}"))
         }
         SettingsCmd::Unset { key } => {
             settings_set::unset(&mut core, cap, &key)?;
-            done(json!({"key": key, "value": null}), format!("{key} unset"))
+            owner_done(&core, json!({"key": key, "value": null}), format!("{key} unset"))
         }
     }
 }

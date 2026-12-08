@@ -9,7 +9,7 @@ use tm_core::read::Flag;
 use tm_core::read::flags::flags_list;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, done, flags_text, harness_note, open, query};
+use super::{Run, flags_text, open, owner_done, query};
 use crate::StatusArgs;
 
 pub fn run(cap: &OwnerCap, args: &StatusArgs) -> Run {
@@ -19,7 +19,7 @@ pub fn run(cap: &OwnerCap, args: &StatusArgs) -> Run {
         return query(Value::Array(flags.iter().map(Flag::to_json).collect()));
     }
     let st = status::status(&mut core, cap, args.refresh, args.hash)?;
-    let mut text = harness_note(&core);
+    let mut text = String::new();
     if let Some(t) = &st.read_in.torn_tail {
         let _ = writeln!(text, "read in: a torn tail was truncated ({})", t.body());
     }
@@ -51,5 +51,5 @@ pub fn run(cap: &OwnerCap, args: &StatusArgs) -> Run {
         let flags: Vec<Value> = st.flags.iter().map(Flag::to_json).collect();
         text.push_str(&flags_text(&flags));
     }
-    done(st.to_json(), text.trim_end().to_owned())
+    owner_done(&core, st.to_json(), text.trim_end().to_owned())
 }

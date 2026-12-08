@@ -9,7 +9,7 @@ use tm_core::audit;
 use tm_core::read::audit::audit_last;
 use tm_owner_cap::OwnerCap;
 
-use super::{Outcome, Output, Run, open, open_unsynced, query, str_of};
+use super::{Outcome, Output, Run, harness_note, open, open_unsynced, query, str_of};
 use crate::{AuditArgs, AuditSub};
 
 pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
@@ -32,7 +32,8 @@ pub fn run(cap: &OwnerCap, args: &AuditArgs) -> Run {
             out: args.out.clone(),
         },
     )?;
-    let mut text = String::new();
+    // An owner verb (item 83): the note first, as `owner_done` prints it.
+    let mut text = harness_note(&core);
     match &report.event {
         Some(event) => {
             let _ = writeln!(text, "audit {} ({event})", report.report_hash);

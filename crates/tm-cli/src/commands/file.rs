@@ -11,7 +11,7 @@ use tm_core::ops::{file_attrs, file_hash, file_panels, file_register};
 use tm_core::read::files::{self, ListFilter};
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, confirmed, done, harness_note, open, query};
+use super::{Run, confirmed, open, owner_done, query};
 use crate::{FileCmd, LevelArg};
 
 fn version_json(v: &tm_core::ops::file_register::Registered) -> Value {
@@ -58,7 +58,7 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     defer_hash,
                 },
             )?;
-            let mut text = harness_note(&core);
+            let mut text = String::new();
             let _ = write!(text, "{} {} registered", r.identity.file, r.identity.path);
             match &r.version {
                 Some(v) => {
@@ -78,7 +78,7 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     if c.matched { "matched" } else { "mismatched" }
                 );
             }
-            done(
+            owner_done(&core, 
                 json!({
                     "file": r.identity.file.to_string(),
                     "path": r.identity.path,
@@ -101,7 +101,7 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     format!("{handle}: the bytes are those of the latest version; no version added")
                 }
             };
-            done(
+            owner_done(&core, 
                 json!({
                     "version": h.version.as_ref().map(|v| json!({
                         "version": v.handle.to_string(),
@@ -166,7 +166,7 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     "{handle} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes?"
                 ));
                 if !ok {
-                    return done(
+                    return owner_done(&core, 
                         json!({"kept": false, "size": size, "warn_mib": warn_mib}),
                         "not confirmed; nothing kept (use --fingerprint-only to keep the fingerprint alone)",
                     );
@@ -178,7 +178,7 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     version,
                     compressed_size,
                     event,
-                } => done(
+                } => owner_done(&core, 
                     json!({
                         "kept": true,
                         "version": version.handle.to_string(),
@@ -196,34 +196,34 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     },
                 ),
                 file_attrs::Keep::NeedsConfirmation { .. } => {
-                    done(json!({"kept": false}), "not kept")
+                    owner_done(&core, json!({"kept": false}), "not kept")
                 }
             }
         }
         FileCmd::Removable { handle } => {
             let (id, ev) = file_attrs::removable(&mut core, cap, &handle)?;
-            done(
+            owner_done(&core, 
                 json!({"file": id.file.to_string(), "path": id.path, "event": ev.as_str()}),
                 format!("{} {} marked removable", id.file, id.path),
             )
         }
         FileCmd::Restore { handle } => {
             let (id, ev) = file_attrs::restore(&mut core, cap, &handle)?;
-            done(
+            owner_done(&core, 
                 json!({"file": id.file.to_string(), "path": id.path, "event": ev.as_str()}),
                 format!("{} {} restored", id.file, id.path),
             )
         }
         FileCmd::Rename { from, to } => {
             let (id, ev) = file_attrs::rename(&mut core, cap, &from, Path::new(&to))?;
-            done(
+            owner_done(&core, 
                 json!({"file": id.file.to_string(), "path": id.path, "event": ev.as_str()}),
                 format!("{} renamed to {}", id.file, id.path),
             )
         }
         FileCmd::Panels { handle, names } => {
             let ev = file_panels::set(&mut core, cap, &handle, &names)?;
-            done(
+            owner_done(&core, 
                 json!({"version": handle, "panels": names, "event": ev.as_str()}),
                 format!("panels {} set on {handle}", names.join(", ")),
             )

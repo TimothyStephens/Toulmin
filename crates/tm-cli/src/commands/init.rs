@@ -7,7 +7,7 @@ use tm_core::ops::project_init;
 use tm_core::{Dirs, Error};
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, cwd, done};
+use super::{Run, cwd, owner_done};
 use crate::InitArgs;
 
 /// The rename probe's child: this binary, as `tm probe-child` (item 74).
@@ -44,7 +44,7 @@ pub fn run(cap: &OwnerCap, args: &InitArgs) -> Run {
             init.record.display()
         ),
     };
-    done(
+    owner_done(&core, 
         json!({
             "project_id": init.project_id,
             "record": init.record.to_string_lossy(),

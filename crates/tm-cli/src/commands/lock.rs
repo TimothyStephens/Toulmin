@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tm_core::ops::lock;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, done, on_wait, open};
+use super::{Run, done, on_wait, open, owner_done};
 use crate::LockCmd;
 
 pub fn run(cap: &OwnerCap, cmd: LockCmd) -> Run {
@@ -30,7 +30,7 @@ pub fn run(cap: &OwnerCap, cmd: LockCmd) -> Run {
                 ),
                 None => "no lock was held; nothing to break".to_owned(),
             };
-            done(json!({"taken_over": displaced.map(|h| h.to_json())}), text)
+            owner_done(&core, json!({"taken_over": displaced.map(|h| h.to_json())}), text)
         }
     }
 }

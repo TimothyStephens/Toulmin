@@ -58,6 +58,15 @@ pub fn done(json: Value, text: impl Into<String>) -> Run {
     })
 }
 
+/// An owner verb's result (item 83: a verb that writes the record): as
+/// [`done`], with the `possibly agent-issued` note first in the text when a
+/// harness variable is set (5.6; item 72), from this one place for every
+/// owner verb; a read verb prints none.
+pub fn owner_done(core: &Core, json: Value, text: impl Into<String>) -> Run {
+    let note = harness_note(core);
+    done(json, format!("{note}{}", text.into()))
+}
+
 /// A read verb's result: the JSON is the query's result and the text is its
 /// pretty form, so `--json` equals the page's `tm-data` entry (11.20, G9).
 #[allow(

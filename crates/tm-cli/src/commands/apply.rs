@@ -6,7 +6,7 @@ use tm_core::api::EventId;
 use tm_core::ops::apply;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, confirmed, done, open};
+use super::{Run, confirmed, open, owner_done};
 use crate::ApplyArgs;
 
 pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
@@ -23,7 +23,7 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
         std::process::exit(2);
     }
     if lines.is_empty() {
-        return done(
+        return owner_done(&core, 
             json!({"applied": [], "items": lines, "chain_head": plan.chain_head}),
             "the action file holds no items; nothing applied",
         );
@@ -34,7 +34,7 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
         plan.exported_at,
         plan.chain_head
     )) {
-        return done(
+        return owner_done(&core, 
             json!({"applied": [], "items": lines, "chain_head": plan.chain_head, "confirmed": false}),
             "not confirmed; nothing applied",
         );
@@ -45,7 +45,7 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
         lines.len(),
         ids.len()
     );
-    done(
+    owner_done(&core, 
         json!({
             "applied": ids.iter().map(EventId::as_str).collect::<Vec<_>>(),
             "items": lines,

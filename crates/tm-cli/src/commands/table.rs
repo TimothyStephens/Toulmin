@@ -15,7 +15,7 @@ use tm_core::read::checker::{describe_steps, preview_steps};
 use tm_core::read::files::rows_from_spelling;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, done, open, query, str_of};
+use super::{Run, open, owner_done, query, str_of};
 use crate::{FormatArg, SpecialArg, TableCmd};
 
 impl FormatArg {
@@ -81,7 +81,7 @@ pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
                     }
                 }
             }
-            done(
+            owner_done(&core, 
                 json!({
                     "spec": spec,
                     "spec_fingerprint": set.spec_fingerprint.as_str(),
