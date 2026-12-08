@@ -1257,6 +1257,60 @@ fn claim_add_refusals_name_their_codes() {
         head_after_q,
         "the supersede refusal recorded nothing"
     );
+    // 7.2 (review n3): with steps null the final table is one table; cells
+    // citations on two versions are refused with E6002 naming both, and
+    // nothing is recorded. samples.tsv is registered here as F3 with its
+    // keyed spec for the second citation.
+    p.ok(&[
+        "file",
+        "register",
+        "samples.tsv",
+        "--title",
+        "S",
+        "--description",
+        "S",
+    ]);
+    p.ok(&[
+        "table",
+        "spec",
+        "samples.tsv",
+        "--key",
+        "condition,batch",
+        "--types",
+        "sample_id:str,condition:str,batch:int",
+    ]);
+    let head_before_two = std::fs::read_to_string(&head_file).unwrap();
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1#gene_id=G01",
+        "--cited",
+        "F3@v1#condition=treated#batch=2",
+        "--assert",
+        count.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E6002"),
+        "looked for E6002 for cells citations on two versions with steps null; got {obj}"
+    );
+    let msg = obj["message"].as_str().unwrap();
+    assert!(
+        msg.contains("F1@v1") && msg.contains("F3@v1"),
+        "looked for both versions in the message; got {obj}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap(),
+        head_before_two,
+        "the refusal recorded nothing"
+    );
     // Unaffected: a claim with a cells citation and no steps, whose count
     // assertion holds over the one cited row.
     let c = p.json(&[

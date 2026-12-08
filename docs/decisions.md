@@ -2238,3 +2238,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Item 83 was edited first (1af5a80): exit 4 is `E2102`, `E2103`, or an audit whose `integrity` list is not empty, and `E2101` is reported under exit 0 and refuses nothing. `getting-started.md`'s exit table no longer lists a torn tail under exit 4 and says what happens to one; `claims.md` says a `float64` value enters the steps as the shortest decimal that reads back as the same double (11.6), not "exact decimals of the doubles read", and `getting-started.md`'s column-type section says the same; both guides name all six double functions (`log`, `log2`, `log10`, `exp`, `mean`, `median`). The `E2101` arm of `exit_code` in `main.rs` was dropped in 8a0b10a, where m5 changed that function's argument.
 
 **Why.** The review's n2; each is the design's sentence, not the guide's.
+
+## 2026-12-07 P8 (p8-cli) review n3: a steps-null assertion's `cells` citations name one version
+
+**What.** 7.2 and section 9's `claim.add` row were edited first (44bc7e9; `docs/spec/claims.md` mirrors 7.2). With `steps` null the final table is one table (11.8: "its `cells` citation"), so `build_content` refuses a claim with an assertion, `steps` null, and `cells` citations on two versions with `E6002` and a message naming both versions, before any event, at `claim.add` and so at `claim.supersede`; the Checker's `cells_rows`, which took the first citation's table and ignored the other's keys, keeps its guard and is no longer reached by that shape. 11.8 itself is not edited: `docs/spec/checker.md` mirrors it and must not change on this branch, and 7.2 and section 9 carry the rule. `claim_add_refusals_name_their_codes` registers `samples.tsv` with its keyed spec and asserts the refusal, the message naming `F1@v1` and `F3@v1`, and `HEAD` unchanged.
+
+**Why.** The review's n3: a silently chosen table is a decision the design did not make.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.
