@@ -10,9 +10,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tm_fsfacts::probes;
 
-use crate::Result;
 use crate::index::locate::Locality;
 use crate::ops::Core;
+use crate::{Code, FormatError, Result};
 
 /// One probed directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,14 +51,48 @@ pub struct Report {
 }
 
 impl Report {
-    /// Every directory passes its checks.
+    /// Every directory passes its checks: no refusal.
     #[must_use]
     pub fn ok(&self) -> bool {
-        self.dirs.iter().all(|d| match d.role {
-            "record" => {
-                d.writable && d.exclusive_create == Some(true) && d.rename_visible != Some(false)
-            }
-            _ => !d.network && d.writable,
+        self.refusal().is_none()
+    }
+
+    /// Section 9's doctor row: `E2003`, filesystem unsuitable, when a check
+    /// that 2.3 or 3.4 says the doctor refuses fails. 2.3: the record path
+    /// must be writable and support atomic exclusive create and a rename
+    /// visible to a second process; 3.4: the index and stat cache
+    /// directory in use must be local and writable. A probe that did not
+    /// run (`None`) is a warning, not a refusal, as are a network
+    /// filesystem for the record whose probes pass and DuckDB not opening.
+    /// The front end prints the full report and exits with this refusal's
+    /// code.
+    #[must_use]
+    pub fn refusal(&self) -> Option<FormatError> {
+        self.dirs.iter().find_map(|d| {
+            let why = if d.role == "record" {
+                if !d.writable {
+                    Some("is not writable (2.3)")
+                } else if d.exclusive_create == Some(false) {
+                    Some("does not support atomic exclusive create (2.3)")
+                } else if d.rename_visible == Some(false) {
+                    Some("does not make a rename visible to a second process (2.3)")
+                } else {
+                    None
+                }
+            } else if d.network {
+                Some("is on a network filesystem, which 3.4 refuses for the index and the stat cache")
+            } else if !d.writable {
+                Some("is not writable (3.4)")
+            } else {
+                None
+            }?;
+            Some(
+                FormatError::new(
+                    Code::E2003,
+                    format!("the {} directory {} {why}", d.role, d.path.display()),
+                )
+                .with_subject(d.path.to_string_lossy()),
+            )
         })
     }
 
@@ -67,6 +101,7 @@ impl Report {
     pub fn to_json(&self) -> Value {
         json!({
             "ok": self.ok(),
+            "refusal": self.refusal().map(|e| e.to_json()),
             "dirs": self.dirs.iter().map(|d| json!({
                 "role": d.role,
                 "path": d.path.to_string_lossy(),
@@ -140,4 +175,78 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
         duckdb,
         lock_holder,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test")]
+
+    use super::*;
+
+    fn dir(role: &'static str) -> DirReport {
+        DirReport {
+            role,
+            path: std::path::PathBuf::from("/x"),
+            fs_type: None,
+            mount: None,
+            network: false,
+            writable: true,
+            exclusive_create: Some(true),
+            rename_visible: Some(true),
+        }
+    }
+
+    /// Section 9's doctor row (review m6): a failed check that 2.3 or 3.4
+    /// says the doctor refuses is `E2003`; a warning is not.
+    #[test]
+    fn a_refused_check_is_e2003_and_a_warning_is_not() {
+        let clean = Report {
+            dirs: vec![dir("record"), dir("index")],
+            kernel: None,
+            glibc: None,
+            duckdb: None,
+            lock_holder: None,
+        };
+        assert!(
+            clean.refusal().is_none() && clean.ok(),
+            "looked for no refusal on passing probes; got {:?}",
+            clean.refusal()
+        );
+        let mut r = clean.clone();
+        r.dirs[0].rename_visible = Some(false);
+        let e = r.refusal().unwrap();
+        assert_eq!(
+            e.code,
+            Code::E2003,
+            "looked for E2003 for a rename not visible (2.3); got {e}"
+        );
+        assert!(!r.ok(), "a refusal is not ok");
+        let mut r = clean.clone();
+        r.dirs[0].exclusive_create = Some(false);
+        assert_eq!(
+            r.refusal().map(|e| e.code),
+            Some(Code::E2003),
+            "looked for E2003 for no atomic exclusive create"
+        );
+        let mut r = clean.clone();
+        r.dirs[1].network = true;
+        let e = r.refusal().unwrap();
+        assert!(
+            e.code == Code::E2003 && e.message.contains("3.4"),
+            "looked for E2003 citing 3.4 for the index on a network filesystem; got {e}"
+        );
+        let mut r = clean.clone();
+        r.dirs[0].network = true;
+        r.dirs[0].rename_visible = None;
+        assert!(
+            r.refusal().is_none(),
+            "looked for no refusal for a network record whose probes pass, a probe not run, and DuckDB not opening; got {:?}",
+            r.refusal()
+        );
+        assert!(
+            r.to_json()["refusal"].is_null() && clean.to_json()["ok"] == true,
+            "looked for the JSON to carry no refusal; got {}",
+            r.to_json()
+        );
+    }
 }

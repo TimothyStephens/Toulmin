@@ -73,6 +73,9 @@ pub fn render(r: &Report) -> String {
         }
         None => out.push_str("lock: not held\n"),
     }
+    if let Some(e) = r.refusal() {
+        let _ = writeln!(out, "refused: {} {}", e.code, e.message);
+    }
     out.trim_end().to_owned()
 }
 

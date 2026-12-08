@@ -2224,3 +2224,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Ruling 6: a front end that picks a catalog code decides what 11.12 reserves for the catalog's condition ("unknown ref" is not "not a ref"), and `E3007` was not among `claims.list`'s codes.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review m6: `tm doctor` exits with `E2003` when a check it refuses fails (owner ruling 7)
+
+**What.** Section 9's doctor row was edited first (180b2d2); 2.3 and 3.4 keep "refuses". `doctor::Report::refusal` decides, in the Core: `E2003`, filesystem unsuitable, when the record directory is not writable or fails atomic exclusive create or the two-process rename-visibility probe (2.3), or when the index and stat cache directory in use is on a network filesystem or not writable (3.4); `ok()` is its absence and `to_json` carries it as `refusal`. A probe that did not run, a network filesystem for the record whose probes pass, and DuckDB not opening are warnings. `tm doctor` prints its full report, text or JSON (the text gains a `refused:` line), prints the refusal on standard error, and exits with that refusal's code, 1 (item 83); before, it exited 0 whatever it found (the entry of 2026-12-03 "the CLI's gap decisions", whose `tm doctor` bullet this supersedes). `E2003` is the code because its row's condition, filesystem unsuitable, is the condition on both paths, and 11.12's one-condition rule forbids a neighbour's; no code is added. `getting-started.md` says so. A unit test holds each refusal and each warning; a CLI test makes the record directory read-only and asserts exit 1, `refusal.code` `E2003` in the JSON, the code on standard error, and the full text report with its `refused:` line, stopping with a note when the process ignores directory modes (root).
+
+**Why.** Ruling 7: a script and the smoke run read the result from the exit code, and 2.3 and 3.4 say the doctor refuses.
+
+**Unverified in the sandbox.** Both tests link DuckDB.

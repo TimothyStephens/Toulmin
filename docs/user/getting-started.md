@@ -52,7 +52,8 @@ bind the same record with `tm init --attach ~/toulmin-records/cold-stress`.
 
 `tm doctor` checks the record directory (atomic create, rename visibility
 across two processes) and the local cache directory, and reports the
-engine version:
+engine version. It prints its full report either way, and exits 1 with
+`E2003` when a directory is unsuitable:
 
 ```sh
 tm doctor

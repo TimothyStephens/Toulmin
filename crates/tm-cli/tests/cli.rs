@@ -1883,6 +1883,69 @@ fn doctor_reports_the_directories_and_the_engine() {
     assert!(text.contains("record directory"), "{text}");
 }
 
+/// Section 9's doctor row (review m6): a record directory that fails a
+/// check 2.3 says the doctor refuses (here: not writable) is `E2003`,
+/// exit 1, after the full report; `--json` carries the refusal. A process
+/// that ignores directory modes (root) cannot make the record unwritable,
+/// so the test then stops with a note.
+#[test]
+fn doctor_exits_1_with_e2003_when_a_refused_check_fails_and_still_prints_its_report() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let p = Project::initialized();
+    let record = p.tmp.path().join("record");
+    let original = std::fs::metadata(&record).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_mode(0o555);
+    std::fs::set_permissions(&record, read_only).unwrap();
+    if std::fs::File::create(record.join("probe-as-root")).is_ok() {
+        let _ = std::fs::remove_file(record.join("probe-as-root"));
+        std::fs::set_permissions(&record, original).unwrap();
+        eprintln!("skipped: directory modes are ignored here (root), so the record stays writable");
+        return;
+    }
+    let json_run = p.tm().args(["doctor", "--json"]).output().unwrap();
+    let text_run = p.tm().args(["doctor"]).output().unwrap();
+    std::fs::set_permissions(&record, original).unwrap();
+    assert_eq!(
+        json_run.status.code(),
+        Some(1),
+        "looked for exit 1 (E2003's) from tm doctor on a read-only record; got {:?}, stderr {}",
+        json_run.status.code(),
+        String::from_utf8_lossy(&json_run.stderr)
+    );
+    let v: Value = serde_json::from_slice(&json_run.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for the full report as JSON on stdout; got {e}: {}",
+            excerpt(&String::from_utf8_lossy(&json_run.stdout))
+        )
+    });
+    assert_eq!(v["ok"], false, "looked for ok false; got {v}");
+    assert_eq!(
+        v["refusal"]["code"], "E2003",
+        "looked for the refusal in the report; got {v}"
+    );
+    assert_eq!(
+        v["dirs"][0]["writable"], false,
+        "looked for the record directory reported unwritable; got {v}"
+    );
+    assert!(
+        String::from_utf8_lossy(&json_run.stderr).contains("E2003"),
+        "looked for the code on stderr; got {}",
+        String::from_utf8_lossy(&json_run.stderr)
+    );
+    let text = String::from_utf8_lossy(&text_run.stdout);
+    assert!(
+        text_run.status.code() == Some(1)
+            && text.starts_with("doctor: problems found")
+            && text.contains("record directory")
+            && text.contains("refused: E2003"),
+        "looked for exit 1, the full text report, and its refused line; got exit {:?} with {}",
+        text_run.status.code(),
+        excerpt(&text)
+    );
+}
+
 #[test]
 fn lock_status_and_break_without_a_holder() {
     let p = Project::initialized();
