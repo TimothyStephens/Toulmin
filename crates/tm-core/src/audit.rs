@@ -11,8 +11,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use tm_claims::claim::{Content, Kind};
 use tm_formats::canonical;
-use tm_formats::events::{EventType, KnownEvent};
+use tm_formats::events::{Event, EventType, KnownEvent};
 use tm_formats::id::{EventId, id_of};
 use tm_index::Param;
 use tm_owner_cap::OwnerCap;
@@ -20,11 +21,11 @@ use tm_record::{Finding, FindingKind};
 
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
-use crate::ops::{Core, Locked, files, latest_version, owner};
+use crate::ops::{Core, Locked, files, latest_version, owner, read_version};
 use crate::read::Flag;
-use crate::read::claims::{claim_rows, current_verdict, revision_content};
+use crate::read::claims::{claim_rows, current_verdict};
 use crate::read::flags::compute;
-use crate::{Code, Error, FormatError, Result, stat_cache};
+use crate::{Code, Error, FormatError, Result, index, stat_cache};
 
 /// `--since LAST` or `--since <event id>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,6 +420,10 @@ fn rehash_files(
         let Some(latest) = latest else {
             continue;
         };
+        // The baseline is the chain's (section 9's resolve-by-ID rule;
+        // item 80): the index row found the candidate, the
+        // `file.version_added` it names gives the expected fingerprint.
+        let latest = read_version(locked.core, &latest)?;
         if let Some(since_at) = since_at
             && let Some(e) = &entry
             && e.confirmed_at.as_deref().is_some_and(|c| c >= since_at)
@@ -477,10 +482,36 @@ fn rehash_files(
     Ok(files_json)
 }
 
+/// A known event read from the chain by ID through the index's `events`
+/// table (section 9's resolve-by-ID rule): the index names the candidate,
+/// the chain is the baseline.
+///
+/// # Errors
+/// `E2103` when the ID is not on the chain, the position does not hold
+/// it, or the event is opaque; `Error::Index`.
+fn chain_event(core: &mut Core, id: &str, what: &str) -> Result<KnownEvent> {
+    let mut tx = core.index.begin()?;
+    let stored = index::read_event(&mut tx, &core.project.record, id)?;
+    tx.rollback()?;
+    match stored.line.event {
+        Event::Known(k) => Ok(k),
+        Event::Opaque(_) => Err(Error::code(
+            Code::E2103,
+            format!("{id} is opaque; it is not a {what}"),
+        )),
+    }
+}
+
 /// Verdicts: every claim's current revision re-checked and compared with
 /// the stored verdict on `evidence`, `assertion`, `final_rows_hash`, and
-/// `key_map_hash`. Returns the `verdicts` entries of the report (one per
-/// change) and counts the rest.
+/// `key_map_hash`. The index finds the candidates (the `claims` row and
+/// the `verdicts` row of its current revision); the baseline is read from
+/// the chain by event ID (item 80; 5.3's index row: a forged index row
+/// changes no audit result): the stored verdict from the `claim.checked`
+/// the index names, the revision's content from its `claim.added` or
+/// `claim.revised`, and the kind from the claim's `claim.added`. Returns
+/// the `verdicts` entries of the report (one per change) and counts the
+/// rest.
 fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<Value>> {
     let claims = {
         let mut tx = locked.core.tx()?;
@@ -491,29 +522,51 @@ fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<
     let limit = locked.core.settings.rows_per_page();
     let mut verdicts_json = Vec::new();
     for row in &claims {
-        let (content, stored) = {
+        let stored = {
             let mut tx = locked.core.tx()?;
-            let c = revision_content(&mut tx, &row.current_revision)?;
             let v = current_verdict(&mut tx, row)?;
             tx.rollback()?;
-            (c, v)
+            v
         };
         let Some(stored) = stored else {
             continue;
         };
         let revision = EventId::parse(&row.current_revision)
             .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
-        let checked = check(
+        let checked_event = chain_event(locked.core, &stored.event_id, "claim.checked")?;
+        let checked_revision = checked_event.get("revision").and_then(Value::as_str);
+        if checked_revision != Some(row.current_revision.as_str()) {
+            return Err(Error::code(
+                Code::E2103,
+                format!(
+                    "the index files {} as a verdict of revision {}, but the event on the chain checks {}",
+                    stored.event_id,
+                    row.current_revision,
+                    checked_revision.unwrap_or("no revision")
+                ),
+            ));
+        }
+        let stored_body = Value::Object(checked_event.body().clone());
+        let content = Content::from_body(&chain_event(
             locked.core,
-            row.claim_ref,
-            &revision,
-            row.kind,
-            &content,
-            limit,
-        )?;
+            &row.current_revision,
+            "claim.added or claim.revised",
+        )?);
+        let added = chain_event(locked.core, &row.id, "claim.added")?;
+        let kind = added
+            .get("kind")
+            .and_then(Value::as_str)
+            .and_then(Kind::parse)
+            .ok_or_else(|| {
+                Error::code(
+                    Code::E2103,
+                    format!("{} carries no claim kind; it is not a claim.added", row.id),
+                )
+            })?;
+        let checked = check(locked.core, row.claim_ref, &revision, kind, &content, limit)?;
         counts.verdicts_rerun += 1;
         let observed = checked.event.body();
-        let stored_summary = stored.body.as_object().map_or(Value::Null, outcome_summary);
+        let stored_summary = stored_body.as_object().map_or(Value::Null, outcome_summary);
         let observed_summary = outcome_summary(observed);
         if stored_summary != observed_summary {
             counts.verdicts_changed += 1;
@@ -522,7 +575,7 @@ fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<
                 "revision": row.current_revision,
                 "stored": stored_summary,
                 "observed": observed_summary,
-                "cause": cause(&stored.body, observed),
+                "cause": cause(&stored_body, observed),
             }));
         }
     }

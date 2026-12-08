@@ -472,6 +472,79 @@ fn kept_byte_changed() {
     );
 }
 
+/// Section 9's resolve-by-ID rule applied to `tm audit` (item 80; 5.3's
+/// index row; p8-cli review m2): the index finds the candidates and the
+/// baselines are read from the chain, so a forged `verdicts.body` row and
+/// a forged `claim_revisions` row change no audit result. The index's
+/// head stays on the chain, so no rebuild undoes the forgery.
+#[test]
+fn forged_index_rows_do_not_change_the_audit_result() {
+    let mut fx = Fx::with_claims();
+    let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert_eq!(clean.counts.verdicts_changed, 0, "{:?}", clean.counts);
+    let forged = {
+        let mut tx = fx.core.tx().unwrap();
+        let rows = tx
+            .query_rows("SELECT body FROM verdicts WHERE ref = 'C1'", &[])
+            .unwrap();
+        let body = rows
+            .iter()
+            .filter_map(|r| r.text(0))
+            .next_back()
+            .unwrap()
+            .to_owned();
+        assert!(
+            body.contains("\"outcome\":\"holds\""),
+            "looked for C1's stored evidence outcome holds in the index row; got {body}"
+        );
+        let forged_body = body.replacen("\"outcome\":\"holds\"", "\"outcome\":\"fails\"", 1);
+        let n = tx
+            .execute(
+                "UPDATE verdicts SET body = ? WHERE ref = 'C1'",
+                &[tm_index::Param::from(forged_body.as_str())],
+            )
+            .unwrap();
+        // C2's assertion fails on the chain; the forged row asserts a count
+        // of 0, which a re-run from that row would meet differently.
+        let m = tx
+            .execute(
+                "UPDATE claim_revisions SET assertion = ? WHERE ref = 'C2'",
+                &[tm_index::Param::from(
+                    r#"{"assert":1,"kind":"count","op":"eq","expected":{"t":"int","v":"0"}}"#,
+                )],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        (n, m)
+    };
+    assert!(
+        forged.0 >= 1 && forged.1 >= 1,
+        "looked for C1's verdicts rows and C2's claim_revisions row forged; got {forged:?}"
+    );
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert!(
+        report.event.is_some() && report.findings.is_empty(),
+        "the chain is sound, so the audit completes; got findings {:?}",
+        report.findings
+    );
+    assert_eq!(
+        report.counts.verdicts_rerun, 10,
+        "every claim is re-run; {:?}",
+        report.counts
+    );
+    assert_eq!(
+        (report.counts.verdicts_changed, &report.json["verdicts"]),
+        (0, &json!([])),
+        "looked for no verdict change: the stored verdict and the revision come from the chain, not from the forged index rows; got {}",
+        report.json["verdicts"]
+    );
+    assert_eq!(
+        report.counts.mismatches, 0,
+        "no file changed; {:?}",
+        report.counts
+    );
+}
+
 #[test]
 fn verdict_data_changed() {
     let mut fx = Fx::with_claims();
