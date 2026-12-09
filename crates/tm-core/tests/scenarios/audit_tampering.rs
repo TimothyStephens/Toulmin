@@ -545,6 +545,71 @@ fn forged_index_rows_do_not_change_the_audit_result() {
     );
 }
 
+/// Item 80's `--since` confirmation (re-audit r1; owner ruling,
+/// 2026-12-09): the index finds the candidate and the chain confirms it.
+/// An `audits` row forged for an ID that is on no chain is refused with
+/// `E7201`, whether `--since` names it or `LAST` finds it as the newest
+/// row, and the real audit's ID is still accepted.
+#[test]
+fn since_names_an_audit_the_index_alone_holds_is_e7201() {
+    let mut fx = Fx::with_claims();
+    let real = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    let real_id = real
+        .event
+        .clone()
+        .expect("the clean audit records an audit.completed");
+    let forged = EventId::parse(&format!("sha256:{}", "ab".repeat(32))).unwrap();
+    {
+        let mut tx = fx.core.tx().unwrap();
+        let n = tx
+            .execute(
+                "INSERT INTO audits (event_id, at, since, report_hash, counts) VALUES (?, ?, NULL, ?, ?)",
+                &[
+                    tm_index::Param::from(forged.as_str()),
+                    tm_index::Param::from("2999-01-01T00:00:00Z"),
+                    tm_index::Param::from(real_id.as_str()),
+                    tm_index::Param::from(r#"{"files_rehashed":0,"mismatches":0,"open_flags":0,"verdicts_changed":0,"verdicts_rerun":0}"#),
+                ],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(n, 1, "looked for one forged audits row inserted; got {n}");
+    }
+    for (label, since) in [
+        ("--since <forged id>", audit::Since::Event(forged.clone())),
+        ("--since LAST", audit::Since::Last),
+    ] {
+        let args = Args {
+            since: Some(since),
+            out: None,
+        };
+        match audit::audit(&mut fx.core, &fx.cap, &args) {
+            Ok(r) => panic!(
+                "{label}: looked for E7201 for an audit the index alone holds; got a report with since {} and event {:?}",
+                r.json["since"], r.event
+            ),
+            Err(e) => assert_eq!(
+                e.catalog_code(),
+                Some(Code::E7201),
+                "{label}: looked for E7201 for {forged}, an audits row with no event on the chain; got {e}"
+            ),
+        }
+    }
+    let args = Args {
+        since: Some(audit::Since::Event(real_id.clone())),
+        out: None,
+    };
+    let confirmed = audit::audit(&mut fx.core, &fx.cap, &args).unwrap_or_else(|e| {
+        panic!("looked for --since {real_id}, an audit.completed on the chain, accepted; got {e}")
+    });
+    assert_eq!(
+        confirmed.json["since"].as_str(),
+        Some(real_id.as_str()),
+        "looked for the report's since to name the confirmed audit {real_id}; got {}",
+        confirmed.json["since"]
+    );
+}
+
 #[test]
 fn verdict_data_changed() {
     let mut fx = Fx::with_claims();

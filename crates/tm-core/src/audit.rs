@@ -116,35 +116,80 @@ fn finding_json(f: &Finding) -> Value {
 }
 
 /// The audit the `--since` names: `(event_id, at)`.
+///
+/// The index finds the candidate (`LAST` is the newest `audits` row; an
+/// ID is taken as given) and the chain confirms it (item 80; section 9's
+/// resolve-by-ID rule): the event is read by ID and must be an
+/// `audit.completed` on the main chain, and `at` is its envelope's, not
+/// the `audits` row's. The caller holds the lock on a record that
+/// verified, so an ID the index places where the chain holds another
+/// event is an index the chain does not confirm, and refused the same way.
+///
+/// # Errors
+/// `E7201` when the candidate is missing or not confirmed on the chain;
+/// `Error::Index`.
 fn since_audit(core: &mut Core, since: &Since) -> Result<(String, String)> {
-    let mut tx = core.index.begin()?;
-    let rows = match since {
-        Since::Last => tx.query_rows(
-            "SELECT event_id, at FROM audits ORDER BY at DESC, rowid DESC LIMIT 1",
-            &[],
-        )?,
-        Since::Event(id) => tx.query_rows(
-            "SELECT event_id, at FROM audits WHERE event_id = ?",
-            &[Param::from(id.as_str())],
-        )?,
+    let unknown = |what: String| Error::code(Code::E7201, what);
+    let candidate = match since {
+        Since::Last => {
+            let mut tx = core.index.begin()?;
+            let rows = tx.query_rows(
+                "SELECT event_id FROM audits ORDER BY at DESC, rowid DESC LIMIT 1",
+                &[],
+            )?;
+            tx.rollback()?;
+            rows.first()
+                .and_then(|r| r.text(0).map(str::to_owned))
+                .ok_or_else(|| unknown("no audit.completed on the chain yet".to_owned()))?
+        }
+        Since::Event(id) => id.as_str().to_owned(),
     };
-    tx.rollback()?;
-    rows.first()
-        .map(|r| {
-            (
-                r.text(0).unwrap_or_default().to_owned(),
-                r.text(1).unwrap_or_default().to_owned(),
-            )
-        })
-        .ok_or_else(|| {
-            Error::code(
-                Code::E7201,
-                match since {
-                    Since::Last => "no audit.completed on the chain yet".to_owned(),
-                    Since::Event(id) => format!("{id} is not an audit.completed on the chain"),
-                },
-            )
-        })
+    let stored = {
+        let mut tx = core.index.begin()?;
+        let in_events = !tx
+            .query_rows(
+                "SELECT 1 FROM events WHERE id = ?",
+                &[Param::from(candidate.as_str())],
+            )?
+            .is_empty();
+        let stored = if in_events {
+            Some(index::read_event(&mut tx, &core.project.record, &candidate))
+        } else {
+            None
+        };
+        tx.rollback()?;
+        stored
+    };
+    let not_on_chain = |why: &str| {
+        unknown(format!(
+            "{candidate} is not an audit.completed on the chain: {why}"
+        ))
+    };
+    let stored = match stored {
+        None => return Err(not_on_chain("the chain holds no event with that ID")),
+        Some(Err(e)) if e.catalog_code() == Some(Code::E2103) => {
+            return Err(not_on_chain(&e.to_string()));
+        }
+        Some(r) => r?,
+    };
+    let chain = stored.line.envelope.get("chain").and_then(Value::as_str);
+    let is_audit =
+        matches!(&stored.line.event, Event::Known(k) if k.ty() == EventType::AuditCompleted);
+    if !is_audit || chain != Some("main") {
+        return Err(not_on_chain(&format!(
+            "the event is a {} on chain {}",
+            stored.type_name(),
+            chain.unwrap_or("(none)")
+        )));
+    }
+    let at = stored
+        .line
+        .envelope
+        .get("at")
+        .and_then(Value::as_str)
+        .ok_or_else(|| not_on_chain("its envelope has no `at`"))?
+        .to_owned();
+    Ok((candidate, at))
 }
 
 /// Why a re-run verdict differs from the stored one (item 80).
