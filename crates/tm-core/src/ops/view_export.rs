@@ -42,7 +42,9 @@ pub struct Written {
 
 /// Whether a report file under `audit/` still is the report its name says
 /// (item 80): `<hash>.json` is the canonical object whose ID is the hash,
-/// and `<hash>.html` carries that object in its `tm-data` block. A file
+/// and `<hash>.html` carries that object in its `tm-data` block and is,
+/// byte for byte, the page `audit::html` renders from it, so an edit
+/// anywhere in the page (its rendered tables included) is caught. A file
 /// edited in place is not served under the hash.
 fn report_file_verifies(path: &Path) -> bool {
     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -66,7 +68,13 @@ fn report_file_verifies(path: &Path) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(object) else {
         return false;
     };
-    tm_formats::id::id_of(&value).is_ok_and(|id| id.as_str() == format!("sha256:{stem}"))
+    let Ok(id) = tm_formats::id::id_of(&value) else {
+        return false;
+    };
+    if id.as_str() != format!("sha256:{stem}") {
+        return false;
+    }
+    path.extension().is_some_and(|e| e == "json") || text == crate::audit::html(&value, &id)
 }
 
 /// `DIR` is usable: absent, or a directory holding nothing but `audit/`.
@@ -1197,10 +1205,43 @@ mod tests {
             "the index's audit line is headed as the last completed audit",
         );
 
+        // Re-audit t8: the page edited outside its tm-data block (a
+        // rendered heading) still carries the object that hashes to its
+        // name, but is not the page the report renders; it is not copied,
+        // while the untouched JSON is.
+        let record_root = fx.core.project.record.root().to_path_buf();
+        let html_file = record_root.join(&rel);
+        let page = std::fs::read_to_string(&html_file).unwrap();
+        let tampered = page.replacen(
+            "<h2>Verdict changes</h2>",
+            "<h2>Verdict changes</h2><p>none</p>",
+            1,
+        );
+        assert_ne!(
+            tampered,
+            page,
+            "looked for the Verdict changes heading to edit in {}",
+            html_file.display()
+        );
+        std::fs::write(&html_file, &tampered).unwrap();
+        let out = fx.tmp.path().join("review-with-edited-page");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            (&written.audit_copied, &written.audit_skipped),
+            (&vec![rel.replace(".html", ".json")], &vec![rel.clone()]),
+            "looked for the page edited outside tm-data skipped and the JSON copied; got copied {:?} skipped {:?}",
+            written.audit_copied,
+            written.audit_skipped
+        );
+        assert!(
+            !out.join(&rel).exists(),
+            "looked for no {rel} in the export after an edit outside its tm-data block"
+        );
+        std::fs::write(&html_file, &page).unwrap();
+
         // Review n5: the record's report edited in place no longer hashes
         // to its name; neither file is copied, the export records the skip,
         // and the pages say the report is not in this export.
-        let record_root = fx.core.project.record.root().to_path_buf();
         let json_rel = rel.replace(".html", ".json");
         for r in [&rel, &json_rel] {
             let path = record_root.join(r);

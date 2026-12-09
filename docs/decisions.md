@@ -2358,3 +2358,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Re-audit t7.
 
 **Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t8: an audit page edited outside its `tm-data` block is not served under its hash
+
+**What.** `report_file_verifies` (n5) checked only the object in an `audit/<hash>.html`'s `tm-data` block, so a page edited in its rendered tables kept passing and was copied into the export under its hash. For the `.html` it now also requires the file to equal `audit::html(&object, &hash)` byte for byte; the page is deterministic in the object (the workspace's `serde_json` keeps key order, and the `tm-data` block round-trips through `view::script_json`), so a page `tm audit` wrote passes and any other edit fails. The `.json` check is unchanged. The export test edits a heading of the record's page outside the block and asserts the page is skipped and not in the export while the untouched JSON is copied, then restores it before the n5 edits. A report page written by an earlier `tm` whose `audit::html` rendered differently is now skipped too, and the pages then say the report is not in this export (11.20).
+
+**Why.** Re-audit t8: the n5 rule, applied to the whole page.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
