@@ -2014,3 +2014,275 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Owner ruling on the re-audit's N12: not built here, since it is the CLI half's (p8-cli). Section 6 of docs/design/runbook-to-p1.md gains one row: item 83's `claim show REF`, `claim evidence REF`, and `claim citing-rows REF` carry no `--limit`, while section 10 gives the three queries `limit` (default `view.rows_per_page`) and every claim page passes it as an explicit `params.limit` (11.20); the fix is `[--limit N]` on the three verbs, default `view.rows_per_page`, with the G9 parity test passing each `tm-data` entry's `params.limit`, so the test can run with a non-default `view.rows_per_page`. Item 83 is not edited in this branch; the row says it is edited when the verbs are built. No code change.
 
 **Why.** The G9 parity test compares a page's block with the CLI's `--json` for the same query and parameters (11.20); without `--limit` the CLI could only reproduce a page exported under the default setting (the re-audit's N12).
+
+## 2026-12-03 P8 (p8-cli): section 12 and item 83 gain the verbs and flags the read interface needs, written into the design first
+
+**What.** Before any CLI code, section 12 and item 83 are edited for the choices the CLI could not be written without (rule 2 of the P8 brief), each a design edit and no code:
+- `tm table` gains `describe` and `preview --steps FILE`, which item 83 already had and section 12 did not (runbook section 6, "Section 12 lacks `table describe` and `table preview --steps`").
+- `tm report` gains `list`, `reports.list`: section 10 lists the query, the index page calls it (11.20), and G9 says every query in the list has a CLI subcommand, but neither section 12 nor item 83 gave it a verb, so the G9 parity test could not run over the index page's `reports.list` entry. The design did not decide this; it is decided here with the owner's standing rule (G9).
+- `claim show`, `claim evidence`, and `claim citing-rows` take `--limit N`, default `view.rows_per_page` (the runbook section 6 row of 2026-12-02, N12, now done), and `claim list` and `file list` spell out their section 10 filters as flags.
+- `file rows` (and `table preview` without `--steps`) takes `CITED...`: a version handle for a row range (`--start`, 0-based, default 0; `--limit`, default `view.rows_per_page`) or the 11.23 `cells` spelling for rows by key, every argument naming one version, with `--columns COL,...`. Section 10 gives `files.rows` "key values or row range, columns" and no spelling; reusing 11.23's `#<column>=<value>` form adds no second syntax for a key.
+- `status --flags` takes `flags.list`'s two filters (`--name`, `--subject`) and, being a read-interface query, takes no lock and reads nothing in; section 12's row says so.
+- A hidden `probe-child` verb is the rename probe's second process (item 74 said the `tm` binary acts as the probe child at P8 and named no verb).
+- Item 83 states what `--json` prints for a read-interface verb: the query's result, equal to a page's `tm-data` entry for the same query and parameters (11.20, G9).
+
+**Why.** Rule 1 of the brief: the design decides and code follows, so each gap is closed in the design before `tm-cli` exists. `files.bytes` (section 10, owner only) still has no verb: section 12 and item 83 name none, no page calls it, and adding one is not a gap the G9 parity test meets; reported, not built.
+
+## 2026-12-03 P8 (p8-cli): `--cited-keys` is dropped; a `cells` citation with several tuples repeats `--cited`
+
+**What.** 11.23's CLI spelling no longer mentions `--cited-keys`: a `cells` citation with more than one key tuple repeats `--cited HANDLE#<column>=<value>...` once per tuple, and no key-list file exists (`docs/spec/formats.md` mirrored). The runbook section 6 row ("`--cited-keys` is in 11.23 but not item 83, and its file format is undefined") is done by dropping it, the row's second option.
+
+**Why.** Item 83 never listed the flag and nothing else named its format; defining one would add a fifth owner-written file format (steps, assertion, action file, checksum list) for a case the repeated form already covers, and the fixture's ten claims need at most one tuple. A claim over many rows is written with steps, whose key map names the rows (11.17), not with a hand-typed key list.
+
+## 2026-12-03 P8 (p8-cli): three Core additions the CLI needed, made in code and logged here
+
+**What.** `tm-core` gains three things item 83's CLI could not be written without, none of which changes a stored format or a section 9 or 10 result:
+- `tm_core::api`, a module of re-exports (the handles and enumerations the operations and the read interface take, `Registration`, `Compared`, `ReviewOutcome`, `LockHolder`, `SourceKind`, `TypedValue`, `serde_json::Value`, and `tm_fsfacts::probes::rename_probe_child`), plus `Gate` beside `Code` at the crate root. Rule 4 of the P8 brief (4.2 rule 3) has `tm-cli` call no library but `tm-core` and `tm-owner-cap`; without the re-exports the CLI would name `tm-formats`, `tm-files`, `tm-claims`, `tm-record`, and `tm-fsfacts` to spell the Core's own argument types. Nothing is defined in the module.
+- `read::files::rows_from_cli`: `files.rows` from item 83's `CITED...` spelling (a version handle for a row range, the 11.23 `cells` spelling for rows by key), parsed against the version's parse spec. The CLI holds no logic and reads no spec, so the spelling is the Core's to parse; mixing the two forms, or naming two versions, is `E6007` (the whole argument list is one malformed citation of one table's rows).
+- `audit::Report.errors`: one `FormatError` per integrity finding (`E2101`, `E2102`, `E2103`, by `FindingKind::code`) and per hash mismatch (`E3401`, naming the path, the observed and expected fingerprints). Section 9's audit row lists these codes as what the audit reports, and the Verification Plan's error-code test requires every gate A code to be produced by a test; before this, no code constructed `E3401` or `E2101` at all, so the test could never pass. `audit.json`'s shape (item 80) is unchanged; the `tm audit` text prints the errors and its `--json` carries them beside the report.
+
+**Why.** Rule 2 of the brief: a decision the design does not make is logged with the code. None reopens a settled decision; each is the smallest addition that lets the CLI stay thin (rule 4) and the error-code test be true.
+
+**Unverified in the sandbox.** Every `tm-core` test binary links DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): the CLI's gap decisions, made in code (items 83 to 85)
+
+**What.** `crates/tm-cli` (the `tm` binary) is built against the design as edited on 2026-12-03 (240037d, d06d103). Where item 83 said nothing, the code chose, each choice listed here (rule 2 of the P8 brief):
+- Exit codes: 3 for `E2201` (the lock not acquired: a live holder outlived the wait), 4 for `E2101`, `E2102`, `E2103` and for a `tm audit` whose integrity list is not empty (the report is still written and printed), 2 for every usage fault clap or the verb finds (a `--since` that is neither `LAST` nor an event ID; a `--state` or `--kind` value outside its enumeration; a `table spec` whose format cannot be told), 1 for every other refusal. A refusal that is not a catalog error (I/O, SQLite, DuckDB, a template) also exits 1, prints its message on standard error, and prints nothing on standard output: item 83 lists five exit codes and the brief says every exit code comes from that list, so no sixth is added.
+- `--json` on a refused command prints the 11.12 error object on standard output (section 10, for read verbs; applied to every verb so one rule holds) and the message on standard error. A read verb's `--json` is the query's result unchanged (item 83 as edited); an owner verb's `--json` is a small object naming what was written (handles, event IDs, the verdict without its key map, the flags), its shape the CLI's rendering and no record format.
+- The lock: a command waits for a live holder as long as it lives, printing the holder and the time until a takeover is allowed on each poll (3.1's message), and takes over a stale one; `tm lock break` is the one command that gives up on a live holder (`E2201`, exit 3) after one takeover period.
+- `tm apply`: the plan's lines go to standard error, the confirmation is a `y` or `yes` line read from standard input (so a test or a script pipes it), a declined confirmation applies nothing and exits 0 (a successful no-op; no catalog code names it), and an item that sets an override without `--yes-override` is a usage fault (exit 2), unreachable in gate A, whose only action is `claim.review`.
+- `tm file keep` above `keep.warn_mib` asks on standard input before keeping the bytes (5.5's confirmation prompt) and, declined, keeps nothing and exits 0.
+- `tm table spec`: the format is `--format` or the file's extension (`.tsv`, `.tab`; `.csv`; `.parquet`, `.pq`), else a usage fault; the delimiter is `--delimiter` or the format's usual one (tab, comma); `header` is true unless `--no-header`; `nan` and `inf` are `missing` unless given (11.6: a value only when the spec maps them so); `--missing COL:TOKENS` lists tokens for one column and `--missing TOKENS` for every column, the first `:` deciding which when its prefix names a column of `--types`; a `dec` column's `scale` is left to `table.spec`, which measures it (item 47).
+- `tm doctor` exits 0 whatever it finds; its report says `ok` or `problems found` and lists each probe, so a script reads the result, not the exit code.
+- `tm init` and `tm doctor` run item 30a's rename probe with `std::env::current_exe()` as the child, invoked as `tm probe-child` (item 83 as edited).
+- The crate depends on `serde_json` beside `clap`, `mimalloc`, `tm-core`, and `tm-owner-cap`: the Core's results are `serde_json::Value`s and rendering them is the CLI's job; rule 4's "library" is the design's five libraries and shared crates, none of which the CLI names.
+- `mimalloc` is the global allocator, as the P0 spike chose for the musl binary (NFR Portability).
+
+**Why.** Rule 2 of the brief; each choice is the smallest that lets the command be used from a script (exit codes and `--json`) and from a terminal (prompts) without the CLI deciding anything the Core owns.
+
+**Unverified in the sandbox.** `crates/tm-cli/tests/cli.rs` and `tests/error_codes.rs` link DuckDB through the binary; `cargo clippy -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran. `cargo deny check` is not installed here; `deny.toml`'s allow list gains the 22 new lock names (the P0 rule).
+
+## 2026-12-03 P8 (p8-cli): `fixtures/expected.json` is filled from the README's answers; its `verdict` is the two 7.3 outcomes
+
+**What.** Item 82a leaves `expected.json`'s `verdict` member's form unstated (`{"claims":{"<n>":{"verdict","flags"}}}`). It is `{"evidence","assertion"}`, the two outcomes of the recorded `claim.checked` (`assertion` `null` for a qualitative claim, 7.2), and `flags` is the list of 5.6 names open on the claim after `tm claim add`: `promoted, not reviewed` on every claim and `assertion fails` on C2. The file is written from `fixtures/README.md`'s stated answers (nine hold, C2 fails), not from a test's output, as item 82a requires; `register_and_claim.rs` and `tests/cli.rs` assert that the fixture reproduces it. The README's paragraph on the file says so.
+
+**Why.** A claim has two checks and no overall verdict word (11.20); a single `verdict` value would have had to be one of them or an invention.
+
+## 2026-12-03 P8 (p8-cli): the licenses (item 97) are MIT for the code and CC0 1.0 for the specifications
+
+**What.** `LICENSE` is the MIT License, copyright 2026 Timothy Stephens; `docs/spec/LICENSE` dedicates the four specifications to the public domain under CC0 1.0 Universal, by its short notice with the link to the legal code, and says the dedication covers `docs/spec/` alone. Item 97 says "permissive, code" and "public domain dedication" and names neither text; the two chosen are the common ones for each purpose and both are on `deny.toml`'s license allow list. The owner decides the texts; both files are one edit to replace.
+
+**Why.** Item 97 is a P8 item and a repository without a license file ships nothing; the choice is recorded so the owner sees it was made here.
+
+## 2026-12-03 P8 (p8-cli): `tm audit` reports a torn tail its own lock truncated under `E2101`
+
+**What.** `audit::Report.errors` (the entry of 2026-12-03 above) also carries `E2101` when the audit's lock truncated a torn tail beyond `HEAD.offset` at acquisition (`Locked.read_in.torn_tail`, 3.1): the message names the segment, the offset, and the bytes dropped, and the chain carries `chain.torn_tail_truncated` as before. `verify` runs after the truncation, so without this the audit could never report the torn tail section 9's audit row and CUJ 8 say it reports, and no code anywhere constructed `E2101`, which the Verification Plan's error-code test requires of every gate A code. `audit.json` is unchanged; the scenario `audit_tampering::torn_tail_beyond_head_is_truncated_at_lock_time_and_recorded` asserts the code.
+
+**Why.** 11.12's one-condition rule: `E2101`'s row is "torn tail", and a torn tail found and truncated by the audit's own lock is that condition, reported rather than refused, as 3.1 has it.
+
+## 2026-12-03 P8 (p8-cli): `tm audit` verifies before the lock and stops with its report on any finding but a torn tail (owner ruling 1)
+
+**What.** `audit::audit` runs `Record::verify` first, read-only and before `Core::lock`. A finding other than `torn_tail_beyond_head` ends the audit there: `audit.json` and `audit.html` are written with `integrity` naming each finding and its code (`E2101`, `E2102`, `E2103` by `FindingKind::code`; the entry gains `"code"`), `files`, `verdicts`, and `open` empty, `Report.event` is `None` (no `audit.completed`), `Report.errors` carries one error per finding, and `tm audit` exits 4 and says no lock was taken. With a clean record, or a torn tail alone, the audit takes the lock (which truncates the tail, 3.1), verifies again under it (a finding there stops it the same way, the lock released with its queued events as their own batch, item 75), and runs as before; the truncated tail is reported under `E2101` as the entry of 2026-12-03 above has it. Section 9's audit row, item 80, and item 82 were edited first (ab99a79). Every `audit_tampering.rs` case now asserts the report names it with its code, that `HEAD` is byte-for-byte as the tamper left it (a lock would rewrite its epoch), and that no event was recorded; `head_offset_mismatch` included; no case accepts a refusal. The CLI's exit 4 test asserts the report path exists and `event` is null.
+
+**Why.** The previous build let `tm audit`'s own lock and index catch-up refuse with `E2103` before the report was written, so three item 41 cases were met by a refusal and `head_offset_mismatch` always was; CUJ 8 and the Verification Plan's record row want each case reported by name. Verification needs no lock (it reads committed bytes and `HEAD`), and writing `audit.completed` onto a record whose chain or kept objects failed verification would put an event on a record the audit has just declared untrusted. A torn tail is excluded because 3.1 defines it as uncommitted bytes the next lock truncates, which a concurrent writer can leave at any moment, so a read-only pass that stopped on it would refuse a healthy record.
+
+**Unverified in the sandbox.** Every `tm-core` test binary links DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings`, `cargo check --workspace --all-targets --locked`, and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): no gate A code is exempt from the error-code diff; `E2003` and `E2008` are produced by tests (owner ruling 2)
+
+**What.** The host's first run of the error-code diff named 25 of 58 gate A codes as never produced. The cause was not 25 gaps: `cargo test --workspace` stops at the first failing test binary, and the `tm-cli` and scenario failures left `tm-core`, `tm-files`, `tm-formats`, and `tm-record` unrun, so their codes never reached the log. The Verification Plan's Error codes row (9032fa3) and both `cargo test --workspace` steps of `ci.yml` now run with `--no-fail-fast`. Two codes had no test or CLI path at all: `E2003`, filesystem unsuitable, is produced by a `tm-core` unit test that runs item 74's `check_record_filesystem` with `false` as the rename probe's child, the probe's failure the row names; `E2008`, a record whose `format` is above this binary's, was already produced by `tm-record`'s and item 73's unit tests and gains a CLI test that raises `record.json`'s `format`, reads through `tm settings show`, and is refused on `tm settings set`. `error_codes.rs` holds no exemption list; the row says one would be read from the row itself were a code ever to need a CI job.
+
+**Why.** Ruling 2: no code is exempt silently. `tm init` on the CI NFS loopback export would not produce `E2003`: NFSv4 supports exclusive create and a rename on one client is visible to that client's second process, so both probes pass there and the owner's first option (the NFS job's log) would have fed nothing; a unit test that makes the probe fail is the one producer that runs on every host.
+
+**Unverified in the sandbox.** Both tests link DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): `settings.show` returns the effective value; the index page marks a defaulted one (owner ruling 1)
+
+**What.** Section 10's `settings.show` row and 11.20's `index.html` row were edited first (0e237f1). `Settings::show` already returned the effective value (`Settings::get`: the stored value, else the 11.19 default, else `null`) with `set_by` `null` while unset; it is unchanged. The index page's rendering changes: a defaulted value is followed by ` (default)`, `unset` is shown only for a `null` value, a missing default reads `none` (it read `unset`), and the set-by cell is blank when no event set the key (it read `default`). The export test asserts the `settings.show` entry and both rendered rows (`view.rows_per_page`, `keep.budget_mib`); `settings_show_set_and_unset` asserts the default and a `null` `set_by` before the set, the set value and its event after, the default again after the unset, and `null` throughout for a key with no default. The CLI's `--json` is `settings_show` unchanged, so it still equals the page's `tm-data` entry.
+
+**Why.** The P7 page code and the P8 CLI test both read a `null` `value` as "unset" while the Core returned the default; the design said neither. The owner ruled for the effective value: a reader of the index page wants the value in force, and `set_by` already tells whether an event set it.
+
+**Unverified in the sandbox.** The export test and the CLI test link DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): `tm audit` opens without the index catch-up and resolves `--since` under the lock (owner ruling 2)
+
+**What.** The path from `tm-cli`'s `main` to `audit::audit` was read: `commands::audit::run` → `commands::open` → `Core::open` → `Project::open` (reads `.toulmin/project.json`, the binding, and `record.json`, none of them the chain) → `Core::with_project` → `index::open` (`PRAGMA integrity_check`) → `index::sync(NotHeld)`, which reads `HEAD` and checks that the last folded event is still at its recorded position; a tamper that shifts offsets (a removed line, a changed length) fails that check and triggers a rebuild, which replays the chain, and the scan surfaces the short batch as `E2103`, so `Core::open` refused before the audit's verification. Section 9's audit row and item 80 were edited first (e6d1994). `Core::open_unsynced` skips that catch-up; `tm audit` (not `tm audit last`, a read of the index) opens with it, verifies, and, on a record that verified, takes the lock, which brings the index to the head (`Locked::new`), reloads the settings, and resolves `--since` there, so `E7201` is raised only on a record that verified and a stopped audit's report carries `since` `null`. The lock options (heartbeat, takeover) are read from the settings the index held before the lock, as every command reads them before it holds the lock. A CLI test removes a line from a segment, runs `tm audit --out DIR`, and asserts exit 4, the report under `DIR/audit/` naming `segment_line_removed` with `E2103` in the JSON and on the page, `files` and `verdicts` empty, `HEAD` and the segment byte-for-byte as the tamper left them.
+
+**Why.** Ruling 2: nothing that needs a sound chain runs before the verification. Every other command wants the open-time catch-up (it serves reads from the index); the audit is the one command whose job is to say whether the chain is sound, so it must not depend on folding it first.
+
+**Unverified in the sandbox.** The CLI test links DuckDB; `cargo clippy -p tm-core -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): a setting reads as its effective value for every reader; after an unset exactly as never set (owner ruling, item 1)
+
+**What.** Section 10's `settings.show` row and 11.19 were edited first (96fb058). `Settings::load` kept the row `settings.unset` leaves (11.17: `value` `NULL` beside the unset event) as a found key, so `Settings::get` returned `None` for it instead of falling through to the 11.19 default, and `set_by` returned the unset event; `settings.show` then read `value` `null` with `set_by` the unset event, which the host's `settings_show_set_and_unset` run showed. Every other reader of a setting goes through the typed accessors (`int`, `u64_or`, `bool_or`, `str`, `list`), and each carries a fallback equal to its row's 11.19 default (`rows_per_page` 500, `hashing.inline_threshold` 64, `hashing.threads` 1, `hashing.bandwidth_mib` 0, `hashing.trust_ctime` true, `lock.heartbeat_seconds` 5, `lock.takeover_seconds` 300, `checker.memory_limit_mib` 2048, `checker.call_seconds` 30, `manifest.ignore` and `harness.env_vars` their default lists), so after an unset each used the right value by that fallback and none failed; `keep.budget_mib` and `checker.temp_directory` have no default and read as unset either way. `load` now takes only rows that hold a typed value, so an unset key is absent from `Settings` and every reader, `settings.show` and `settings.changed`'s `previous` included, sees it as never set. A unit test loads a set row and an unset row from the `settings` table and asserts each reader; `view_export.rs` exports the view with `view.rows_per_page` at 1 and again after the unset and asserts the claim page's cap text and query limits, the index page's settings row, and the embedded `settings.show` entry read the default with no `set_by`.
+
+**Why.** Ruling: after an unset the value is the 11.19 default and `set_by` is null, exactly as for a key never set, for every reader. The per-reader fallbacks hid the bug everywhere but `settings.show`; the one fix in the loader removes the dependence on them staying equal to the table.
+
+**Unverified in the sandbox.** Both tests link DuckDB; `cargo clippy -p tm-core --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): the CLI audit test edits the table a claim cites by key; the fixture keeps no bytes (item 2)
+
+**What.** `audit_reports_zero_differences_twice_and_audit_last_reads_it_back` edited `de.tsv` alone and looked for a verdict changed by data. No registered file of the fixture has kept bytes: `Project::fixture()` (and the scenarios' `Fx::with_claims`) runs no `tm file keep`, and `claim.add` keeps nothing (6.2: the first promotion citing a version, or `tm file keep`, keeps it). `de.tsv` (`F1@v1`) is cited whole by C1 to C6, with steps, and 7.3's whole-file cell for "disk differs" holds against the pinned version; the assertion is re-run on the pinned version, which the Checker reads from the parse cache (item 48, keyed by the version's fingerprint and the spec's; 11.17 and section 10 name the cache as what `claims.evidence` recomputes from, and item 80 names a changed parse cache as a `data changed` cause), so no verdict changes and the mismatch is reported under `E3401` with the six dependents. For a `cells` claim on a file whose bytes are not kept and whose disk content differs, 7.3's cell is `not checkable` plus the flag: the audit records `evidence` `not_checkable` (the re-hash at check time decides "disk differs"), the assertion still re-run on the pinned version from the parse cache, and the verdict change is reported with cause `data changed`; that is the design's cell, not an old verdict, so nothing in the code changed. The test now edits `de.tsv` and asserts no verdict change and the `E3401` with its dependents, then edits `samples.tsv` (`F2@v1`, cited by key by C10 and whole by C7) and asserts C10 alone changes, with cause `data changed`, `evidence` `holds` to `not_checkable`, and `assertion` `holds`, as the scenario `verdict_data_changed` does.
+
+**Why.** Item 82 as edited (ab99a79) states both halves: a table cited whole changes no verdict and is reported under `E3401`; a table cited by key whose bytes are not kept is the path to `not_checkable` and `data changed`.
+
+**Unverified in the sandbox.** The test links DuckDB; `cargo clippy -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): `tm-files`' fixture test checks `expected.json`'s P8 shape instead of the P3 stub (item 4)
+
+**What.** `fixture_specs_steps_assertions_and_citations_are_well_formed` asserted that each claim's entry in `fixtures/expected.json` is `null`, "a stub until P8". Item 82a says P3 writes the stub and P8 fills it from the README's answers, which this branch did (the entry of 2026-12-03 above, `fixtures/expected.json is filled from the README's answers`), so the fixture is as the design has it at P8 and the test's assertion was the P3 condition. The test now holds each entry to item 82a's shape: `verdict.evidence` an outcome, `verdict.assertion` `null` for a qualitative claim (read from the claim's `--kind`) and an outcome otherwise, `flags` a list of names with `promoted, not reviewed` among them. The fixture is unchanged and passes every other rule the test checks.
+
+**Why.** The fixture must stay well formed under every rule the test checks, and the rule that stopped being true at P8 is the stub, which the design itself retires at P8.
+
+**Unverified in the sandbox.** `crates/tm-files/tests/files.rs` links DuckDB through `tm-duckdb` (the parser); `cargo clippy -p tm-files --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): `E5001` is named in the Verification Plan's Error codes row as not produced by any test; `error_codes.rs` reads the name from the row (owner ruling, item 3)
+
+**What.** The host's error-code diff named `E5001` as the one gate A code never produced. Every `E5001` site was read: `tm-checker`'s engine wrapper (every DuckDB failure: open, register, query with its `checker.call_seconds` interrupt, facts), the result readers (a column of the wrong type), `run.rs`'s guards (engine not open, a translator statement missing, `rank` or `join` or `group` returning a shape the translator never produces, an assertion with `steps` null and no `cells` citation), `table.rs` (a parse-cache batch lacking a spec column or holding the wrong Arrow type; Arrow refusing an encoded batch), and the assertion evaluators (an observed value that does not match the assertion's kind). No claim input makes the Checker itself fail deterministically: the SQL is the translator's over columns the Checker encoded, the time and memory limits are machine-dependent, and the parse cache is keyed by the spec whose columns it is checked against. The one input that reaches an `E5001` without an engine fault is a `quantitative` or `mixed` claim with an assertion, `steps` null, and no `cells` citation (`tm claim add --cited F1@v1 --assert count.json` without `--steps`), which `claim.add`'s kind check accepts and the Checker's `cells_rows` guard refuses with `E5001`, recorded as verdict `error`; 11.8 defines an assertion with `steps` null over its `cells` citation and names no refusal for its absence, so that is a malformed claim and not 7.3's "failure of the checker itself", no test produces the code through it, and the refusal it should meet (`E6002`'s row, a missing required choice, is the neighbour) is left for the owner. The Error codes row (e631686) names `E5001` after "Not produced by any test:" with the reason; `error_codes.rs` reads the codes of that sentence from the design file, fails if a named code is not a gate A catalog code, and excludes the named codes from the diff, holding no list of its own.
+
+**Why.** Ruling: a code no input can reach without injecting a DuckDB fault is named in the row with its reason, read by the test from the row. Injecting an engine fault (a `temp_directory` that cannot be written only matters on a spill; a 1 s limit needs a query slower than DuckDB sorts the fixture) would test the injection, not the Checker.
+
+**Unverified in the sandbox.** `error_codes.rs` links DuckDB through `tm-core`; `cargo clippy -p tm-cli --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): an assertion with `steps` null and no `cells` citation is refused at `claim.add` with `E6002` (owner ruling 1)
+
+**What.** 7.2 and section 9's `claim.add` row were edited first (264f5e2): a `quantitative` or `mixed` claim with an assertion, `steps` null, and no `cells` citation has no table for the assertion to be checked over (11.8 defines a `steps`-null assertion over its `cells` citation) and is refused before any event is recorded, at `claim.add` and so at `claim.supersede`, which builds its replacement through the same function. The code is 11.12's one-condition rule applied to the catalog: `E6002`'s row (docs/errors.md, `crates/tm-formats/src/catalog.rs`) states "missing required choice", 11.8 uses it for "a required member that is absent", and section 9's row already used it for a kind that does not match its inputs; the table the assertion is over is a required choice between `--steps` and a `cells` citation, and it is missing, so no new code was added and docs/errors.md is unchanged. `build_content` in `claim_add.rs` refuses after the citations are parsed, with `field` `null` (11.12: a CLI argument) and a message naming `--steps` as the absent field and the cells spelling as the other choice. The Checker's `cells_rows` guard for the same shape stays. `claim_add_refusals_name_their_codes` asserts: a `quantitative` and a `mixed` claim with `--assert` and no `--steps` on a whole-file citation are refused with `E6002`, `field` `null`, the message naming `--steps`, and the record's `HEAD` unchanged; the same replacement through `claim supersede` is refused the same way with `HEAD` unchanged; a qualitative claim with no assertion is added; a claim with a `cells` citation and no steps is added and its `count` assertion holds over the one cited row.
+
+**Why.** Ruling: the malformed claim is refused at `claim.add`, before any event, under the one-condition rule, with `E6002` if its row states the condition. The row's condition, a missing required choice, is this one.
+
+**Unverified in the sandbox.** The tests link DuckDB; `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-03 P8 (p8-cli): a parse-cache file of another schema is an `E5001` verdict for a claim with steps and an `E3102` refusal for a `cells` claim (owner ruling 2)
+
+**What.** The Verification Plan's Error codes row was edited first (3941b06). The Core's `table_of` (`ops/mod.rs`) loads item 48's cache by the version's and the spec's fingerprints and hands the batch on without a check against the spec; nothing validates the cache's content. Where the batch is first read against its spec decides the code: for a claim with `steps` (C1, de.tsv cited whole) the evidence check hashes the unchanged file and holds, `checker_run` passes the cached batch to the Checker, and `Table::from_arrow` (`tm-checker/src/table.rs`) fails on the first spec column the batch lacks with `E5001`, which `run` records as verdict `error` with the code in `error` and `assertion` `null`, committed as a `claim.checked`; for a `cells` claim (C10, samples.tsv cited by key) the 7.3 pinned test in `claim_check.rs` reads the same batch through `tm_files::parse::key_tuples` before the Checker runs, `typed_rows` fails with `E3102` on the missing column, and `tm claim check` fails with that code, recording nothing. The new CLI test replaces de.tsv's cache file with samples.tsv's (a well-formed Parquet table whose columns are `sample_id`, `condition`, `batch`) and asserts the `E5001` verdict for C1 and the second recorded verdict, then replaces samples.tsv's cache with de.tsv's and asserts the `E3102` refusal for C10 with no new verdict. With `E5001` produced, the row's "Not produced by any test" sentence names none, and the `E5001` reason states where the test produces it and the `cells` fact; `error_codes.rs` reads an empty set from the sentence and is unchanged.
+
+**Why.** Ruling: write the test, report what happens, and move `E5001` out of the unproduced sentence if the Checker records it, or keep the test for the Core's code if the Core catches it first; both happen, by the claim's shape. The cache's validation was not changed. Against items 48 and 80: item 48 keys the cache by the two fingerprints and item 80 names a changed parse cache as a `data changed` cause, so a cache file that no longer holds what its key promises is met at use, by two codes for one condition depending on the citation type, and the Core cannot tell a corrupt cache from a Checker fault; that is reported, not changed.
+
+**Predicted, not run.** The sandbox cannot link DuckDB, so the outcomes above are read from the code, not observed; the test asserts the prediction and the host run decides. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran.
+
+## 2026-12-04 P8 (p8-cli): the error-code diff is `#[ignore]`d and runs as its own CI step after the suites that write the log (owner ruling)
+
+**What.** The Verification Plan's Error codes row was edited first (64a9c00). On the host, `cargo test --workspace --locked --no-fail-fast` with `TM_ERROR_LOG` set failed only in `every_gate_a_code_was_produced`, and the same test passed when run by itself afterwards, with 70 distinct codes in the log. The cause: `cargo test` runs the workspace's test binaries in package order, so `tm-cli`'s `error_codes` binary runs after `tm-checker`, `tm-claims`, and `tm-cli`'s own `cli` suite but before `tm-core`, `tm-duckdb`, `tm-files`, `tm-formats`, `tm-fsfacts`, `tm-index`, `tm-owner-cap`, and `tm-record`, whose unit and conformance tests had not yet appended their codes; the diff read a partial log. The test is now `#[ignore]`d with that reason in the attribute, so the workspace run passes whether or not the variable is set; run with `-- --ignored` it fails when `TM_ERROR_LOG` is unset, when the file does not read, when it is empty, and when a gate A code is missing (before, an unset variable was a quiet return and a missing file read as empty). The `error-codes` CI job sets `TM_ERROR_LOG` for the job, runs every suite as one step, and runs the ignored test as the next step in the same job, with no `continue-on-error` and no event condition; its P8 no-op guard (`exit 0` when `error_codes.rs` is absent) is gone, since the file exists and the guard would have skipped the gate.
+
+**Why.** Ruling: the diff is not part of the workspace run; it is a real gate run after every step that writes the log.
+
+**Unverified in the sandbox.** The test binary links DuckDB, so neither the ignored run nor the workspace run ran here; `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --all --check` ran. The CI job's two-step order is read from the workflow file, not from a run.
+
+## 2026-12-07 P8 (p8-cli) review item 8: the parse cache's trust is fixed on its own branch before gate A acceptance (owner ruling 1)
+
+**What.** The review (`reviews/2026-12-07-p8-cli-design-decisions.md`, M1 and item 8) found that the parse cache is trusted as the pinned table on every path that produces or shows a verdict, with no check against the spec, the pinned bytes, or a recorded hash. The owner chose the review's option 3, all three parts: a schema check at every cache load with a mismatch counted as a miss; the assertion not checkable whenever the pinned bytes are unavailable; `tm audit` re-parsing cited tables from the pinned bytes and reporting a differing cache under a new code. It is built on its own branch before gate A acceptance, not here. Runbook section 6 gains the row naming the review file and the ruling; the parse-cache test and the code it exercises are left as they are, and the entries of 2026-12-03 on item 2 and on the parse-cache ruling stand until that branch supersedes them.
+
+**Why.** Ruling 1: the change is Core-side and alters no stored format, so it does not gate the merge; it gates acceptance, whose exercise is an owner entering claims on registered tables and seeing their verdicts.
+
+## 2026-12-07 P8 (p8-cli) review m4: the harness-variable confirmation is gate B's; gate A prints the label (owner ruling 5)
+
+**What.** D23 reads "a known harness variable triggers confirmation and a label" and assigns no gate. The confirmation's home in the design is the unisolated setup: 2.2's setup 3 ("asks for confirmation on owner actions when a known harness environment variable is set" is the last sentence of the unisolated paragraph), 5.3's row "Agent runs `tm` owner commands directly" (actor "Session, unisolated"), and the gate B design document's scope under Future Improvements ("unisolated sessions and the D23 labels"). Gate A's item 72 names the `src` facts and the label and not the prompt. So it belongs to gate B: item 83 says no owner verb asks and why, runbook section 6 gains the row, and nothing is built.
+
+**Why.** Ruling 5: build it in gate A only if D23 assigns it there; D23 does not, and every sentence that places it puts it beside unisolated sessions, which gate A does not have.
+
+## 2026-12-07 P8 (p8-cli) review n1: `tm-cli`'s README describes the error-code diff as it runs since 4f374a0
+
+**What.** `crates/tm-cli/README.md` said `tests/error_codes.rs` "is skipped unless `TM_ERROR_LOG` is set"; since 4f374a0 it is `#[ignore]`d, fails when the variable is unset, and runs as CI's own step with `-- --ignored`. The README now says that.
+
+**Why.** The sentence described the build before the owner's ruling of 2026-12-04.
+
+## 2026-12-07 P8 (p8-cli) review n4: the override gate moves into the Core when gate B's `draft.promote` arrives
+
+**What.** Runbook section 6 gains the row: `tm apply`'s `--yes-override` gate lives in `commands/apply.rs` and `ops::apply::commit` takes no flag, so another front end could commit an override item; unreachable in gate A, where no item sets an override; gate B moves the check into `ops::apply::commit` (4.2 rule 4) when `draft.promote` arrives. Nothing is built now.
+
+**Why.** The review's n4; a runbook row records the rule 4 debt where the gate B work will find it.
+
+## 2026-12-07 P8 (p8-cli) review m1: a stopped audit's report says which parts ran (owner ruling 2)
+
+**What.** Item 80 was edited first (29fd39c). `audit.json` gains `ran`, `{"verification","rehash","rerun"}`: `verification` is `true` in every report, `rehash` and `rerun` only when the audit took the lock on a record that verified. In a stopped audit `files`, `verdicts`, and `open` are `null`, meaning not run, where before they were `[]` and `{"flags":[],"unreviewed":[]}`, the shape of a clean audit that found nothing; `audit.html` prints "not run: verification found N finding(s)" under Hash mismatches, Verdict changes, Open flags, and Unreviewed claims instead of "none", and its heading line says whether the re-hash and the re-run ran; the `tm audit` text says the same. `audit_names` in `audit_tampering.rs`, the CLI's removed-line test, and the exit 4 test assert the nulls, the `ran` object, and the page's not-run cell; a unit test renders a stopped and a clean report and asserts the page of each. The entry of 2026-12-03 "`tm audit` verifies before the lock and stops with its report on any finding but a torn tail" said the three were empty; this supersedes that sentence.
+
+**Why.** Ruling 2: a reader of `audit.json` or the page must not be able to read a stopped audit as a clean one; only a non-empty `integrity` and an absent event said so before, and the page said "none" three times.
+
+**Unverified in the sandbox.** The scenario and the CLI tests link DuckDB; the unit test is in `tm-core`'s library test binary, which links DuckDB too.
+
+## 2026-12-07 P8 (p8-cli) review m2: `tm audit` reads its baselines from the chain by event ID (owner ruling 3)
+
+**What.** Section 9's audit row and item 80 were edited first (3e2d65f). `recheck_verdicts` read the stored verdict from `verdicts.body` and the revision from `claim_revisions`, and `rehash_files` read the expected fingerprint from `file_versions`, so the one command whose job is validation compared against the index, which 5.3 says owner operations never trust. Now the index finds the candidates (the `claims` row, the `verdicts` row of its current revision, the `file_versions` row of the latest version) and the baseline is read from the chain through `index::read_event` (the `events` table's position, then the Record's read-by-position, which confirms the ID): the stored verdict from the `claim.checked` the index names, which must say it checks the current revision (`E2103` naming both otherwise), the revision's content from its `claim.added` or `claim.revised` through `Content::from_body`, the kind from the claim's `claim.added`, and each file's expected fingerprint from its `file.version_added` through `read_version`. The scenario `forged_index_rows_do_not_change_the_audit_result` forges `verdicts.body` (C1's evidence outcome) and `claim_revisions.assertion` (C2's) and asserts the audit completes with no verdict change and no mismatch. Pre-existing from P7's `audit.rs`; built now, not deferred.
+
+**Why.** Ruling 3: the audit resolves its baseline from the chain by event ID, as section 9's resolve-by-ID rule says. Not changed here: `claim_check`'s evidence step reads each cited version's pinned fingerprint from `file_versions` (`cited_versions`, P7), so a forged fingerprint there shows as a changed verdict, reported and never read as clean; confirming cited versions on the chain in every check is the Core's check path, not the audit's baseline, and is left for the owner.
+
+**Unverified in the sandbox.** The scenario links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review m3: the table spec draft rule is the Core's (owner ruling 4)
+
+**What.** Item 83 and section 9's `table.spec` row were edited first (0d06e7b). `tm table spec`'s draft rule (the format from the extension, `.tsv` and `.tab`, `.csv`, `.parquet` and `.pq`, the default delimiter per format, `header` unless `--no-header`, which column each `--missing` applies to, `nan` and `inf`) lived in `commands/table.rs`; it is a rule about 11.7's document and moves into the Core as `table_spec::draft` over a `Flags` struct holding the flags as parsed, with `table_spec::set_from_flags` running the draft and `set` as the one function the command calls. An extension that tells no format, or a `--types` entry without a colon, is the Core's `E3105`, invalid parse spec, whose message names `--format`; before, it was a usage fault the CLI chose (the entry of 2026-12-03 "the CLI's gap decisions", whose `tm table spec` bullet this supersedes). Two unit tests hold the rule and the refusals; the CLI test asserts `E3105` for `figure.pdf` without `--format`.
+
+**Why.** Ruling 4 and 4.2 rule 3: the command parses, calls one Core function, and renders; a rule about a stored document is not the front end's.
+
+**Unverified in the sandbox.** The unit tests are in `tm-core`'s library test binary and the CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review m5: one rule for a malformed argument (owner ruling 6)
+
+**What.** Item 83 was edited first (94879f6). The CLI constructed `E3007` for a non-handle (`file lineage X`, `claim list --cited X`) and `E6201` for a non-ref or a non-report-handle (`claim show X`, `claim list --report X`), while `--since nonsense`, `--state x`, and `--kind x` were usage faults. Now one rule: a value not of its form is a usage fault, exit 2, with no catalog code, met by `clap`'s value parsers in `main.rs` (`version_handle`, `claim_ref`, `report_handle`, `claim_state`, `claim_kind`, `since`, each over the Core's own `parse`), so the arguments arrive typed, and `version_arg`, `ref_arg`, the `--report` arm, the `--since` arm, and `claim list`'s `usage` are gone; a well-formed handle or ref that names nothing is the Core's `E3007` or `E6201`, and a well-formed `--since` ID that names no audit is `E7201`. `tm-cli` constructs no catalog error. A CLI test runs ten malformed arguments and asserts exit 2 with no error object and no code, and two well-formed unknown ones for the Core's codes. The entry of 2026-12-03 "the CLI's gap decisions" listed the usage faults the verbs found; its three CLI-side catalog constructions are gone.
+
+**Why.** Ruling 6: a front end that picks a catalog code decides what 11.12 reserves for the catalog's condition ("unknown ref" is not "not a ref"), and `E3007` was not among `claims.list`'s codes.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review m6: `tm doctor` exits with `E2003` when a check it refuses fails (owner ruling 7)
+
+**What.** Section 9's doctor row was edited first (180b2d2); 2.3 and 3.4 keep "refuses". `doctor::Report::refusal` decides, in the Core: `E2003`, filesystem unsuitable, when the record directory is not writable or fails atomic exclusive create or the two-process rename-visibility probe (2.3), or when the index and stat cache directory in use is on a network filesystem or not writable (3.4); `ok()` is its absence and `to_json` carries it as `refusal`. A probe that did not run, a network filesystem for the record whose probes pass, and DuckDB not opening are warnings. `tm doctor` prints its full report, text or JSON (the text gains a `refused:` line), prints the refusal on standard error, and exits with that refusal's code, 1 (item 83); before, it exited 0 whatever it found (the entry of 2026-12-03 "the CLI's gap decisions", whose `tm doctor` bullet this supersedes). `E2003` is the code because its row's condition, filesystem unsuitable, is the condition on both paths, and 11.12's one-condition rule forbids a neighbour's; no code is added. `getting-started.md` says so. A unit test holds each refusal and each warning; a CLI test makes the record directory read-only and asserts exit 1, `refusal.code` `E2003` in the JSON, the code on standard error, and the full text report with its `refused:` line, stopping with a note when the process ignores directory modes (root).
+
+**Why.** Ruling 7: a script and the smoke run read the result from the exit code, and 2.3 and 3.4 say the doctor refuses.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n2: three wording slips in the guides, and the unreachable `E2101` exit arm
+
+**What.** Item 83 was edited first (1af5a80): exit 4 is `E2102`, `E2103`, or an audit whose `integrity` list is not empty, and `E2101` is reported under exit 0 and refuses nothing. `getting-started.md`'s exit table no longer lists a torn tail under exit 4 and says what happens to one; `claims.md` says a `float64` value enters the steps as the shortest decimal that reads back as the same double (11.6), not "exact decimals of the doubles read", and `getting-started.md`'s column-type section says the same; both guides name all six double functions (`log`, `log2`, `log10`, `exp`, `mean`, `median`). The `E2101` arm of `exit_code` in `main.rs` was dropped in 8a0b10a, where m5 changed that function's argument.
+
+**Why.** The review's n2; each is the design's sentence, not the guide's.
+
+## 2026-12-07 P8 (p8-cli) review n3: a steps-null assertion's `cells` citations name one version
+
+**What.** 7.2 and section 9's `claim.add` row were edited first (44bc7e9; `docs/spec/claims.md` mirrors 7.2). With `steps` null the final table is one table (11.8: "its `cells` citation"), so `build_content` refuses a claim with an assertion, `steps` null, and `cells` citations on two versions with `E6002` and a message naming both versions, before any event, at `claim.add` and so at `claim.supersede`; the Checker's `cells_rows`, which took the first citation's table and ignored the other's keys, keeps its guard and is no longer reached by that shape. 11.8 itself is not edited: `docs/spec/checker.md` mirrors it and must not change on this branch, and 7.2 and section 9 carry the rule. `claim_add_refusals_name_their_codes` registers `samples.tsv` with its keyed spec and asserts the refusal, the message naming `F1@v1` and `F3@v1`, and `HEAD` unchanged.
+
+**Why.** The review's n3: a silently chosen table is a decision the design did not make.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n5: an audit report edited in place is not served under its hash
+
+**What.** `view.export` copied `<record>/audit/<hash>.json` and `.html` into the export without checking the content against the name. `report_file_verifies` reads the file (the JSON as the object, the HTML's `tm-data` block as the object, item 80) and requires `id_of` to equal `sha256:<stem>`; a file that fails is not copied, `Written.audit_skipped` names it (`tm view` prints a line per skipped file and `--json` lists them), and the pages' link rule uses the same predicate, so they say the report is not in this export rather than link a file the export lacks (11.20). The export test edits both files of a recorded report and asserts nothing is copied, both are skipped, and the audit page says the report is absent.
+
+**Why.** The review's n5: one `id_of` before the copy; a derived report is served under its hash only while it is that report.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n6: the per-reader setting fallbacks are gone
+
+**What.** After 836515e the effective value comes from `Settings::get`, which applies the 11.19 table, so the per-reader fallbacks (`u64_or("view.rows_per_page", 500)` and the rest) were dead for every key with a default and a second copy of the numbers. `u64_or` and `bool_or` are replaced by `u64_of` and `bool_of`, which read `get` and hold no number: a key with a default always reads it, and a key with no default reads 0 or `false` when unset (`keep.budget_mib` is read through `int`, which keeps its `None`). The unit test asserts that every typed reader (`rows_per_page`, `hash_settings`, `rehash_settings`, `lock_options`, `engine_settings`, `keep.warn_mib`) gives the `DEFS` default on empty settings. The entry of 2026-12-03 "a setting reads as its effective value for every reader" described the fallbacks; they no longer exist.
+
+**Why.** The review's n6, its first option: drop them, so the table has no copy to drift from.
+
+**Unverified in the sandbox.** The unit test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n7: the CLI half of the G9 parity test meets a refused entry
+
+**What.** The CLI half's `error` branch was written but the export it read had no refused entry. The comparison is now a function, `parity`, run twice: over the fixture's export, asserting no entry is refused, and over a second export made after `de.tsv` is removed and its parse-cache file dropped, asserting at least one refused entry and every one `E3203` (bytes missing; `claims.evidence` on C1 to C6), each compared with the verb's `--json` error object. The parse-cache lookup the cache test used is a shared helper, `cache_file`.
+
+**Why.** The review's n7, its first option; the Core half already met the case and the CLI half now does too.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n8: `rows_from_spelling`, and `--start` or `--limit` beside the `cells` spelling is a usage fault
+
+**What.** Item 83 was edited first (e8d91c8). `read::files::rows_from_cli` is `rows_from_spelling`, named after the 11.23 spelling it parses and not its first caller, since gate B's agent `query` passes the same spelling. `--start` and `--limit` were accepted and ignored beside the `cells` spelling; `file rows` and `table preview` now refuse them as a usage fault (exit 2, no code) through `commands::range_flags_with_keys`, a check the parser alone can make (a bare handle never holds a `#`), under item 83's one rule for a malformed argument. The CLI's malformed-argument test asserts both verbs.
+
+**Why.** The review's n8: an ignored flag is a silent decision.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-07 P8 (p8-cli) review n9: every owner verb prints the `possibly agent-issued` note from one place
+
+**What.** Item 83 was edited first (adac5ea). The note was printed by `file register`, `claim add`, and `status` and by no other owner verb, while the label is recorded on every one. `commands::owner_done` prints it first in the text output of every owner verb (`init`, `status`, `file register|hash|keep|removable|restore|rename|panels`, `table spec`, `claim add|check|review|update-text|retract|supersede`, `report add`, `apply`, `lock break`, `settings set|unset`), and `tm audit`, which builds its own outcome for exit 4, prints it the same way; the three explicit calls are gone, and no read verb prints it (`report check` and `view` are reads in section 9 and print none). A CLI test runs six owner verbs and six read verbs under `CLAUDECODE` and `AGENTBOX_AGENT` and asserts the note first in each owner verb's output and absent from each read verb's.
+
+**Why.** The review's n9, its first option: 5.6's label is on owner actions, and item 72 says the harness name is shown at the time of the command.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

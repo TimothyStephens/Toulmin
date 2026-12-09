@@ -22,6 +22,7 @@ members = [
     "crates/tm-checker",
     "crates/tm-claims",
     "crates/tm-core",
+    "crates/tm-cli",
 ]
 
 [workspace.package]
@@ -78,6 +79,7 @@ tm-files = { path = "crates/tm-files", version = "=0.1.0" }
 tm-checker = { path = "crates/tm-checker", version = "=0.1.0" }
 tm-claims = { path = "crates/tm-claims", version = "=0.1.0" }
 tm-core = { path = "crates/tm-core", version = "=0.1.0" }
+tm-cli = { path = "crates/tm-cli", version = "=0.1.0" }
 
 # Test and fuzz.
 proptest = "=1.12.0"

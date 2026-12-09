@@ -3,7 +3,8 @@
 //! 6.3 transition; both checksum forms; page counts and panels; the parse
 //! cache; the fold. The fixture's specs, steps, assertions, and citations
 //! are also checked against `tm-formats`, so the ten claims are well formed
-//! before P8 runs them.
+//! before P8 runs them, and `expected.json`'s entry per claim has item
+//! 82a's shape.
 
 #![allow(
     clippy::unwrap_used,
@@ -117,9 +118,48 @@ fn fixture_specs_steps_assertions_and_citations_are_well_formed() {
             .collect();
         assert_eq!(args[0], "--report", "claim {n}");
         assert!(args.contains(&"--kind".to_owned()), "claim {n}");
+        // `expected.json` (item 82a; filled at P8 from the README's answers,
+        // never from a test's output): `{"verdict": {"evidence",
+        // "assertion"}, "flags"}`, the two 7.3 outcomes of the recorded
+        // check, `assertion` null for a qualitative claim (7.2: no system
+        // check beyond evidence), and the 5.6 flag names open after
+        // `tm claim add`, every claim `promoted, not reviewed` until a
+        // review. The scenario and CLI tests assert the fixture reproduces
+        // it; this test holds it to that shape.
+        let kind = args
+            .windows(2)
+            .find(|w| w[0] == "--kind")
+            .map(|w| w[1].as_str())
+            .expect("--kind");
+        let entry = &expected["claims"][n.to_string()];
+        let outcome = |v: &Value| {
+            matches!(
+                v.as_str(),
+                Some("holds" | "fails" | "not_checkable" | "error")
+            )
+        };
         assert!(
-            expected["claims"][n.to_string()].is_null(),
-            "claim {n}: a stub until P8"
+            outcome(&entry["verdict"]["evidence"]),
+            "claim {n}: an evidence outcome; got {entry}"
+        );
+        if kind == "qualitative" {
+            assert!(
+                entry["verdict"]["assertion"].is_null(),
+                "claim {n}: a qualitative claim has no assertion outcome; got {entry}"
+            );
+        } else {
+            assert!(
+                outcome(&entry["verdict"]["assertion"]),
+                "claim {n}: a {kind} claim has an assertion outcome; got {entry}"
+            );
+        }
+        let flags = entry["flags"]
+            .as_array()
+            .unwrap_or_else(|| panic!("claim {n}: flags is a list; got {entry}"));
+        assert!(
+            flags.iter().all(Value::is_string)
+                && flags.iter().any(|f| f == "promoted, not reviewed"),
+            "claim {n}: flag names, `promoted, not reviewed` among them; got {entry}"
         );
         // Citations parse with the cited table's spec.
         let cited: Vec<&String> = args

@@ -375,15 +375,20 @@ fn strings(v: &TypedValue) -> Option<Vec<String>> {
     }
 }
 
-/// The resolved settings: every key's current typed value, from the index
-/// (`settings` table) with 11.19's defaults for the rest.
+/// The resolved settings: every set key's typed value and the event that
+/// set it, from the index (`settings` table), with 11.19's defaults for
+/// the rest. A key `settings.unset` cleared is not here: 11.17 keeps its
+/// row with a `NULL` value beside the unset event, and 11.19 says such a
+/// key reads, for every reader, exactly as one never set.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    values: Vec<(String, Option<TypedValue>, Option<String>)>,
+    values: Vec<(String, TypedValue, Option<String>)>,
 }
 
 impl Settings {
-    /// Read the `settings` table.
+    /// Read the `settings` table: the rows that hold a value. A row whose
+    /// value is `NULL` (after an unset) or does not read as a typed value
+    /// is an unset key.
     ///
     /// # Errors
     /// `Error::Index`.
@@ -392,12 +397,12 @@ impl Settings {
         let mut values = Vec::new();
         for r in rows {
             let key = r.text(0).unwrap_or_default().to_owned();
-            let value = match r.text(1) {
-                Some(text) => {
-                    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-                    TypedValue::from_json(&v, "").ok()
-                }
-                None => None,
+            let Some(text) = r.text(1) else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+            let Ok(value) = TypedValue::from_json(&v, "") else {
+                continue;
             };
             values.push((key, value, r.text(2).map(str::to_owned)));
         }
@@ -415,7 +420,7 @@ impl Settings {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<TypedValue> {
         if let Some((_, v, _)) = self.values.iter().find(|(k, _, _)| k == key) {
-            return v.clone();
+            return Some(v.clone());
         }
         let d = DEFS.iter().find(|d| d.key == key)?;
         default_value(d)
@@ -439,21 +444,23 @@ impl Settings {
         }
     }
 
-    /// An integer setting as `u64`, `fallback` when unset.
+    /// An integer setting as `u64`. [`Settings::get`] supplies the 11.19
+    /// default, so a key with a default always reads a value here and no
+    /// reader keeps a second copy of the table's numbers (review n6); a key
+    /// with no default reads 0 when unset (`keep.budget_mib` is read
+    /// through [`Settings::int`], which keeps the `None`).
     #[must_use]
-    pub fn u64_or(&self, key: &str, fallback: u64) -> u64 {
+    pub fn u64_of(&self, key: &str) -> u64 {
         self.int(key)
             .and_then(|n| u64::try_from(n).ok())
-            .unwrap_or(fallback)
+            .unwrap_or(0)
     }
 
-    /// A boolean setting, `fallback` when unset.
+    /// A boolean setting through [`Settings::get`]; `false` when unset
+    /// with no default.
     #[must_use]
-    pub fn bool_or(&self, key: &str, fallback: bool) -> bool {
-        match self.get(key) {
-            Some(TypedValue::Bool(b)) => b,
-            _ => fallback,
-        }
+    pub fn bool_of(&self, key: &str) -> bool {
+        matches!(self.get(key), Some(TypedValue::Bool(true)))
     }
 
     /// A string setting.
@@ -493,8 +500,8 @@ impl Settings {
     #[must_use]
     pub fn hash_settings(&self) -> tm_fsfacts::hash::HashSettings {
         tm_fsfacts::hash::HashSettings {
-            threads: usize::try_from(self.u64_or("hashing.threads", 1)).unwrap_or(1),
-            bandwidth_mib: self.u64_or("hashing.bandwidth_mib", 0),
+            threads: usize::try_from(self.u64_of("hashing.threads")).unwrap_or(usize::MAX),
+            bandwidth_mib: self.u64_of("hashing.bandwidth_mib"),
         }
     }
 
@@ -502,8 +509,8 @@ impl Settings {
     #[must_use]
     pub fn rehash_settings(&self) -> tm_fsfacts::needs_rehash::RehashSettings {
         tm_fsfacts::needs_rehash::RehashSettings {
-            inline_threshold_mib: self.u64_or("hashing.inline_threshold", 64),
-            trust_ctime: self.bool_or("hashing.trust_ctime", true),
+            inline_threshold_mib: self.u64_of("hashing.inline_threshold"),
+            trust_ctime: self.bool_of("hashing.trust_ctime"),
         }
     }
 
@@ -511,8 +518,8 @@ impl Settings {
     #[must_use]
     pub fn lock_options(&self) -> tm_record::LockOptions {
         tm_record::LockOptions {
-            heartbeat: std::time::Duration::from_secs(self.u64_or("lock.heartbeat_seconds", 5)),
-            takeover: std::time::Duration::from_secs(self.u64_or("lock.takeover_seconds", 300)),
+            heartbeat: std::time::Duration::from_secs(self.u64_of("lock.heartbeat_seconds")),
+            takeover: std::time::Duration::from_secs(self.u64_of("lock.takeover_seconds")),
             ..tm_record::LockOptions::default()
         }
     }
@@ -522,18 +529,18 @@ impl Settings {
     #[must_use]
     pub fn engine_settings(&self, parse_cache_dir: &std::path::Path) -> tm_duckdb::EngineSettings {
         tm_duckdb::EngineSettings {
-            memory_limit_mib: self.u64_or("checker.memory_limit_mib", 2048),
+            memory_limit_mib: self.u64_of("checker.memory_limit_mib"),
             temp_directory: self
                 .str("checker.temp_directory")
                 .unwrap_or_else(|| parse_cache_dir.to_string_lossy().into_owned()),
-            call_seconds: self.u64_or("checker.call_seconds", 30),
+            call_seconds: self.u64_of("checker.call_seconds"),
         }
     }
 
     /// `view.rows_per_page`.
     #[must_use]
     pub fn rows_per_page(&self) -> usize {
-        usize::try_from(self.u64_or("view.rows_per_page", 500)).unwrap_or(500)
+        usize::try_from(self.u64_of("view.rows_per_page")).unwrap_or(usize::MAX)
     }
 
     /// `settings.show`: every key with its value, default, and the event
@@ -651,9 +658,115 @@ mod tests {
         );
         let s = Settings::defaults();
         assert_eq!(s.int("view.rows_per_page"), Some(500));
+        // Review n6: the typed readers hold no numbers of their own; each
+        // reads 11.19's default through `get`.
+        let default_of = |k: &str| -> u64 {
+            match default_value(def(k).unwrap()).unwrap() {
+                TypedValue::Int(n) => u64::try_from(n).unwrap(),
+                other => panic!("{k} has a non-integer default {other:?}"),
+            }
+        };
+        let as_u64 = |n: usize| u64::try_from(n).unwrap();
+        let checks = [
+            ("view.rows_per_page", as_u64(s.rows_per_page())),
+            ("hashing.threads", as_u64(s.hash_settings().threads)),
+            ("hashing.bandwidth_mib", s.hash_settings().bandwidth_mib),
+            (
+                "hashing.inline_threshold",
+                s.rehash_settings().inline_threshold_mib,
+            ),
+            (
+                "lock.heartbeat_seconds",
+                s.lock_options().heartbeat.as_secs(),
+            ),
+            ("lock.takeover_seconds", s.lock_options().takeover.as_secs()),
+            (
+                "checker.memory_limit_mib",
+                s.engine_settings(std::path::Path::new("/tmp"))
+                    .memory_limit_mib,
+            ),
+            (
+                "checker.call_seconds",
+                s.engine_settings(std::path::Path::new("/tmp")).call_seconds,
+            ),
+            ("keep.warn_mib", s.u64_of("keep.warn_mib")),
+        ];
+        for (key, read) in checks {
+            assert_eq!(
+                read,
+                default_of(key),
+                "looked for {key}'s reader to give the DEFS default; got {read}"
+            );
+        }
+        assert!(
+            s.rehash_settings().trust_ctime,
+            "looked for hashing.trust_ctime's default, true"
+        );
+        assert_eq!(s.u64_of("keep.budget_mib"), 0, "no default: 0 when unset");
         assert_eq!(s.int("keep.budget_mib"), None);
         assert_eq!(s.harness_env_vars(), vec!["AGENTBOX_SESSION", "CLAUDECODE"]);
         assert_eq!(s.manifest_ignore().len(), DEFAULT_IGNORE.len());
         assert_eq!(s.show().as_array().unwrap().len(), DEFS.len());
+    }
+
+    /// 11.19 (owner ruling, 2026-12-03): a set key reads its value with the
+    /// event that set it; after an unset the key reads as never set, the
+    /// default with no event, for `get`, the typed readers, and `show`
+    /// alike. `load` reads the rows as 11.17 leaves them: a set key's value
+    /// beside its event, and after an unset a `NULL` value beside the unset
+    /// event.
+    #[test]
+    fn a_set_key_reads_its_value_and_an_unset_one_reads_as_never_set() {
+        let mut fx = crate::testutil::Fixture::init();
+        let row_of = |s: &Settings| {
+            s.show()
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["key"] == "view.rows_per_page")
+                .cloned()
+                .unwrap()
+        };
+        let mut load_after = |sql: &str| -> Settings {
+            let mut tx = fx.core.tx().unwrap();
+            tx.execute(sql, &[]).unwrap();
+            let s = Settings::load(&mut tx).unwrap();
+            tx.commit().unwrap();
+            s
+        };
+        let set = load_after(
+            "INSERT OR REPLACE INTO settings (key, value, event_id) \
+             VALUES ('view.rows_per_page', '{\"t\":\"int\",\"v\":\"3\"}', 'sha256:set')",
+        );
+        assert_eq!(
+            set.get("view.rows_per_page"),
+            Some(TypedValue::Int(3.into()))
+        );
+        assert_eq!(set.rows_per_page(), 3);
+        assert_eq!(set.set_by("view.rows_per_page"), Some("sha256:set"));
+        assert_eq!(row_of(&set)["value"], json!({"t": "int", "v": "3"}));
+        assert_eq!(row_of(&set)["set_by"], "sha256:set");
+        let unset = load_after(
+            "INSERT OR REPLACE INTO settings (key, value, event_id) \
+             VALUES ('view.rows_per_page', NULL, 'sha256:unset')",
+        );
+        assert_eq!(
+            unset.get("view.rows_per_page"),
+            Some(TypedValue::Int(500.into())),
+            "after an unset the effective value is the 11.19 default"
+        );
+        assert_eq!(
+            unset.rows_per_page(),
+            500,
+            "the reader behind every page cap"
+        );
+        assert_eq!(
+            unset.set_by("view.rows_per_page"),
+            None,
+            "the unset event is not a set_by"
+        );
+        assert_eq!(row_of(&unset)["value"], json!({"t": "int", "v": "500"}));
+        assert_eq!(row_of(&unset)["set_by"], Value::Null);
+        assert_eq!(unset.get("keep.budget_mib"), None, "no default: unset");
     }
 }

@@ -1,14 +1,14 @@
 {
   "claims": {
-    "1": null,
-    "2": null,
-    "3": null,
-    "4": null,
-    "5": null,
-    "6": null,
-    "7": null,
-    "8": null,
-    "9": null,
-    "10": null
+    "1": {"verdict": {"evidence": "holds", "assertion": "holds"}, "flags": ["promoted, not reviewed"]},
+    "2": {"verdict": {"evidence": "holds", "assertion": "fails"}, "flags": ["promoted, not reviewed", "assertion fails"]},
+    "3": {"verdict": {"evidence": "holds", "assertion": "holds"}, "flags": ["promoted, not reviewed"]},
+    "4": {"verdict": {"evidence": "holds", "assertion": "holds"}, "flags": ["promoted, not reviewed"]},
+    "5": {"verdict": {"evidence": "holds", "assertion": "holds"}, "flags": ["promoted, not reviewed"]},
+    "6": {"verdict": {"evidence": "holds", "assertion": "holds"}, "flags": ["promoted, not reviewed"]},
+    "7": {"verdict": {"evidence": "holds", "assertion": null}, "flags": ["promoted, not reviewed"]},
+    "8": {"verdict": {"evidence": "holds", "assertion": null}, "flags": ["promoted, not reviewed"]},
+    "9": {"verdict": {"evidence": "holds", "assertion": null}, "flags": ["promoted, not reviewed"]},
+    "10": {"verdict": {"evidence": "holds", "assertion": "holds"}, "flags": ["promoted, not reviewed"]}
   }
 }

@@ -34,6 +34,39 @@ pub struct Written {
     pub pages: Vec<String>,
     /// The last audit's report files copied into `dir/audit/`, if any.
     pub audit_copied: Vec<String>,
+    /// The record's report files not copied because their content no
+    /// longer hashes to the name they would be served under (review n5);
+    /// the pages then say the report is not in this export (11.20).
+    pub audit_skipped: Vec<String>,
+}
+
+/// Whether a report file under `audit/` still is the report its name says
+/// (item 80): `<hash>.json` is the canonical object whose ID is the hash,
+/// and `<hash>.html` carries that object in its `tm-data` block. A file
+/// edited in place is not served under the hash.
+fn report_file_verifies(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let object = if path.extension().is_some_and(|e| e == "json") {
+        text.as_str()
+    } else {
+        let marker = "id=\"tm-data\">";
+        let Some(start) = text.find(marker).map(|i| i + marker.len()) else {
+            return false;
+        };
+        let Some(end) = text[start..].find("</script>").map(|i| start + i) else {
+            return false;
+        };
+        &text[start..end]
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(object) else {
+        return false;
+    };
+    tm_formats::id::id_of(&value).is_ok_and(|id| id.as_str() == format!("sha256:{stem}"))
 }
 
 /// `DIR` is usable: absent, or a directory holding nothing but `audit/`.
@@ -127,6 +160,10 @@ fn copy_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Writte
         if !source.is_file() {
             continue;
         }
+        if !report_file_verifies(&source) {
+            written.audit_skipped.push(rel);
+            continue;
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
@@ -154,6 +191,7 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
         exported_at: export.exported_at.clone(),
         pages: Vec::new(),
         audit_copied: Vec::new(),
+        audit_skipped: Vec::new(),
     };
     write(dir, "static/style.css", STYLE_CSS)?;
     write(dir, "static/actions.js", ACTIONS_JS)?;
@@ -161,7 +199,12 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
     // record does (the copy below brings it over); a page links the
     // report only then (11.20).
     let record_root = core.project.record.root().to_path_buf();
-    let in_export = |rel: &str| dir.join(rel).is_file() || record_root.join(rel).is_file();
+    // A record file is in the export only while it hashes to its name
+    // (review n5): the copy below skips one that does not.
+    let in_export = |rel: &str| {
+        dir.join(rel).is_file()
+            || (record_root.join(rel).is_file() && report_file_verifies(&record_root.join(rel)))
+    };
     let index = pages::index(core, &export, &in_export)?;
     write_page(dir, &index, &mut written)?;
     write_page(dir, &pages::flags_page(core)?, &mut written)?;
@@ -210,7 +253,9 @@ mod tests {
     use tm_claims::reviews::ReviewOutcome;
 
     use super::*;
-    use crate::ops::{claim_add, claim_review, file_register, report_add, table_spec};
+    use crate::ops::{
+        claim_add, claim_review, file_register, report_add, settings_set, table_spec,
+    };
     use crate::read::claims;
     use crate::testutil::Fixture;
     use crate::view::escape;
@@ -384,6 +429,37 @@ mod tests {
                 "{c}"
             );
         }
+        // 11.20's settings table: the effective value, "(default)" on a
+        // defaulted one, "unset" only for a null value, "none" for a
+        // missing default, a blank set-by cell when no event set the key.
+        let rows_per_page = calls
+            .iter()
+            .find(|c| c["query"] == "settings.show")
+            .and_then(|c| c["result"].as_array())
+            .and_then(|a| a.iter().find(|r| r["key"] == "view.rows_per_page"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (&rows_per_page["value"], &rows_per_page["set_by"]),
+            (&json!({"t": "int", "v": "500"}), &Value::Null),
+            "settings.show gives the 11.19 default with set_by null; {rows_per_page}"
+        );
+        assert!(
+            index.contains("<td><code>view.rows_per_page</code></td><td>500 (default)</td><td>500</td><td></td>"),
+            "the index page marks the defaulted value; got {}",
+            index
+                .find("view.rows_per_page")
+                .map_or("(absent)", |i| &index[i..(i + 120).min(index.len())])
+        );
+        assert!(
+            index.contains(
+                "<td><code>keep.budget_mib</code></td><td>unset</td><td>none</td><td></td>"
+            ),
+            "a key with no default and no value reads unset / none; got {}",
+            index
+                .find("keep.budget_mib")
+                .map_or("(absent)", |i| &index[i..(i + 120).min(index.len())])
+        );
         let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
         assert_eq!(queries(&tm_data(&report)), ["reports.spans", "claims.list"]);
         assert_eq!(tm_data(&report)[1]["params"]["report"], "T1");
@@ -500,6 +576,78 @@ mod tests {
         assert!(
             v["key_map_count"].is_null() && v["body"]["key_map"].is_null(),
             "a null key map has a null count; {v}"
+        );
+    }
+
+    /// 11.19 (owner ruling, 2026-12-03): after `settings.unset` the default
+    /// is in force for every reader. The view is exported with
+    /// `view.rows_per_page` set to 1 (C2's two-row filter result is capped)
+    /// and again after the unset: the claim page's cap text and its
+    /// queries' `limit`, the index page's settings row, and the embedded
+    /// `settings.show` entry all read the default, 500, with no `set_by`.
+    #[test]
+    fn the_export_after_an_unset_uses_the_default_limit() {
+        let mut fx = project();
+        settings_set::set(
+            &mut fx.core,
+            &fx.cap,
+            "view.rows_per_page",
+            &["1".to_owned()],
+        )
+        .unwrap();
+        let limits = |page: &str| -> Vec<Value> {
+            tm_data(page)
+                .iter()
+                .filter(|c| {
+                    matches!(
+                        c["query"].as_str(),
+                        Some("claims.show" | "claims.evidence" | "claims.citing_rows")
+                    )
+                })
+                .map(|c| c["params"]["limit"].clone())
+                .collect()
+        };
+        let capped = fx.tmp.path().join("review-capped");
+        export(&mut fx.core, &fx.cap, &capped).unwrap();
+        let c2 = std::fs::read_to_string(capped.join("claims/C2.html")).unwrap();
+        assert!(
+            c2.contains("capped at 1 rows") && c2.contains("(first 1 shown)"),
+            "with the setting at 1 the page says so and caps the filter's two rows; got {}",
+            excerpt(&c2, "capped at")
+        );
+        assert_eq!(limits(&c2), vec![json!(1), json!(1), json!(1)], "{c2}");
+
+        settings_set::unset(&mut fx.core, &fx.cap, "view.rows_per_page").unwrap();
+        let out = fx.tmp.path().join("review-unset");
+        export(&mut fx.core, &fx.cap, &out).unwrap();
+        let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
+        assert!(
+            c2.contains("capped at 500 rows") && !c2.contains("shown)"),
+            "after the unset the default limit is in force and nothing is capped; got {}",
+            excerpt(&c2, "capped at")
+        );
+        assert_eq!(
+            limits(&c2),
+            vec![json!(500), json!(500), json!(500)],
+            "every query of the page takes the default limit; {c2}"
+        );
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(
+            index.contains("<td><code>view.rows_per_page</code></td><td>500 (default)</td><td>500</td><td></td>"),
+            "the index page shows the default as after no set at all; got {}",
+            excerpt(&index, "view.rows_per_page")
+        );
+        let row = tm_data(&index)
+            .iter()
+            .find(|c| c["query"] == "settings.show")
+            .and_then(|c| c["result"].as_array())
+            .and_then(|a| a.iter().find(|r| r["key"] == "view.rows_per_page"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (&row["value"], &row["set_by"]),
+            (&json!({"t": "int", "v": "500"}), &Value::Null),
+            "settings.show after an unset: the default, no event; {row}"
         );
     }
 
@@ -947,6 +1095,10 @@ mod tests {
     /// record, so nothing is copied and the pages show the hash and say the
     /// report is not in this export.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one export per audit report case, each with its assertions"
+    )]
     fn the_audit_report_is_linked_only_when_the_export_holds_it() {
         use crate::audit::{Args as AuditArgs, audit};
 
@@ -1026,6 +1178,48 @@ mod tests {
             &index,
             &format!("<a href=\"{rel}\"><code>{}</code></a>", escape(hash)),
             "the index links the copied report",
+        );
+
+        // Review n5: the record's report edited in place no longer hashes
+        // to its name; neither file is copied, the export records the skip,
+        // and the pages say the report is not in this export.
+        let record_root = fx.core.project.record.root().to_path_buf();
+        let json_rel = rel.replace(".html", ".json");
+        for r in [&rel, &json_rel] {
+            let path = record_root.join(r);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let edited = text.replacen("\"audit\":1", "\"audit\":2", 1);
+            assert_ne!(
+                edited,
+                text,
+                "looked for \"audit\":1 to edit in {}",
+                path.display()
+            );
+            std::fs::write(&path, edited).unwrap();
+        }
+        let out = fx.tmp.path().join("review-with-edited-report");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            (&written.audit_copied, &written.audit_skipped),
+            (&Vec::<String>::new(), &vec![rel.clone(), json_rel.clone()]),
+            "looked for both edited files skipped and none copied; got copied {:?} skipped {:?}",
+            written.audit_copied,
+            written.audit_skipped
+        );
+        assert!(
+            !out.join(&rel).exists() && !out.join(&json_rel).exists(),
+            "an edited report is not served under its hash"
+        );
+        let audit_page = std::fs::read_to_string(out.join("audit.html")).unwrap();
+        has(
+            &audit_page,
+            "the report is not in this export",
+            "the audit page says the edited report is absent",
+        );
+        lacks(
+            &audit_page,
+            &format!("href=\"{rel}\""),
+            "the audit page links no file the export lacks",
         );
     }
 

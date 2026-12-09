@@ -32,8 +32,29 @@ pub mod view;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub use tm_formats::errors::Gate;
 pub use tm_formats::{Code, Error as FormatError};
 pub use tm_owner_cap::OwnerCap;
+
+/// The types a front end names to call the Core and nothing else (4.2 rule
+/// 3, "front ends only call the Core"; item 83's rule that `tm-cli` depends
+/// on no library): the handles and enumerations the operations and the
+/// read interface take, the lock holder a waiting command is told about,
+/// and the rename probe's child half, which `tm init` and `tm doctor` run
+/// with the `tm` binary itself (item 74). Re-exports only; nothing is
+/// defined here.
+pub mod api {
+    pub use serde_json::Value;
+    pub use tm_claims::claim::{Kind, State};
+    pub use tm_claims::reviews::ReviewOutcome;
+    pub use tm_files::checksum::Compared;
+    pub use tm_files::{Level, Registration};
+    pub use tm_formats::envelope::SourceKind;
+    pub use tm_formats::id::{ClaimRef, EventId, FileHandle, ReportHandle, VersionHandle};
+    pub use tm_formats::typed_value::TypedValue;
+    pub use tm_fsfacts::probes::rename_probe_child;
+    pub use tm_record::LockHolder;
+}
 
 pub use crate::ops::Core;
 pub use crate::project::{Dirs, Project};

@@ -1,0 +1,2706 @@
+//! End to end over `fixtures/` with `assert_cmd` (item 86): one test per
+//! command in item 83 that has a reachable gate A path, one per exit code,
+//! and the CLI half of the G9 parity test: every `tm-data` entry of the
+//! static view against the verb's `--json` for the same query and
+//! parameters (11.20). Every test links DuckDB through the binary, so the
+//! suite runs on the host.
+//!
+//! Every command the user docs show (`docs/user/getting-started.md`,
+//! `docs/user/claims.md`) is run here or by `scripts/ci/smoke.sh`; the
+//! fixture project is built with the same commands the docs show.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::doc_markdown,
+    reason = "a test harness: panics report what was looked for"
+)]
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use assert_cmd::Command;
+use serde_json::{Value, json};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
+
+/// One project: a repository under a temporary directory, with its record,
+/// config, and cache beside it, so every `tm` resolves them through the
+/// environment the test sets.
+struct Project {
+    tmp: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+impl Project {
+    /// A repository holding a copy of the fixture, with `.git`, not yet
+    /// initialized.
+    fn empty() -> Project {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        copy_tree(Path::new(FIXTURES), &repo);
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for d in ["home", "config", "cache"] {
+            std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        Project { tmp, repo }
+    }
+
+    /// After `tm init --record`.
+    fn initialized() -> Project {
+        let p = Project::empty();
+        let record = p.tmp.path().join("record");
+        p.ok(&["init", "--record", record.to_str().unwrap()]);
+        p
+    }
+
+    /// The fixture project (item 82a): the five files registered in order,
+    /// the three parse specs, the panels, the report, and the ten claims,
+    /// each through the command the user docs show.
+    fn fixture() -> Project {
+        let p = Project::initialized();
+        p.ok(&[
+            "file",
+            "register",
+            "de.tsv",
+            "--title",
+            "Differential expression, cold stress",
+            "--description",
+            "Per-gene log2 fold change, adjusted p-value, and base mean",
+            "--source",
+            "fixture",
+        ]);
+        p.ok(&[
+            "file",
+            "register",
+            "samples.tsv",
+            "--title",
+            "Sample sheet",
+            "--description",
+            "Six samples, two conditions, three batches",
+        ]);
+        p.ok(&[
+            "file",
+            "register",
+            "counts.tsv",
+            "--title",
+            "Raw counts",
+            "--description",
+            "Integer counts per gene and sample",
+        ]);
+        p.ok(&[
+            "file",
+            "register",
+            "figure.pdf",
+            "--title",
+            "Figure 1",
+            "--description",
+            "Two pages of plots",
+        ]);
+        p.ok(&[
+            "file",
+            "register",
+            "figure.png",
+            "--title",
+            "Figure 1 panels",
+            "--description",
+            "Panels A and B",
+        ]);
+        p.ok(&[
+            "table",
+            "spec",
+            "de.tsv",
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+            "--missing",
+            "padj:NA",
+        ]);
+        p.ok(&[
+            "table",
+            "spec",
+            "samples.tsv",
+            "--key",
+            "condition,batch",
+            "--types",
+            "sample_id:str,condition:str,batch:int",
+        ]);
+        p.ok(&[
+            "table",
+            "spec",
+            "counts.tsv",
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:str,S1:int,S2:int,S3:int,S4:int,S5:int,S6:int",
+        ]);
+        p.ok(&["file", "panels", "F5", "A", "B"]);
+        p.ok(&["report", "add", "report.md"]);
+        for n in 1..=10 {
+            let args = p.claim_args(n);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut full = vec!["claim", "add"];
+            full.extend(refs);
+            p.ok(&full);
+        }
+        p
+    }
+
+    /// `claims/<n>/args.txt`, one argument per line (item 82a), the
+    /// `--steps` and `--assert` files named under their claim directory.
+    fn claim_args(&self, n: u32) -> Vec<String> {
+        let dir = format!("claims/{n}");
+        let text = std::fs::read_to_string(self.repo.join(&dir).join("args.txt")).unwrap();
+        let mut out = Vec::new();
+        let mut prev = "";
+        for line in text.lines() {
+            let v = if matches!(prev, "--steps" | "--assert") {
+                format!("{dir}/{line}")
+            } else {
+                line.to_owned()
+            };
+            out.push(v);
+            prev = line;
+        }
+        out
+    }
+
+    /// A `tm` command in the repository with the test's environment.
+    fn tm(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tm"));
+        c.current_dir(&self.repo)
+            .env("HOME", self.tmp.path().join("home"))
+            .env("XDG_CONFIG_HOME", self.tmp.path().join("config"))
+            .env("XDG_CACHE_HOME", self.tmp.path().join("cache"))
+            .env_remove("AGENTBOX_SESSION")
+            .env_remove("AGENTBOX_AGENT")
+            .env_remove("CLAUDECODE");
+        c
+    }
+
+    /// Run and require success; the standard output. A failure prints the
+    /// command, its exit code, its standard error, and the start of its
+    /// standard output, so a host run reads without the source.
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.tm().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "looked for exit 0 from `tm {}`; got exit {} with stderr: {}\nstdout: {}",
+            args.join(" "),
+            out.status
+                .code()
+                .map_or("none (signal)".to_owned(), |c| c.to_string()),
+            String::from_utf8_lossy(&out.stderr).trim_end(),
+            excerpt(&String::from_utf8_lossy(&out.stdout))
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Run with `--json` and require success; the parsed output.
+    fn json(&self, args: &[&str]) -> Value {
+        let mut full = args.to_vec();
+        full.push("--json");
+        let text = self.ok(&full);
+        serde_json::from_str(&text).unwrap_or_else(|e| {
+            panic!(
+                "looked for JSON from tm {}; got {e}: {}",
+                full.join(" "),
+                excerpt(&text)
+            )
+        })
+    }
+
+    /// Run with `--json`, require failure, and return the exit code and the
+    /// 11.12 error object printed on standard output.
+    fn refused(&self, args: &[&str]) -> (i32, Value) {
+        let mut full = args.to_vec();
+        full.push("--json");
+        let out = self.tm().args(&full).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "looked for a refusal from tm {}; it exited 0 with {}",
+            full.join(" "),
+            excerpt(&String::from_utf8_lossy(&out.stdout))
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        let obj: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+            panic!(
+                "looked for the 11.12 error object on stdout from `tm {}`; got exit {} with stdout: {}\nstderr: {}",
+                full.join(" "),
+                out.status
+                    .code()
+                    .map_or("none (signal)".to_owned(), |c| c.to_string()),
+                excerpt(&text),
+                String::from_utf8_lossy(&out.stderr).trim_end()
+            )
+        });
+        (out.status.code().unwrap_or(-1), obj)
+    }
+
+    /// The code of a refusal, asserting exit 1.
+    fn code(&self, args: &[&str]) -> String {
+        let (exit, obj) = self.refused(args);
+        assert_eq!(
+            exit,
+            1,
+            "looked for exit 1 (a catalog error) from tm {}; got {exit} with {obj}",
+            args.join(" ")
+        );
+        obj["code"].as_str().unwrap().to_owned()
+    }
+}
+
+/// A short excerpt of a text for a failure message.
+fn excerpt(text: &str) -> String {
+    let t: String = text.chars().take(240).collect();
+    if t.len() < text.len() {
+        format!("{t}...")
+    } else {
+        t
+    }
+}
+
+/// The parse-cache file of a registered table (item 48: under the file's
+/// fingerprint, named by the spec's), found by hashing the file on disk.
+fn cache_file(p: &Project, table: &str) -> PathBuf {
+    let fingerprint = sha256_hex(&p.repo.join(table));
+    let mut found: Vec<PathBuf> = walk(&p.tmp.path().join("cache"))
+        .into_iter()
+        .filter(|f| {
+            f.extension().is_some_and(|e| e == "parquet")
+                && f.parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == fingerprint.as_str())
+        })
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "looked for one parse-cache file for {table}; got {found:?}"
+    );
+    found.pop().unwrap()
+}
+
+/// The fixture project built once for the read-only tests (its temporary
+/// directory lives for the whole test process).
+fn shared() -> &'static Project {
+    static SHARED: OnceLock<Project> = OnceLock::new();
+    SHARED.get_or_init(Project::fixture)
+}
+
+/// A page's `tm-data` block.
+fn tm_data(html: &str) -> Vec<Value> {
+    let marker = "id=\"tm-data\">";
+    let start = html.find(marker).unwrap() + marker.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    serde_json::from_str(&html[start..end]).unwrap()
+}
+
+/// A page's `tm-review` block.
+fn tm_review(html: &str) -> Value {
+    let marker = "id=\"tm-review\">";
+    let start = html.find(marker).unwrap() + marker.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    serde_json::from_str(&html[start..end]).unwrap()
+}
+
+// ------------------------------------------------------------------ init
+
+#[test]
+fn init_creates_the_record_and_refuses_a_second_init_and_a_non_repository() {
+    let p = Project::empty();
+    let record = p.tmp.path().join("record");
+    let v = p.json(&["init", "--record", record.to_str().unwrap()]);
+    assert!(
+        v["project_id"].as_str().unwrap().starts_with("p-"),
+        "looked for a p- project id; got {v}"
+    );
+    assert_eq!(
+        v["rename_probe"], true,
+        "the rename probe ran with tm as its child; {v}"
+    );
+    assert!(p.repo.join(".toulmin/project.json").is_file());
+    assert_eq!(
+        p.code(&["init", "--record", record.to_str().unwrap()]),
+        "E2011"
+    );
+    let other = p.tmp.path().join("record2");
+    assert_eq!(
+        p.code(&["init", "--record", other.to_str().unwrap()]),
+        "E2011"
+    );
+
+    // Not a git repository: E2009.
+    let bare = Project::empty();
+    std::fs::remove_dir_all(bare.repo.join(".git")).unwrap();
+    let rec = bare.tmp.path().join("record");
+    assert_eq!(
+        bare.code(&["init", "--record", rec.to_str().unwrap()]),
+        "E2009"
+    );
+
+    // A record path inside the repository: E2002.
+    let inside = Project::empty();
+    let rec = inside.repo.join("record");
+    assert_eq!(
+        inside.code(&["init", "--record", rec.to_str().unwrap()]),
+        "E2002"
+    );
+
+    // A config directory that cannot be written: the binding fails, E2006
+    // (skipped as root, who can write anywhere).
+    let unwritable = Project::empty();
+    let config = unwritable.tmp.path().join("config");
+    let mut perms = std::fs::metadata(&config).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o500);
+    std::fs::set_permissions(&config, perms).unwrap();
+    let probe = std::fs::write(config.join("probe"), "x").is_err();
+    if probe {
+        let rec = unwritable.tmp.path().join("record");
+        assert_eq!(
+            unwritable.code(&["init", "--record", rec.to_str().unwrap()]),
+            "E2006"
+        );
+    }
+    let mut perms = std::fs::metadata(&config).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
+    std::fs::set_permissions(&config, perms).unwrap();
+}
+
+#[test]
+fn init_attach_binds_a_second_checkout_to_the_record() {
+    let p = Project::initialized();
+    let record = p.tmp.path().join("record");
+    let second = p.tmp.path().join("repo2");
+    copy_tree(&p.repo, &second);
+    // The second checkout carries the project file from the copy; attach
+    // adds its root to the binding.
+    let out = p
+        .tm()
+        .current_dir(&second)
+        .args(["init", "--attach", record.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["created_event"].is_null(), "attach writes no event; {v}");
+    let out = p
+        .tm()
+        .current_dir(&second)
+        .args(["file", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "the attached checkout opens the project: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A fresh checkout with no project file and no attach: E2004 says to run tm init.
+    let third = p.tmp.path().join("repo3");
+    std::fs::create_dir_all(third.join(".git")).unwrap();
+    let out = p
+        .tm()
+        .current_dir(&third)
+        .args(["file", "list", "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["code"], "E2004", "{v}");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+// ---------------------------------------------------------------- status
+
+#[test]
+fn status_reads_in_scans_and_lists_flags() {
+    let p = Project::fixture();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["scanned"], 5, "five registered inputs; {v}");
+    assert_eq!(v["spans"], 10, "ten spans in report.md; {v}");
+    let names: Vec<&str> = v["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"promoted, not reviewed") && names.contains(&"assertion fails"),
+        "looked for the two open flags of the fixture; got {names:?}"
+    );
+    let text = p.ok(&["status"]);
+    assert!(text.contains("scanned 5 registered inputs"), "{text}");
+    assert!(text.contains("assertion fails"), "{text}");
+    // A hand edit to a registered input becomes a new version at the next status (CUJ 7).
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(p.repo.join("counts.tsv"))
+        .unwrap();
+    writeln!(f, "G13\t1\t2\t3\t4\t5\t6").unwrap();
+    drop(f);
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F3@v2"]),
+        "looked for F3@v2 changed outside a run; got {v}"
+    );
+    // --flags is flags.list: the same list, no lock, with its filters.
+    let flags = p.json(&["status", "--flags"]);
+    assert!(flags.is_array(), "{flags}");
+    let only = p.json(&["status", "--flags", "--name", "assertion fails"]);
+    assert_eq!(only.as_array().unwrap().len(), 1, "{only}");
+    assert_eq!(only[0]["subject"], "C2", "{only}");
+    let by_subject = p.json(&["status", "--flags", "--subject", "C2"]);
+    assert!(
+        by_subject
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["subject"] == "C2"),
+        "{by_subject}"
+    );
+}
+
+// ------------------------------------------------------------------ file
+
+#[test]
+fn file_register_hash_show_list_and_refusals() {
+    let p = Project::initialized();
+    let v = p.json(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "Differential expression, cold stress",
+        "--description",
+        "Per-gene log2 fold change, adjusted p-value, and base mean",
+        "--source",
+        "fixture",
+    ]);
+    assert_eq!(v["file"], "F1", "{v}");
+    assert_eq!(v["version"]["version"], "F1@v1", "{v}");
+    assert!(
+        v["version"]["fingerprint"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    p.ok(&[
+        "file",
+        "register",
+        "samples.tsv",
+        "--title",
+        "Sample sheet",
+        "--description",
+        "Six samples, two conditions, three batches",
+    ]);
+    // A deferred registration has no version until tm file hash, which
+    // compares a provider checksum list once (the docs' example).
+    let v = p.json(&[
+        "file",
+        "register",
+        "counts.tsv",
+        "--title",
+        "Raw counts",
+        "--description",
+        "Integer counts per gene and sample",
+        "--defer-hash",
+    ]);
+    assert_eq!(v["file"], "F3", "{v}");
+    assert!(v["version"].is_null(), "deferred: no version yet; {v}");
+    let shown = p.json(&["file", "show", "F3"]);
+    assert!(shown["latest_version"].is_null(), "{shown}");
+    let sum = sha256_hex(&p.repo.join("counts.tsv"));
+    std::fs::write(p.repo.join("counts.sha256"), format!("{sum}  counts.tsv\n")).unwrap();
+    let h = p.json(&["file", "hash", "F3", "--checksums", "counts.sha256"]);
+    assert_eq!(h["version"]["version"], "F3@v1", "{h}");
+    assert_eq!(h["checksum"]["matched"], true, "{h}");
+    assert_eq!(h["checksum"]["algorithm"], "sha256", "{h}");
+    assert_eq!(p.code(&["file", "hash", "F3"]), "E3005");
+    let again = p.json(&["file", "hash", "F3", "--again"]);
+    assert!(
+        again["version"].is_null(),
+        "same bytes: no version added; {again}"
+    );
+    // A mismatching list and an unreadable one refuse the registration.
+    std::fs::write(
+        p.tmp.path().join("bad.txt"),
+        format!("{}  figure.pdf\n", "0".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(
+        p.code(&[
+            "file",
+            "register",
+            "figure.pdf",
+            "--title",
+            "F",
+            "--description",
+            "F",
+            "--checksums",
+            p.tmp.path().join("bad.txt").to_str().unwrap(),
+        ]),
+        "E3004"
+    );
+    std::fs::write(p.tmp.path().join("odd.txt"), "not a checksum line\n").unwrap();
+    assert_eq!(
+        p.code(&[
+            "file",
+            "register",
+            "figure.pdf",
+            "--title",
+            "F",
+            "--description",
+            "F",
+            "--checksums",
+            p.tmp.path().join("odd.txt").to_str().unwrap(),
+        ]),
+        "E3006"
+    );
+    // Refusals: outside the project, an empty title, a registered path, an unknown file.
+    assert_eq!(
+        p.code(&[
+            "file",
+            "register",
+            "../outside.tsv",
+            "--title",
+            "x",
+            "--description",
+            "y"
+        ]),
+        "E3001"
+    );
+    assert_eq!(
+        p.code(&[
+            "file",
+            "register",
+            "figure.png",
+            "--title",
+            "",
+            "--description",
+            "y"
+        ]),
+        "E3002"
+    );
+    assert_eq!(
+        p.code(&[
+            "file",
+            "register",
+            "de.tsv",
+            "--title",
+            "x",
+            "--description",
+            "y"
+        ]),
+        "E3201"
+    );
+    assert_eq!(p.code(&["file", "show", "F9"]), "E3007");
+    assert_eq!(p.code(&["file", "lineage", "F1@v9"]), "E3007");
+    // list and its filters.
+    let all = p.json(&["file", "list"]);
+    assert_eq!(all.as_array().unwrap().len(), 3, "{all}");
+    let none = p.json(&["file", "list", "--cited", "true"]);
+    assert_eq!(none.as_array().unwrap().len(), 0, "no claim yet; {none}");
+    let found = p.json(&["file", "list", "--text", "samples"]);
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    let registered = p.json(&[
+        "file",
+        "list",
+        "--level",
+        "registered",
+        "--kind",
+        "input",
+        "--retired",
+        "false",
+    ]);
+    assert_eq!(registered.as_array().unwrap().len(), 3, "{registered}");
+    let versions = p.json(&["file", "versions", "de.tsv"]);
+    assert_eq!(
+        versions["versions"].as_array().unwrap().len(),
+        1,
+        "{versions}"
+    );
+    let text = p.ok(&["file", "show", "F1"]);
+    assert!(text.contains("\"path\": \"de.tsv\""), "{text}");
+}
+
+#[test]
+fn file_rows_lineage_keep_removable_rename_panels_and_restore() {
+    let p = Project::fixture();
+    // Rows by range and by key, the columns filter, and the refusals.
+    let rows = p.json(&["file", "rows", "F1@v1", "--start", "0", "--limit", "3"]);
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 3, "{rows}");
+    assert_eq!(rows["row_count"], 12, "{rows}");
+    assert_eq!(
+        rows["rows"][0]["values"][0]["v"], "G01",
+        "key order; {rows}"
+    );
+    let by_key = p.json(&["file", "rows", "F1@v1#gene_id=G10", "--columns", "padj"]);
+    assert_eq!(by_key["rows"].as_array().unwrap().len(), 1, "{by_key}");
+    assert_eq!(by_key["columns"][0]["name"], "padj", "{by_key}");
+    let two = p.json(&["file", "rows", "F1@v1#gene_id=G01", "F1@v1#gene_id=G02"]);
+    assert_eq!(two["rows"].as_array().unwrap().len(), 2, "{two}");
+    assert_eq!(
+        p.code(&["file", "rows", "F1@v1", "F1@v1#gene_id=G01"]),
+        "E6007"
+    );
+    assert_eq!(p.code(&["file", "rows", "F1@v1#nope=G01"]), "E6007");
+    assert_eq!(
+        p.code(&["file", "rows", "F1@v1", "--columns", "nope"]),
+        "E6005"
+    );
+    assert_eq!(
+        p.code(&["file", "rows", "F4@v1"]),
+        "E6001",
+        "a file with no parse spec"
+    );
+    // Lineage: the registered input is the only node in gate A.
+    let plain = p.json(&["file", "lineage", "F1@v1"]);
+    assert!(plain["depth"].is_null(), "{plain}");
+    let lin = p.json(&["file", "lineage", "F1@v1", "--depth", "3"]);
+    assert_eq!(lin["nodes"].as_array().unwrap().len(), 1, "{lin}");
+    assert_eq!(lin["nodes"][0]["kind"], "registered_input", "{lin}");
+    assert_eq!(lin["depth"], 3, "{lin}");
+    // Keep the bytes, then the fingerprint only is refused as a transition.
+    let kept = p.json(&["file", "keep", "F2@v1"]);
+    assert_eq!(kept["kept"], true, "{kept}");
+    assert_eq!(p.code(&["file", "keep", "F2@v1"]), "E3201");
+    let fp = p.json(&["file", "keep", "F3", "--fingerprint-only"]);
+    assert_eq!(fp["fingerprint_only"], true, "{fp}");
+    let shown = p.json(&["file", "show", "F2"]);
+    assert_eq!(shown["versions"][0]["kept"], "bytes", "{shown}");
+    // Removable, twice is a transition refusal; restore is E3201 in gate A
+    // (nothing retires a file before gate C).
+    let r = p.json(&["file", "removable", "F3"]);
+    assert_eq!(r["file"], "F3", "{r}");
+    assert_eq!(p.code(&["file", "removable", "F3"]), "E3201");
+    assert_eq!(p.code(&["file", "restore", "F1"]), "E3201");
+    // Rename keeps versions.
+    std::fs::rename(p.repo.join("counts.tsv"), p.repo.join("raw_counts.tsv")).unwrap();
+    let r = p.json(&["file", "rename", "F3", "raw_counts.tsv"]);
+    assert_eq!(r["path"], "raw_counts.tsv", "{r}");
+    let shown = p.json(&["file", "show", "F3"]);
+    assert_eq!(shown["versions"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(p.code(&["file", "rename", "F1", "raw_counts.tsv"]), "E3201");
+    // A keep over keep.budget_mib is refused (E3202): a 2 MiB file against a 1 MiB budget.
+    std::fs::write(p.repo.join("big.bin"), vec![7u8; 2 * 1024 * 1024]).unwrap();
+    let big = p.json(&[
+        "file",
+        "register",
+        "big.bin",
+        "--title",
+        "Big",
+        "--description",
+        "Two MiB",
+    ]);
+    let big_version = big["version"]["version"].as_str().unwrap().to_owned();
+    p.ok(&["settings", "set", "keep.budget_mib", "1"]);
+    assert_eq!(p.code(&["file", "keep", &big_version]), "E3202");
+    p.ok(&["settings", "unset", "keep.budget_mib"]);
+    // Panels: on a table is E3301; on the image they are registered.
+    assert_eq!(p.code(&["file", "panels", "F1", "A"]), "E3301");
+    let shown = p.json(&["file", "show", "F5"]);
+    assert_eq!(shown["versions"][0]["panels"], json!(["A", "B"]), "{shown}");
+}
+
+// ----------------------------------------------------------------- table
+
+#[test]
+fn table_spec_preview_and_describe() {
+    let p = Project::fixture();
+    let shown = p.json(&["file", "show", "F1"]);
+    let cols = shown["parse_spec"]["spec"]["columns"].as_array().unwrap();
+    assert_eq!(
+        cols[2]["scale"], 4,
+        "padj's largest scale seen is 4; {shown}"
+    );
+    assert_eq!(cols[2]["missing"], json!(["NA"]), "{shown}");
+    assert_eq!(
+        shown["parse_spec"]["spec"]["key"],
+        json!(["gene_id"]),
+        "{shown}"
+    );
+    // Preview by range, by key, and by steps.
+    let pre = p.json(&["table", "preview", "F2@v1", "--limit", "2"]);
+    assert_eq!(pre["rows"].as_array().unwrap().len(), 2, "{pre}");
+    let pre = p.json(&["table", "preview", "F1@v1", "--limit", "3"]);
+    assert_eq!(pre["rows"].as_array().unwrap().len(), 3, "{pre}");
+    assert_eq!(pre["row_count"], 12, "{pre}");
+    let pre = p.json(&["table", "preview", "F2@v1#condition=treated#batch=2"]);
+    assert_eq!(pre["rows"][0]["values"][0]["v"], "S5", "{pre}");
+    let steps = p.json(&["table", "preview", "--steps", "claims/1/steps.json"]);
+    let counts: Vec<u64> = steps["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["row_count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        counts,
+        [12, 8, 8, 5],
+        "step 0 then filter, sort, take; {steps}"
+    );
+    assert!(steps["error"].is_null(), "{steps}");
+    let d = p.json(&["table", "describe", "--steps", "claims/1/steps.json"]);
+    assert_eq!(d["valid"], true, "{d}");
+    assert_eq!(
+        d["descriptions"][0], "Keep rows where padj < 0.05 (missing values excluded).",
+        "the count-free form; {d}"
+    );
+    // A steps file naming an unknown column is invalid, with the code and field.
+    std::fs::write(
+        p.repo.join("bad-steps.json"),
+        r#"{"steps":1,"tables":{"de":"F1@v1"},"from":"de","ops":[{"op":"filter","v":1,"where":"nope < 1"}]}"#,
+    )
+    .unwrap();
+    let d = p.json(&["table", "describe", "--steps", "bad-steps.json"]);
+    assert_eq!(d["valid"], false, "{d}");
+    assert_eq!(d["error"]["code"], "E6005", "{d}");
+    // Spec refusals: a duplicate key, a cell that is not its type, an unknown
+    // column, an unknown type, a format that cannot be told (E3105).
+    let q = Project::initialized();
+    q.ok(&[
+        "file",
+        "register",
+        "samples.tsv",
+        "--title",
+        "S",
+        "--description",
+        "S",
+    ]);
+    q.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "D",
+        "--description",
+        "D",
+    ]);
+    assert_eq!(
+        q.code(&[
+            "table",
+            "spec",
+            "samples.tsv",
+            "--key",
+            "condition",
+            "--types",
+            "sample_id:str,condition:str,batch:int"
+        ]),
+        "E3101"
+    );
+    assert_eq!(
+        q.code(&[
+            "table",
+            "spec",
+            "de.tsv",
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:str,log2FoldChange:int,padj:dec,baseMean:dec",
+            "--missing",
+            "padj:NA"
+        ]),
+        "E3102"
+    );
+    assert_eq!(
+        q.code(&[
+            "table",
+            "spec",
+            "de.tsv",
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:str,nope:dec,padj:dec,baseMean:dec"
+        ]),
+        "E3103"
+    );
+    assert_eq!(
+        q.code(&[
+            "table",
+            "spec",
+            "de.tsv",
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:text"
+        ]),
+        "E3105"
+    );
+    assert_eq!(
+        q.code(&[
+            "table",
+            "spec",
+            "figure.pdf",
+            "--key",
+            "x",
+            "--types",
+            "x:str",
+            "--format",
+            "csv"
+        ]),
+        "E3007",
+        "figure.pdf is not registered in this project"
+    );
+    q.ok(&[
+        "file",
+        "register",
+        "figure.pdf",
+        "--title",
+        "P",
+        "--description",
+        "P",
+    ]);
+    // The draft rule is the Core's (item 83, review m3): an extension that
+    // tells no format is its E3105, not a usage fault, and the message
+    // names --format.
+    let (exit, obj) = q.refused(&[
+        "table",
+        "spec",
+        "figure.pdf",
+        "--key",
+        "x",
+        "--types",
+        "x:str",
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E3105"),
+        "looked for the Core's E3105 for .pdf without --format; got {obj}"
+    );
+    assert!(
+        obj["message"].as_str().unwrap().contains("--format"),
+        "looked for --format in the message; got {obj}"
+    );
+}
+
+// ----------------------------------------------------------------- claim
+
+#[test]
+fn claim_add_gives_the_fixture_its_ten_verdicts() {
+    let p = shared();
+    let expected: Value =
+        serde_json::from_str(&std::fs::read_to_string(p.repo.join("expected.json")).unwrap())
+            .unwrap();
+    let list = p.json(&["claim", "list"]);
+    assert_eq!(list.as_array().unwrap().len(), 10, "{list}");
+    for n in 1..=10 {
+        let want = &expected["claims"][n.to_string()];
+        let claim = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["ref"] == format!("C{n}"))
+            .unwrap_or_else(|| panic!("looked for C{n} in claim list; got {list}"));
+        assert_eq!(
+            claim["verdict"]["evidence"], want["verdict"]["evidence"],
+            "C{n}: evidence outcome per fixtures/README.md; got {}",
+            claim["verdict"]
+        );
+        assert_eq!(
+            claim["verdict"]["assertion"], want["verdict"]["assertion"],
+            "C{n}: assertion outcome per fixtures/README.md; got {}",
+            claim["verdict"]
+        );
+        let mut flags: Vec<String> = claim["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect();
+        flags.sort();
+        let mut want_flags: Vec<String> = want["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_owned())
+            .collect();
+        want_flags.sort();
+        assert_eq!(flags, want_flags, "C{n}: flags after the add");
+    }
+    // The text form prints the verdict and the per-step row counts (CUJ 6).
+    let q = Project::initialized();
+    q.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "DE",
+        "--description",
+        "DE",
+    ]);
+    q.ok(&[
+        "table",
+        "spec",
+        "de.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    q.ok(&["report", "add", "report.md"]);
+    let args = q.claim_args(1);
+    let mut full = vec!["claim".to_owned(), "add".to_owned()];
+    full.extend(args);
+    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+    let text = q.ok(&refs);
+    assert!(text.contains("C1 added"), "{text}");
+    assert!(text.contains("assertion: holds"), "{text}");
+    assert!(
+        text.contains("step 3: take -> 5 rows"),
+        "the per-step row counts; {text}"
+    );
+}
+
+#[test]
+fn claim_read_verbs_show_evidence_history_citing_rows_and_list_filters() {
+    let p = shared();
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(show["kind"], "quantitative", "{show}");
+    assert_eq!(show["verdicts"].as_array().unwrap().len(), 1, "{show}");
+    assert_eq!(show["spans"].as_array().unwrap().len(), 1, "{show}");
+    let limited = p.json(&["claim", "show", "C1", "--limit", "2"]);
+    let v = &limited["verdicts"][0];
+    assert_eq!(
+        v["body"]["key_map"].as_array().unwrap().len(),
+        2,
+        "cut to the limit; {v}"
+    );
+    assert_eq!(v["key_map_count"], 5, "the true length; {v}");
+    let ev = p.json(&["claim", "evidence", "C1", "--limit", "3"]);
+    assert_eq!(
+        ev["steps"].as_array().unwrap().len(),
+        4,
+        "step 0 and three ops; {ev}"
+    );
+    assert_eq!(
+        ev["steps"][0]["rows"].as_array().unwrap().len(),
+        3,
+        "capped at the limit; {ev}"
+    );
+    assert_eq!(ev["steps"][0]["row_count"], 12, "{ev}");
+    assert_eq!(ev["verdict"], "holds", "{ev}");
+    let hist = p.json(&["claim", "history", "C2"]);
+    let types: Vec<&str> = hist
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["claim.added", "claim.checked"], "{hist}");
+    let plain = p.json(&["claim", "citing-rows", "C1"]);
+    assert_eq!(
+        plain["limit"], 500,
+        "the default limit is view.rows_per_page; {plain}"
+    );
+    let citing = p.json(&["claim", "citing-rows", "C1", "--limit", "2"]);
+    assert_eq!(citing["applies"], true, "{citing}");
+    assert_eq!(citing["version"], "F1@v1", "{citing}");
+    assert_eq!(citing["limit"], 2, "{citing}");
+    let grouped = p.json(&["claim", "citing-rows", "C3"]);
+    assert_eq!(
+        grouped["applies"], false,
+        "C3 groups, so the query does not apply; {grouped}"
+    );
+    let failing = p.json(&["claim", "list", "--flag", "assertion fails"]);
+    assert_eq!(failing.as_array().unwrap().len(), 1, "{failing}");
+    assert_eq!(failing[0]["ref"], "C2", "{failing}");
+    let qual = p.json(&["claim", "list", "--kind", "qualitative"]);
+    assert_eq!(qual.as_array().unwrap().len(), 3, "C7, C8, C9; {qual}");
+    let f2 = p.json(&["claim", "list", "--cited", "F2@v1"]);
+    assert_eq!(
+        f2.as_array().unwrap().len(),
+        2,
+        "C7 and C10 cite F2@v1; {f2}"
+    );
+    let c1x = p.json(&["claim", "list", "--ref-prefix", "C1"]);
+    assert_eq!(c1x.as_array().unwrap().len(), 2, "C1 and C10; {c1x}");
+    let t1 = p.json(&["claim", "list", "--report", "T1", "--state", "added"]);
+    assert_eq!(t1.as_array().unwrap().len(), 10, "{t1}");
+    assert_eq!(p.code(&["claim", "show", "C99"]), "E6201");
+    assert_eq!(p.code(&["claim", "evidence", "C99"]), "E6201");
+    assert_eq!(p.code(&["claim", "history", "C99"]), "E6201");
+    assert_eq!(p.code(&["claim", "citing-rows", "C99"]), "E6201");
+}
+
+#[test]
+fn claim_add_refusals_name_their_codes() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "DE",
+        "--description",
+        "DE",
+    ]);
+    p.ok(&[
+        "file",
+        "register",
+        "figure.png",
+        "--title",
+        "P",
+        "--description",
+        "P",
+    ]);
+    p.ok(&[
+        "table",
+        "spec",
+        "de.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    p.ok(&["report", "add", "report.md"]);
+    let base = |kind: &str, extra: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = [
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "s",
+            "--kind",
+            kind,
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        v.extend(extra.iter().map(|s| (*s).to_owned()));
+        v
+    };
+    let code = |args: Vec<String>| -> String {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.code(&refs)
+    };
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F1@v9"])),
+        "E6001",
+        "a version that does not exist"
+    );
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F7@v1"])),
+        "E6001",
+        "a file that does not exist"
+    );
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F1@v1#gene_id=G99"])),
+        "E6003",
+        "a key absent at add time"
+    );
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F1@v1#nope=G01"])),
+        "E6007",
+        "not a key column"
+    );
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F1@v1#gene_id=G01#x=1"])),
+        "E6007",
+        "too many segments"
+    );
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F2@v1#page=2"])),
+        "E3302",
+        "a page citation on a PNG"
+    );
+    assert_eq!(
+        p.code(&[
+            "claim",
+            "add",
+            "--report",
+            "other.md",
+            "--sentence",
+            "s",
+            "--kind",
+            "qualitative",
+            "--cited",
+            "F1@v1"
+        ]),
+        "E6201",
+        "no such report"
+    );
+    assert_eq!(
+        code(base("qualitative", &["--cited", "F1@v1", "--ref", "C5"])),
+        "E6201",
+        "not the next C<n>"
+    );
+    // The kind must match its inputs (E6002 with field null).
+    let steps = p.repo.join("claims/1/steps.json");
+    let assert_file = p.repo.join("claims/1/assert.json");
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1",
+    ]);
+    assert_eq!((exit, obj["code"].as_str().unwrap()), (1, "E6002"), "{obj}");
+    assert!(obj["field"].is_null(), "{obj}");
+    let (_, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "qualitative",
+        "--cited",
+        "F1@v1",
+        "--steps",
+        steps.to_str().unwrap(),
+        "--assert",
+        assert_file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        obj["code"], "E6002",
+        "a qualitative claim carries no steps; {obj}"
+    );
+    // An assertion with steps null is checked over the rows a cells
+    // citation names (11.8); with neither steps nor a cells citation the
+    // claim is refused before any event (7.2, section 9: E6002 with field
+    // null and a message naming `--steps`), for a quantitative and a mixed
+    // claim alike, and the chain's head does not move.
+    let count = p.repo.join("count.json");
+    std::fs::write(
+        &count,
+        r#"{"assert":1,"kind":"count","op":"eq","expected":{"t":"int","v":"1"}}"#,
+    )
+    .unwrap();
+    let head_file = walk(&p.tmp.path().join("record"))
+        .into_iter()
+        .find(|f| f.file_name().is_some_and(|n| n == "HEAD"))
+        .expect("the record's main HEAD");
+    let head_before = std::fs::read_to_string(&head_file).unwrap();
+    for kind in ["quantitative", "mixed"] {
+        let (exit, obj) = p.refused(&[
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "s",
+            "--kind",
+            kind,
+            "--cited",
+            "F1@v1",
+            "--assert",
+            count.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            (exit, obj["code"].as_str().unwrap()),
+            (1, "E6002"),
+            "a {kind} claim with an assertion, no steps, and no cells citation; {obj}"
+        );
+        assert!(obj["field"].is_null(), "{obj}");
+        assert!(
+            obj["message"].as_str().unwrap().contains("`--steps`"),
+            "the refusal names the field; {obj}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap(),
+        head_before,
+        "the refusal recorded nothing"
+    );
+    // Unaffected: a qualitative claim with no assertion.
+    let q = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "a qualitative claim",
+        "--kind",
+        "qualitative",
+        "--cited",
+        "F1@v1",
+    ]);
+    assert!(q["verdict"]["assertion"].is_null(), "{q}");
+    let q_ref = q["ref"].as_str().unwrap().to_owned();
+    let head_after_q = std::fs::read_to_string(&head_file).unwrap();
+    assert_ne!(head_after_q, head_before, "the add moved the head");
+    // claim.supersede builds its replacement the same way and refuses it
+    // the same way (section 9: as claim.add).
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "supersede",
+        &q_ref,
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1",
+        "--assert",
+        count.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E6002"),
+        "the same claim through supersede; {obj}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap(),
+        head_after_q,
+        "the supersede refusal recorded nothing"
+    );
+    // 7.2 (review n3): with steps null the final table is one table; cells
+    // citations on two versions are refused with E6002 naming both, and
+    // nothing is recorded. samples.tsv is registered here as F3 with its
+    // keyed spec for the second citation.
+    p.ok(&[
+        "file",
+        "register",
+        "samples.tsv",
+        "--title",
+        "S",
+        "--description",
+        "S",
+    ]);
+    p.ok(&[
+        "table",
+        "spec",
+        "samples.tsv",
+        "--key",
+        "condition,batch",
+        "--types",
+        "sample_id:str,condition:str,batch:int",
+    ]);
+    let head_before_two = std::fs::read_to_string(&head_file).unwrap();
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1#gene_id=G01",
+        "--cited",
+        "F3@v1#condition=treated#batch=2",
+        "--assert",
+        count.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E6002"),
+        "looked for E6002 for cells citations on two versions with steps null; got {obj}"
+    );
+    let msg = obj["message"].as_str().unwrap();
+    assert!(
+        msg.contains("F1@v1") && msg.contains("F3@v1"),
+        "looked for both versions in the message; got {obj}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap(),
+        head_before_two,
+        "the refusal recorded nothing"
+    );
+    // Unaffected: a claim with a cells citation and no steps, whose count
+    // assertion holds over the one cited row.
+    let c = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "one cited row",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1#gene_id=G05",
+        "--assert",
+        count.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        c["verdict"]["assertion"]["outcome"], "holds",
+        "a cells citation with steps null is the assertion's table; {c}"
+    );
+    // The steps and assertion files: not I-JSON, a float, a missing choice,
+    // an unknown column, an expression that does not parse.
+    std::fs::write(p.repo.join("bad.json"), "{not json").unwrap();
+    assert_eq!(
+        code(base(
+            "quantitative",
+            &[
+                "--cited",
+                "F1@v1",
+                "--steps",
+                "bad.json",
+                "--assert",
+                assert_file.to_str().unwrap()
+            ]
+        )),
+        "E1003"
+    );
+    std::fs::write(
+        p.repo.join("float.json"),
+        r#"{"assert":1,"kind":"count","op":"eq","expected":1.5}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        code(base(
+            "quantitative",
+            &["--cited", "F1@v1#gene_id=G01", "--assert", "float.json"]
+        )),
+        "E1001"
+    );
+    std::fs::write(
+        p.repo.join("no-ties.json"),
+        r#"{"steps":1,"tables":{"de":"F1@v1"},"from":"de","ops":[{"op":"rank","v":1,"by":"padj","dir":"asc","missing":"last","scope":"all"}]}"#,
+    )
+    .unwrap();
+    let (_, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "quantitative",
+        "--cited",
+        "F1@v1",
+        "--steps",
+        "no-ties.json",
+        "--assert",
+        assert_file.to_str().unwrap(),
+    ]);
+    assert_eq!(obj["code"], "E6002", "a rank without ties; {obj}");
+    assert_eq!(obj["field"], "/ops/0/ties", "{obj}");
+    std::fs::write(
+        p.repo.join("no-col.json"),
+        r#"{"steps":1,"tables":{"de":"F1@v1"},"from":"de","ops":[{"op":"filter","v":1,"where":"nope < 1"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        code(base(
+            "quantitative",
+            &[
+                "--cited",
+                "F1@v1",
+                "--steps",
+                "no-col.json",
+                "--assert",
+                assert_file.to_str().unwrap()
+            ]
+        )),
+        "E6005"
+    );
+    std::fs::write(
+        p.repo.join("bad-expr.json"),
+        r#"{"steps":1,"tables":{"de":"F1@v1"},"from":"de","ops":[{"op":"filter","v":1,"where":"padj <"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        code(base(
+            "quantitative",
+            &[
+                "--cited",
+                "F1@v1",
+                "--steps",
+                "bad-expr.json",
+                "--assert",
+                assert_file.to_str().unwrap()
+            ]
+        )),
+        "E6006"
+    );
+    std::fs::write(
+        p.repo.join("bad-type.json"),
+        r#"{"assert":1,"kind":"value","row":[{"t":"str","v":"G01"}],"column":"padj","op":"eq","expected":{"t":"str","v":"x"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        code(base(
+            "quantitative",
+            &["--cited", "F1@v1#gene_id=G01", "--assert", "bad-type.json"]
+        )),
+        "E6004",
+        "a str expected against a dec column"
+    );
+    std::fs::write(
+        p.repo.join("bad-tv.json"),
+        r#"{"assert":1,"kind":"count","op":"eq","expected":{"t":"int","v":"1e3"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        code(base(
+            "quantitative",
+            &["--cited", "F1@v1#gene_id=G01", "--assert", "bad-tv.json"]
+        )),
+        "E1004",
+        "a typed value with an exponent"
+    );
+}
+
+#[test]
+fn claim_check_review_update_text_retract_and_supersede() {
+    let p = Project::fixture();
+    // Re-check records a second verdict.
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(c["verdict"]["assertion"]["outcome"], "holds", "{c}");
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(show["verdicts"].as_array().unwrap().len(), 2, "{show}");
+    // Review clears `promoted, not reviewed`.
+    let r = p.json(&[
+        "claim",
+        "review",
+        "C1",
+        "--outcome",
+        "confirmed",
+        "--note",
+        "checked by hand",
+    ]);
+    assert_eq!(r["outcome"], "confirmed", "{r}");
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(show["state"], "reviewed", "{show}");
+    assert_eq!(show["reviews"][0]["note"], "checked by hand", "{show}");
+    assert!(
+        !show["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "promoted, not reviewed"),
+        "the review cleared the flag; {show}"
+    );
+    // Edit the span, see drift, update the text (CUJ 5a).
+    let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    std::fs::write(
+        p.repo.join("report.md"),
+        report.replace(
+            "[Eight genes are upregulated]",
+            "[Eight genes are up-regulated]",
+        ),
+    )
+    .unwrap();
+    let drift = p.json(&["report", "check", "T1"]);
+    let c3 = drift
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["ref"] == "C3")
+        .unwrap();
+    assert_eq!(c3["drift"], "drifted", "{c3}");
+    let flags = p.json(&["status", "--flags", "--name", "text drifted"]);
+    assert_eq!(
+        flags.as_array().unwrap().len(),
+        1,
+        "exactly C3's span drifted; {flags}"
+    );
+    let u = p.json(&["claim", "update-text", "C3"]);
+    assert_eq!(u["sentence"], "Eight genes are up-regulated", "{u}");
+    let flags = p.json(&["status", "--flags", "--name", "text drifted"]);
+    assert_eq!(
+        flags.as_array().unwrap().len(),
+        0,
+        "update-text cleared the drift; {flags}"
+    );
+    let show = p.json(&["claim", "show", "C3"]);
+    assert_eq!(
+        show["revisions"].as_array().unwrap().len(),
+        2,
+        "the earlier sentence stays in the history; {show}"
+    );
+    // Retract (CUJ 5b): visible with the label; a second retract is E6202.
+    let r = p.json(&["claim", "retract", "C2", "--reason", "wrong contrast"]);
+    assert_eq!(r["reason"], "wrong contrast", "{r}");
+    let show = p.json(&["claim", "show", "C2"]);
+    assert_eq!(show["state"], "retracted", "{show}");
+    assert_eq!(
+        p.code(&["claim", "retract", "C2", "--reason", "again"]),
+        "E6202"
+    );
+    assert_eq!(p.code(&["claim", "update-text", "C2"]), "E6202");
+    assert_eq!(
+        p.code(&["claim", "retract", "C99", "--reason", "x"]),
+        "E6201"
+    );
+    let spans = p.json(&["status", "--flags", "--name", "points at a retracted claim"]);
+    assert_eq!(
+        spans.as_array().unwrap().len(),
+        1,
+        "C2's span is flagged; {spans}"
+    );
+    // Supersede (CUJ 5c): a new ref pointing back; the old one is labeled.
+    let mut args = vec!["claim".to_owned(), "supersede".to_owned(), "C6".to_owned()];
+    let mut add = p.claim_args(6);
+    // The replacement keeps C6's steps and assertion, takes the next ref,
+    // and states the sentence more carefully (the docs' example).
+    let pos = add.iter().position(|a| a == "--ref").unwrap();
+    add[pos + 1] = "C11".to_owned();
+    let pos = add.iter().position(|a| a == "--sentence").unwrap();
+    add[pos + 1] = "Exactly three genes pass padj below 0.01".to_owned();
+    args.extend(add);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let s = p.json(&refs);
+    assert_eq!(s["ref"], "C11", "{s}");
+    let old = p.json(&["claim", "show", "C6"]);
+    assert_eq!(old["state"], "superseded", "{old}");
+    assert_eq!(old["superseded_by"], "C11", "{old}");
+    let new = p.json(&["claim", "show", "C11"]);
+    assert_eq!(new["supersedes"], "C6", "{new}");
+    assert_eq!(p.code(&refs), "E6202", "C6 is already superseded");
+    // A span whose ref has no span in the report: E6301.
+    let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    std::fs::write(
+        p.repo.join("report.md"),
+        report.replace("{.claim ref=C4}", "{.claim ref=C40}"),
+    )
+    .unwrap();
+    assert_eq!(p.code(&["claim", "update-text", "C4"]), "E6301");
+}
+
+// ---------------------------------------------------------------- report
+
+#[test]
+fn report_add_list_spans_and_check() {
+    let p = Project::fixture();
+    let list = p.json(&["report", "list"]);
+    assert_eq!(list[0]["report"], "T1", "{list}");
+    assert_eq!(list[0]["spans"], 10, "{list}");
+    assert_eq!(list[0]["drifted"], 0, "{list}");
+    let spans = p.json(&["report", "spans", "T1"]);
+    assert_eq!(spans.as_array().unwrap().len(), 10, "{spans}");
+    assert_eq!(spans[0]["ref"], "C1", "file order; {spans}");
+    assert_eq!(spans[0]["drift"], "same", "{spans}");
+    let by_path = p.json(&["report", "spans", "report.md"]);
+    assert_eq!(by_path, spans, "a path names the same report");
+    let again = p.json(&["report", "add", "report.md"]);
+    assert_eq!(
+        again["registered"], false,
+        "already registered: rescanned; {again}"
+    );
+    let check = p.json(&["report", "check"]);
+    assert_eq!(check.as_array().unwrap().len(), 10, "{check}");
+    assert_eq!(p.code(&["report", "add", "de.tsv"]), "E6601");
+    assert_eq!(p.code(&["report", "add", "absent.md"]), "E3001");
+    assert_eq!(p.code(&["report", "spans", "T9"]), "E6201");
+    assert_eq!(p.code(&["report", "check", "T9"]), "E6201");
+}
+
+// ------------------------------------------------------------ view, apply
+
+#[test]
+fn view_writes_the_pages_and_refuses_a_used_directory() {
+    let p = shared();
+    let out = p.tmp.path().join("view-once");
+    let v = p.json(&["view", "--out", out.to_str().unwrap()]);
+    let pages = v["pages"].as_array().unwrap();
+    assert_eq!(
+        pages.len(),
+        1 + 1 + 1 + 1 + 10 + 5,
+        "index, flags, audit, T1, ten claims, five files; {v}"
+    );
+    assert!(out.join("claims/C10.html").is_file());
+    assert!(out.join("static/style.css").is_file());
+    assert_eq!(p.code(&["view", "--out", out.to_str().unwrap()]), "E8001");
+    let file = p.tmp.path().join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    assert_eq!(p.code(&["view", "--out", file.to_str().unwrap()]), "E8001");
+}
+
+#[test]
+fn apply_commits_a_review_from_an_action_file_after_confirmation() {
+    let p = Project::fixture();
+    let out = p.tmp.path().join("review");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let c1 = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+    let review = tm_review(&c1);
+    let actions = json!({
+        "actions": 1,
+        "exported_at": review["exported_at"],
+        "chain_head": review["chain_head"],
+        "items": [{
+            "op": "claim.review",
+            "ref": "C1",
+            "revision": review["revision"],
+            "outcome": "confirmed",
+            "note": "from the static view",
+        }],
+    });
+    let file = out.join("actions.json");
+    std::fs::write(&file, actions.to_string()).unwrap();
+    // Declined: nothing applied.
+    let out_decline = p
+        .tm()
+        .args(["apply", file.to_str().unwrap(), "--json"])
+        .write_stdin("n\n")
+        .output()
+        .unwrap();
+    assert!(out_decline.status.success());
+    let v: Value = serde_json::from_slice(&out_decline.stdout).unwrap();
+    assert_eq!(v["confirmed"], false, "{v}");
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(
+        show["reviews"].as_array().unwrap().len(),
+        0,
+        "declined: no review; {show}"
+    );
+    // Confirmed: the review is on the chain with source static-view.
+    let out_yes = p
+        .tm()
+        .args(["apply", file.to_str().unwrap(), "--json"])
+        .write_stdin("y\n")
+        .output()
+        .unwrap();
+    assert!(
+        out_yes.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_yes.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out_yes.stdout).unwrap();
+    assert_eq!(v["applied"].as_array().unwrap().len(), 1, "{v}");
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(show["reviews"][0]["note"], "from the static view", "{show}");
+    assert_eq!(show["state"], "reviewed", "{show}");
+    // Refusals: a held-back op, a malformed file, another chain's head, a
+    // target revised since the export.
+    let held = json!({"actions": 1, "exported_at": review["exported_at"], "chain_head": review["chain_head"],
+        "items": [{"op": "draft.promote", "targets": [], "allow_unapproved": false}]});
+    std::fs::write(out.join("held.json"), held.to_string()).unwrap();
+    assert_eq!(
+        p.code(&["apply", out.join("held.json").to_str().unwrap()]),
+        "E8102"
+    );
+    std::fs::write(out.join("malformed.json"), r#"{"actions":1,"items":[]}"#).unwrap();
+    assert_eq!(
+        p.code(&["apply", out.join("malformed.json").to_str().unwrap()]),
+        "E8103"
+    );
+    let mut other = actions.clone();
+    other["chain_head"] = json!(format!("sha256:{}", "0".repeat(64)));
+    std::fs::write(out.join("other.json"), other.to_string()).unwrap();
+    assert_eq!(
+        p.code(&["apply", out.join("other.json").to_str().unwrap()]),
+        "E8104"
+    );
+    std::fs::write(out.join("not-json.json"), "{").unwrap();
+    assert_eq!(
+        p.code(&["apply", out.join("not-json.json").to_str().unwrap()]),
+        "E1003"
+    );
+    // Revise C1's text, then the exported revision is stale: E8101.
+    let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    std::fs::write(
+        p.repo.join("report.md"),
+        report.replace(
+            "[G05 has the fifth highest fold change among significant genes]",
+            "[G05 has the fifth-highest fold change among significant genes]",
+        ),
+    )
+    .unwrap();
+    p.ok(&["claim", "update-text", "C1"]);
+    assert_eq!(p.code(&["apply", file.to_str().unwrap()]), "E8101");
+}
+
+// ----------------------------------------------------------------- audit
+
+#[test]
+fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
+    let p = Project::fixture();
+    assert_eq!(
+        p.code(&["audit", "--since", "LAST"]),
+        "E7201",
+        "no audit yet"
+    );
+    let out = p
+        .tm()
+        .args(["audit", "--since", "nonsense"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a --since that is neither LAST nor an ID is a usage fault"
+    );
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["integrity"], json!([]), "{a}");
+    assert_eq!(a["report"]["verdicts"], json!([]), "{a}");
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+    assert!(Path::new(a["html_path"].as_str().unwrap()).is_file());
+    let last = p.json(&["audit", "last"]);
+    assert_eq!(last["report_hash"], a["report_hash"], "{last}");
+    assert_eq!(last["counts"]["verdicts_rerun"], 10, "{last}");
+    let b = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["since"], a["event"], "{b}");
+    assert_eq!(b["report"]["files"], json!([]), "{b}");
+    let elsewhere = p.tmp.path().join("audit-out");
+    let c = p.json(&["audit", "--out", elsewhere.to_str().unwrap()]);
+    assert!(
+        Path::new(c["json_path"].as_str().unwrap()).starts_with(&elsewhere),
+        "{c}"
+    );
+    let text = p.ok(&["audit"]);
+    assert!(text.contains("verdicts re-run 10, changed 0"), "{text}");
+    // Two tables edited by hand, neither version's bytes kept: the fixture
+    // runs no `tm file keep`, and `tm claim add` keeps nothing (keeping is
+    // the first promotion's or `tm file keep`'s, 6.2).
+    //
+    // de.tsv (F1@v1) is cited whole by C1 to C6, with steps: 7.3's
+    // whole-file row holds against the pinned version whatever disk holds,
+    // and the Checker reads the pinned version from the parse cache (item
+    // 48, keyed by its fingerprint), so no verdict changes; the re-hash
+    // reports the mismatch under E3401 with the six citing claims as its
+    // dependents (item 80).
+    let de = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    let edited = de.replace("G10\t-2.40", "G10\t-2.50");
+    assert_ne!(edited, de, "G10's row was found");
+    std::fs::write(p.repo.join("de.tsv"), edited).unwrap();
+    let mismatched = |r: &Value| -> Vec<String> {
+        r["report"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let e3401_subjects = |r: &Value| -> Vec<String> {
+        r["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["code"] == "E3401")
+            .map(|e| e["subject"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    let d = p.json(&["audit"]);
+    assert_eq!(mismatched(&d), ["de.tsv"], "{}", d["report"]["files"]);
+    assert_eq!(
+        d["report"]["files"][0]["dependents"],
+        json!(["C1", "C2", "C3", "C4", "C5", "C6"]),
+        "the claims citing F1@v1 are its dependents; {}",
+        d["report"]["files"][0]
+    );
+    assert_eq!(e3401_subjects(&d), ["de.tsv"], "{}", d["errors"]);
+    assert_eq!(
+        d["report"]["verdicts"],
+        json!([]),
+        "a table cited whole: every verdict rests on the pinned version (7.3); got {}",
+        d["report"]["verdicts"]
+    );
+    // samples.tsv (F2@v1) is cited by key by C10 (`(treated, 2)`) and whole
+    // by C7: 7.3's cells row with disk differing and the bytes not kept is
+    // `not checkable`, so C10's verdict changes with cause `data changed`
+    // (item 80), its assertion still checked on the pinned version; C7's
+    // whole-file citation still holds.
+    let samples = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    let edited = samples.replace("S5\ttreated\t2", "S9\ttreated\t2");
+    assert_ne!(edited, samples, "the (treated, 2) row was found");
+    std::fs::write(p.repo.join("samples.tsv"), edited).unwrap();
+    let e = p.json(&["audit"]);
+    assert_eq!(
+        mismatched(&e),
+        ["de.tsv", "samples.tsv"],
+        "{}",
+        e["report"]["files"]
+    );
+    assert_eq!(
+        e3401_subjects(&e),
+        ["de.tsv", "samples.tsv"],
+        "each hash mismatch is an E3401 naming its path; {}",
+        e["errors"]
+    );
+    let changed = e["report"]["verdicts"].as_array().unwrap();
+    let refs: Vec<&str> = changed.iter().map(|v| v["ref"].as_str().unwrap()).collect();
+    assert_eq!(
+        refs,
+        ["C10"],
+        "looked for C10 alone among the changed verdicts; got {changed:?}"
+    );
+    let c10 = &changed[0];
+    assert_eq!(
+        c10["cause"], "data changed",
+        "the cause names the data, not the engine; {c10}"
+    );
+    assert_eq!(
+        (&c10["stored"]["evidence"], &c10["observed"]["evidence"]),
+        (&json!("holds"), &json!("not_checkable")),
+        "disk differs and the bytes are not kept (7.3); {c10}"
+    );
+    assert_eq!(
+        c10["observed"]["assertion"], "holds",
+        "the assertion is checked on the pinned version and still holds; {c10}"
+    );
+    let text = p.ok(&["audit"]);
+    assert!(text.contains("verdicts re-run 10, changed 1"), "{text}");
+}
+
+// --------------------------------------------------------- doctor, lock, settings
+
+/// Item 48's parse cache is keyed by the file's and the spec's fingerprints
+/// and read back by the Core's `table_of` with no check against that spec,
+/// so a cache file replaced with a well-formed table of another schema is
+/// met where the batch is first read against its spec (Verification Plan,
+/// Error codes row; owner ruling, 2026-12-03): for a claim with steps that
+/// is the Checker's `Table::from_arrow`, which records verdict `error` with
+/// `E5001`; for a `cells` claim the Core's pinned key test reads it first,
+/// and `tm claim check` fails with `E3102` and records nothing.
+#[test]
+fn a_parse_cache_file_of_another_schema_is_an_e5001_verdict_with_steps_and_e3102_for_cells() {
+    let p = Project::fixture();
+    let de = cache_file(&p, "de.tsv");
+    let samples = cache_file(&p, "samples.tsv");
+    let de_bytes = std::fs::read(&de).unwrap();
+    let samples_bytes = std::fs::read(&samples).unwrap();
+    assert_ne!(de_bytes, samples_bytes);
+    // de.tsv's cache now holds samples.tsv's table (sample_id, condition,
+    // batch), a well-formed Parquet file without de.tsv's spec columns. C1
+    // cites de.tsv whole, with steps: the evidence check hashes the
+    // unchanged file and holds; the Checker reads the batch against the
+    // spec and records the error verdict.
+    std::fs::write(&de, &samples_bytes).unwrap();
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(
+        c["verdict"]["error"]["code"], "E5001",
+        "the Checker met the bad cache; {c}"
+    );
+    assert!(c["verdict"]["assertion"].is_null(), "{c}");
+    assert_eq!(c["verdict"]["evidence"]["outcome"], "holds", "{c}");
+    assert!(
+        c["verdict"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("gene_id"),
+        "the message names the spec column the batch lacks; {c}"
+    );
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(
+        show["verdicts"].as_array().unwrap().len(),
+        2,
+        "the error verdict was recorded as a claim.checked; {show}"
+    );
+    // samples.tsv's cache now holds de.tsv's table. C10 cites samples.tsv
+    // by key: the 7.3 pinned test reads the batch against the spec before
+    // the Checker runs, and the check fails instead of recording.
+    std::fs::write(&samples, &de_bytes).unwrap();
+    let (exit, obj) = p.refused(&["claim", "check", "C10"]);
+    assert_eq!(
+        (exit, obj["code"].as_str().unwrap()),
+        (1, "E3102"),
+        "the Core's key test met the bad cache first; {obj}"
+    );
+    let show = p.json(&["claim", "show", "C10"]);
+    assert_eq!(
+        show["verdicts"].as_array().unwrap().len(),
+        1,
+        "nothing was recorded for C10; {show}"
+    );
+}
+
+#[test]
+fn doctor_reports_the_directories_and_the_engine() {
+    let p = Project::initialized();
+    let d = p.json(&["doctor"]);
+    assert_eq!(d["dirs"][0]["role"], "record", "{d}");
+    assert_eq!(d["dirs"][0]["exclusive_create"], true, "{d}");
+    assert_eq!(
+        d["dirs"][0]["rename_visible"], true,
+        "the probe ran with tm as its child; {d}"
+    );
+    assert!(d["duckdb"]["version"].is_string(), "{d}");
+    let text = p.ok(&["doctor"]);
+    assert!(text.starts_with("doctor: "), "{text}");
+    assert!(text.contains("record directory"), "{text}");
+}
+
+/// Section 9's doctor row (review m6): a record directory that fails a
+/// check 2.3 says the doctor refuses (here: not writable) is `E2003`,
+/// exit 1, after the full report; `--json` carries the refusal. A process
+/// that ignores directory modes (root) cannot make the record unwritable,
+/// so the test then stops with a note.
+#[test]
+fn doctor_exits_1_with_e2003_when_a_refused_check_fails_and_still_prints_its_report() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let p = Project::initialized();
+    let record = p.tmp.path().join("record");
+    let original = std::fs::metadata(&record).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_mode(0o555);
+    std::fs::set_permissions(&record, read_only).unwrap();
+    if std::fs::File::create(record.join("probe-as-root")).is_ok() {
+        let _ = std::fs::remove_file(record.join("probe-as-root"));
+        std::fs::set_permissions(&record, original).unwrap();
+        eprintln!("skipped: directory modes are ignored here (root), so the record stays writable");
+        return;
+    }
+    let json_run = p.tm().args(["doctor", "--json"]).output().unwrap();
+    let text_run = p.tm().args(["doctor"]).output().unwrap();
+    std::fs::set_permissions(&record, original).unwrap();
+    assert_eq!(
+        json_run.status.code(),
+        Some(1),
+        "looked for exit 1 (E2003's) from tm doctor on a read-only record; got {:?}, stderr {}",
+        json_run.status.code(),
+        String::from_utf8_lossy(&json_run.stderr)
+    );
+    let v: Value = serde_json::from_slice(&json_run.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for the full report as JSON on stdout; got {e}: {}",
+            excerpt(&String::from_utf8_lossy(&json_run.stdout))
+        )
+    });
+    assert_eq!(v["ok"], false, "looked for ok false; got {v}");
+    assert_eq!(
+        v["refusal"]["code"], "E2003",
+        "looked for the refusal in the report; got {v}"
+    );
+    assert_eq!(
+        v["dirs"][0]["writable"], false,
+        "looked for the record directory reported unwritable; got {v}"
+    );
+    assert!(
+        String::from_utf8_lossy(&json_run.stderr).contains("E2003"),
+        "looked for the code on stderr; got {}",
+        String::from_utf8_lossy(&json_run.stderr)
+    );
+    let text = String::from_utf8_lossy(&text_run.stdout);
+    assert!(
+        text_run.status.code() == Some(1)
+            && text.starts_with("doctor: problems found")
+            && text.contains("record directory")
+            && text.contains("refused: E2003"),
+        "looked for exit 1, the full text report, and its refused line; got exit {:?} with {}",
+        text_run.status.code(),
+        excerpt(&text)
+    );
+}
+
+/// Item 83 (review n9): the `possibly agent-issued` note is printed by
+/// every owner verb from one place and by no read verb.
+#[test]
+fn the_possibly_agent_issued_note_is_on_every_owner_verb_and_no_read_verb() {
+    let p = Project::initialized();
+    let run = |args: &[&str]| -> String {
+        let out = p
+            .tm()
+            .args(args)
+            .env("CLAUDECODE", "1")
+            .env("AGENTBOX_AGENT", "claude")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "looked for exit 0 from tm {} under a harness variable; got {:?} with {}",
+            args.join(" "),
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let note = "note: possibly agent-issued (harness claude)";
+    for owner in [
+        &["settings", "set", "view.rows_per_page", "9"][..],
+        &["settings", "unset", "view.rows_per_page"],
+        &["report", "add", "report.md"],
+        &["lock", "break"],
+        &["audit"],
+        &["status"],
+    ] {
+        let text = run(owner);
+        assert!(
+            text.starts_with(note),
+            "looked for the note first in tm {}'s output; got {}",
+            owner.join(" "),
+            excerpt(&text)
+        );
+    }
+    for read in [
+        &["settings", "show"][..],
+        &["report", "list"],
+        &["lock", "status"],
+        &["status", "--flags"],
+        &["audit", "last"],
+        &["doctor"],
+    ] {
+        let text = run(read);
+        assert!(
+            !text.contains("possibly agent-issued"),
+            "looked for no note from the read verb tm {}; got {}",
+            read.join(" "),
+            excerpt(&text)
+        );
+    }
+}
+
+#[test]
+fn lock_status_and_break_without_a_holder() {
+    let p = Project::initialized();
+    let s = p.json(&["lock", "status"]);
+    assert!(s.is_null(), "not held; {s}");
+    assert_eq!(p.ok(&["lock", "status"]).trim(), "not held");
+    let b = p.json(&["lock", "break"]);
+    assert!(b["taken_over"].is_null(), "nothing to break; {b}");
+}
+
+#[test]
+fn settings_show_set_and_unset() {
+    // Section 10's settings.show (owner ruling, 2026-12-03): the effective
+    // value, the 11.19 default with set_by null while unset; the set value
+    // with its settings.changed event after a set; the default again after
+    // the unset; null for a key with no default.
+    let p = Project::initialized();
+    let row_of = |show: &Value, key: &str| -> Value {
+        show.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == key)
+            .unwrap_or_else(|| panic!("looked for {key} in settings.show; got {show}"))
+            .clone()
+    };
+    let show = p.json(&["settings", "show"]);
+    let row = row_of(&show, "view.rows_per_page");
+    assert_eq!(row["default"], json!({"t": "int", "v": "500"}), "{row}");
+    assert_eq!(
+        row["value"],
+        json!({"t": "int", "v": "500"}),
+        "unset: the effective value is the 11.19 default; {row}"
+    );
+    assert!(row["set_by"].is_null(), "unset: no event set it; {row}");
+    let budget = row_of(&show, "keep.budget_mib");
+    assert!(
+        budget["value"].is_null() && budget["default"].is_null() && budget["set_by"].is_null(),
+        "a key with no default reads null while unset; {budget}"
+    );
+    let set = p.json(&["settings", "set", "view.rows_per_page", "3"]);
+    assert_eq!(set["value"], json!({"t": "int", "v": "3"}), "{set}");
+    let show = p.json(&["settings", "show"]);
+    let row = row_of(&show, "view.rows_per_page");
+    assert_eq!(row["value"], json!({"t": "int", "v": "3"}), "set: {row}");
+    assert!(
+        row["set_by"].as_str().unwrap().starts_with("sha256:"),
+        "set: set_by is the settings.changed event; {row}"
+    );
+    let list = p.json(&["settings", "set", "manifest.ignore", "*.log", "tmp/"]);
+    assert_eq!(list["value"]["t"], "list", "{list}");
+    p.json(&["settings", "unset", "view.rows_per_page"]);
+    let show = p.json(&["settings", "show"]);
+    let row = row_of(&show, "view.rows_per_page");
+    assert_eq!(
+        (&row["value"], &row["set_by"]),
+        (&json!({"t": "int", "v": "500"}), &Value::Null),
+        "unset again: the default, no event; {row}"
+    );
+    assert_eq!(p.code(&["settings", "set", "no.such.key", "1"]), "E7001");
+    assert_eq!(
+        p.code(&["settings", "set", "view.rows_per_page", "0"]),
+        "E7002"
+    );
+    assert_eq!(
+        p.code(&["settings", "set", "hashing.trust_ctime", "maybe"]),
+        "E7002"
+    );
+    assert_eq!(p.code(&["settings", "unset", "no.such.key"]), "E7001");
+}
+
+#[test]
+fn a_record_whose_format_is_above_this_binary_reads_and_refuses_writes_with_e2008() {
+    // E2008 (11.12; item 73; NFR Rollout): record.json's `format` raised
+    // past this binary's; the record opens read-only, every write is
+    // refused with the format needed in the message.
+    let p = Project::initialized();
+    let path = p.tmp.path().join("record/record.json");
+    let mut header: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let format = header["format"].as_u64().unwrap();
+    header["format"] = json!(format + 1);
+    std::fs::write(&path, format!("{header}\n")).unwrap();
+    let show = p.json(&["settings", "show"]);
+    assert!(
+        show.is_array(),
+        "a read still serves from a read-only record; got {show}"
+    );
+    let (exit, obj) = p.refused(&["settings", "set", "view.rows_per_page", "3"]);
+    assert_eq!(exit, 1, "a catalog refusal; {obj}");
+    assert_eq!(obj["code"], "E2008", "looked for E2008; got {obj}");
+    assert!(
+        obj["message"]
+            .as_str()
+            .unwrap()
+            .contains(&(format + 1).to_string()),
+        "the message names the record's format; got {}",
+        obj["message"]
+    );
+}
+
+// ------------------------------------------------------------- exit codes
+
+#[test]
+fn exit_code_2_is_usage() {
+    let p = Project::initialized();
+    let out = p.tm().args(["file", "frobnicate"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let out = p
+        .tm()
+        .args(["claim", "add", "--sentence", "x"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "missing required flags");
+    let out = p.tm().args(["init"]).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "init needs --record or --attach"
+    );
+    let out = p.tm().args(["--version"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("tm "));
+}
+
+/// Item 83's one rule for a malformed argument (review m5): a value not
+/// of its form is a usage fault, exit 2, met by clap with no catalog code;
+/// a well-formed handle or ref that names nothing is the Core's refusal
+/// with its code.
+#[test]
+fn a_malformed_argument_is_a_usage_fault_and_an_unknown_one_a_catalog_refusal() {
+    let p = Project::initialized();
+    let usage = |args: &[&str]| {
+        let out = p.tm().args(args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "looked for exit 2 (usage) from tm {}; got {:?} with stderr {}",
+            args.join(" "),
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "looked for no error object on a usage fault; got {}",
+            excerpt(&String::from_utf8_lossy(&out.stdout))
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !err.contains("E3007") && !err.contains("E6201"),
+            "looked for no catalog code on a usage fault; got {err}"
+        );
+    };
+    usage(&["file", "lineage", "X"]);
+    usage(&["file", "lineage", "F1"]);
+    usage(&["claim", "show", "X"]);
+    usage(&["claim", "evidence", "7"]);
+    usage(&["claim", "list", "--cited", "X"]);
+    usage(&["claim", "list", "--report", "report.md"]);
+    usage(&["claim", "list", "--state", "x"]);
+    usage(&["claim", "list", "--kind", "x"]);
+    usage(&["audit", "--since", "nonsense"]);
+    // Review n8: --start and --limit belong to the row range; beside the
+    // cells spelling they are a usage fault, not ignored.
+    usage(&["file", "rows", "F1@v1#gene_id=G01", "--start", "2"]);
+    usage(&["table", "preview", "F1@v1#gene_id=G01", "--limit", "2"]);
+    usage(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "s",
+        "--kind",
+        "qualitative",
+        "--cited",
+        "F1@v1",
+        "--ref",
+        "X",
+    ]);
+    // Well formed and unknown: the Core's codes.
+    assert_eq!(
+        p.code(&["file", "lineage", "F1@v9"]),
+        "E3007",
+        "a well-formed version handle that names nothing"
+    );
+    assert_eq!(
+        p.code(&["claim", "show", "C7"]),
+        "E6201",
+        "a well-formed ref that names nothing"
+    );
+}
+
+#[test]
+fn exit_code_1_prints_the_error_object_with_json_and_the_code_without() {
+    let p = Project::initialized();
+    let (exit, obj) = p.refused(&["claim", "show", "C7"]);
+    assert_eq!(exit, 1);
+    assert_eq!(obj["code"], "E6201", "{obj}");
+    assert!(obj["message"].as_str().unwrap().contains("C7"), "{obj}");
+    for key in [
+        "code",
+        "message",
+        "rule",
+        "field",
+        "owner_command",
+        "subject",
+    ] {
+        assert!(obj.get(key).is_some(), "the 11.12 object has {key}; {obj}");
+    }
+    let out = p.tm().args(["claim", "show", "C7"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "no JSON without --json");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("E6201"),
+        "the code is printed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn exit_code_3_when_the_lock_is_held_by_a_live_holder() {
+    // `tm lock break` waits one takeover period (the 11.19 minimum, 30 s)
+    // for a heartbeat that keeps changing, then gives up with E2201.
+    let p = Project::initialized();
+    p.ok(&["settings", "set", "lock.takeover_seconds", "30"]);
+    let lock_path = p.tmp.path().join("record/main/lock");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let holder = {
+        let lock_path = lock_path.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut tick = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let hb = format!("2026-12-03T00:{:02}:{:02}Z", tick / 60, tick % 60);
+                let text = format!(
+                    "{{\"epoch\":7,\"heartbeat\":\"{hb}\",\"host\":\"login9\",\"pid\":4242,\"started\":\"2026-12-03T00:00:00Z\"}}\n"
+                );
+                std::fs::write(&lock_path, text).unwrap();
+                tick += 1;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        })
+    };
+    let (exit, obj) = p.refused(&["lock", "break"]);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    holder.join().unwrap();
+    assert_eq!(obj["code"], "E2201", "{obj}");
+    assert_eq!(exit, 3, "lock not acquired is exit 3; {obj}");
+}
+
+#[test]
+fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
+    let p = Project::fixture();
+    // The year in the first event line (project.created, never re-read
+    // once folded) changes: its ID no longer matches.
+    let seg = p.tmp.path().join("record/main/seg-000001.jsonl");
+    let text = std::fs::read_to_string(&seg).unwrap();
+    let changed = text.replacen("\"at\":\"2026-", "\"at\":\"2027-", 1);
+    assert_ne!(changed, text, "the first event's year was found");
+    std::fs::write(&seg, changed).unwrap();
+    let out = p.tm().args(["audit", "--json"]).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "integrity failure found is exit 4; stdout {} stderr {}",
+        excerpt(&String::from_utf8_lossy(&out.stdout)),
+        excerpt(&String::from_utf8_lossy(&out.stderr))
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["integrity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "segment_byte_changed"),
+        "looked for segment_byte_changed among the findings; got {}",
+        v["integrity"]
+    );
+    assert!(
+        v["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "E2103"),
+        "a changed byte is corruption, E2103; got {}",
+        v["errors"]
+    );
+    assert!(
+        v["event"].is_null(),
+        "no audit.completed on a tampered record (item 80); got {}",
+        v["event"]
+    );
+    assert_eq!(
+        (&v["report"]["ran"]["rerun"], &v["report"]["verdicts"]),
+        (&json!(false), &Value::Null),
+        "the stopped audit's report says the re-run did not run (item 80); got {}",
+        v["report"]
+    );
+    assert!(
+        Path::new(v["json_path"].as_str().unwrap()).is_file(),
+        "the report was written before the exit; {}",
+        v["json_path"]
+    );
+}
+
+#[test]
+fn audit_on_a_record_with_a_removed_line_writes_its_report_and_takes_no_lock() {
+    // The segment_line_removed case through the binary (section 9's audit
+    // row; item 80): the open-time index catch-up would have rebuilt from
+    // the shifted chain and refused with E2103 before the report; the
+    // audit now verifies first, writes its report under --out DIR naming
+    // the case with its code, takes no lock, records no event, exits 4.
+    let p = Project::initialized();
+    p.ok(&["settings", "set", "view.rows_per_page", "7"]);
+    p.ok(&["settings", "set", "view.rows_per_page", "8"]);
+    let main = p.tmp.path().join("record/main");
+    let seg = main.join("seg-000001.jsonl");
+    let text = std::fs::read_to_string(&seg).unwrap();
+    // Batch 2 is its header line {"b":2,...,"len":L,"n":1} and one event
+    // line; the event line goes and the header's len becomes 0.
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("{\"b\":2,"))
+        .unwrap_or_else(|| {
+            panic!(
+                "looked for batch 2's header; segment opens {}",
+                excerpt(&text)
+            )
+        });
+    let mut header: Value = serde_json::from_str(lines[at]).unwrap();
+    header["len"] = json!(0);
+    let mut tampered = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i == at {
+            tampered.push_str(&header.to_string());
+            tampered.push('\n');
+        } else if i != at + 1 {
+            tampered.push_str(line);
+        }
+    }
+    std::fs::write(&seg, &tampered).unwrap();
+    let head_path = main.join("HEAD");
+    let mut head: Value =
+        serde_json::from_str(&std::fs::read_to_string(&head_path).unwrap()).unwrap();
+    head["offset"] = json!(tampered.len());
+    std::fs::write(&head_path, format!("{head}\n")).unwrap();
+    let head_before = std::fs::read(&head_path).unwrap();
+    let seg_before = std::fs::read(&seg).unwrap();
+
+    let out_dir = p.tmp.path().join("audit-out");
+    let out = p
+        .tm()
+        .args(["audit", "--out", out_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "integrity failure found is exit 4; stdout {} stderr {}",
+        excerpt(&String::from_utf8_lossy(&out.stdout)),
+        excerpt(&String::from_utf8_lossy(&out.stderr))
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for tm audit's JSON on stdout; got {e}: {} (stderr {})",
+            excerpt(&String::from_utf8_lossy(&out.stdout)),
+            excerpt(&String::from_utf8_lossy(&out.stderr))
+        )
+    });
+    assert!(
+        v["integrity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "segment_line_removed"),
+        "looked for segment_line_removed among the findings; got {}",
+        v["integrity"]
+    );
+    assert!(
+        v["event"].is_null(),
+        "no audit.completed; got {}",
+        v["event"]
+    );
+    let json_path = PathBuf::from(v["json_path"].as_str().unwrap());
+    assert!(
+        json_path.starts_with(out_dir.join("audit")) && json_path.is_file(),
+        "the report is under DIR/audit/; got {}",
+        json_path.display()
+    );
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert!(
+        report["integrity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["finding"] == "segment_line_removed" && f["code"] == "E2103"),
+        "the written report names the case with its code; got {}",
+        report["integrity"]
+    );
+    assert_eq!(
+        (&report["files"], &report["verdicts"], &report["open"]),
+        (&Value::Null, &Value::Null, &Value::Null),
+        "a stopped audit re-hashes and re-runs nothing, and says so with null, not [] (item 80); {report}"
+    );
+    assert_eq!(
+        report["ran"],
+        json!({"verification": true, "rehash": false, "rerun": false}),
+        "looked for ran naming verification alone; got {}",
+        report["ran"]
+    );
+    let page = std::fs::read_to_string(v["html_path"].as_str().unwrap()).unwrap();
+    assert!(
+        page.contains("segment_line_removed") && page.contains("E2103"),
+        "the page names the case and its code; page opens {}",
+        excerpt(&page)
+    );
+    assert!(
+        page.contains("not run: verification found 1 finding(s)"),
+        "looked for the not-run cell on the stopped audit's page (item 80); page opens {}",
+        excerpt(&page)
+    );
+    assert_eq!(
+        std::fs::read(&head_path).unwrap(),
+        head_before,
+        "HEAD is as the tamper left it: no lock was taken"
+    );
+    assert_eq!(
+        std::fs::read(&seg).unwrap(),
+        seg_before,
+        "the segment is as the tamper left it: no event was recorded"
+    );
+}
+
+// --------------------------------------------------------------- parity
+
+/// The verb and arguments for a section 10 query and its `params`.
+fn args_for(query: &str, params: &Value) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let mut push = |a: &[&str]| args.extend(a.iter().map(|s| (*s).to_owned()));
+    let opt = |args: &mut Vec<String>, flag: &str, v: &Value| match v {
+        Value::Null => {}
+        Value::String(s) => {
+            args.push(flag.to_owned());
+            args.push(s.clone());
+        }
+        other => {
+            args.push(flag.to_owned());
+            args.push(other.to_string());
+        }
+    };
+    let s = |k: &str| params[k].as_str().unwrap().to_owned();
+    match query {
+        "files.list" => {
+            push(&["file", "list"]);
+            for k in ["level", "kind", "cited", "retired", "analysis", "text"] {
+                opt(&mut args, &format!("--{k}"), &params[k]);
+            }
+        }
+        "files.show" => push(&["file", "show", &s("file")]),
+        "files.lineage" => {
+            push(&["file", "lineage", &s("version")]);
+            opt(&mut args, "--depth", &params["depth"]);
+        }
+        "claims.list" => {
+            push(&["claim", "list"]);
+            opt(&mut args, "--ref-prefix", &params["ref_prefix"]);
+            for k in ["state", "kind", "cited", "flag", "report"] {
+                opt(&mut args, &format!("--{k}"), &params[k]);
+            }
+        }
+        "claims.show" | "claims.evidence" | "claims.citing_rows" => {
+            let verb = match query {
+                "claims.show" => "show",
+                "claims.evidence" => "evidence",
+                _ => "citing-rows",
+            };
+            push(&["claim", verb, &s("ref")]);
+            opt(&mut args, "--limit", &params["limit"]);
+        }
+        "claims.history" => push(&["claim", "history", &s("ref")]),
+        "reports.list" => push(&["report", "list"]),
+        "reports.spans" => push(&["report", "spans", &s("report")]),
+        "flags.list" => {
+            push(&["status", "--flags"]);
+            opt(&mut args, "--name", &params["name"]);
+            opt(&mut args, "--subject", &params["subject"]);
+        }
+        "audit.last" => push(&["audit", "last"]),
+        "settings.show" => push(&["settings", "show"]),
+        other => panic!("no verb for query {other}"),
+    }
+    args
+}
+
+/// G9, the CLI half: every `tm-data` entry of every page equals the verb's
+/// `--json` for the same query and parameters, refused entries included,
+/// under a non-default `view.rows_per_page` so the limits are passed. A
+/// second export (review n7), made after `de.tsv` is removed and its parse
+/// cache dropped, has `claims.evidence` refused with `E3203` on the page
+/// and from the verb, so the refused branch runs.
+#[test]
+fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "view.rows_per_page", "3"]);
+    p.ok(&[
+        "claim",
+        "review",
+        "C7",
+        "--outcome",
+        "question",
+        "--note",
+        "which batch?",
+    ]);
+    p.ok(&["audit"]);
+    let (compared, refused) = parity(&p, &p.tmp.path().join("parity"));
+    assert!(
+        compared >= 60,
+        "looked for every page's calls; compared only {compared}"
+    );
+    assert!(
+        refused.is_empty(),
+        "looked for no refused entry in the fixture's export; got {refused:?}"
+    );
+    let de_cache = cache_file(&p, "de.tsv");
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    std::fs::remove_file(&de_cache).unwrap();
+    let (compared_again, refused) = parity(&p, &p.tmp.path().join("parity-refused"));
+    assert!(
+        compared_again >= compared,
+        "looked for every entry of the first export in the second; compared {compared_again} against {compared}"
+    );
+    assert!(
+        !refused.is_empty() && refused.iter().all(|c| c == "E3203"),
+        "looked for refused claims.evidence entries, every one E3203 (bytes missing); got {refused:?}"
+    );
+}
+
+/// Export into `out` and compare every page's `tm-data` entries with the
+/// verbs' `--json`: (entries compared, the codes of the refused ones).
+fn parity(p: &Project, out: &Path) -> (usize, Vec<String>) {
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let mut pages = Vec::new();
+    let mut reports = Vec::new();
+    for entry in walk(out) {
+        if entry.extension().is_some_and(|e| e == "html") {
+            // 11.20: the last audit's report is copied into `DIR/audit/`;
+            // it is item 80's own page, not an 11.20 page.
+            if entry
+                .parent()
+                .and_then(|d| d.file_name())
+                .is_some_and(|d| d == "audit")
+            {
+                reports.push(entry);
+            } else {
+                pages.push(entry);
+            }
+        }
+    }
+    assert_eq!(
+        reports.len(),
+        1,
+        "looked for the one copied audit report under audit/; got {reports:?}"
+    );
+    assert_eq!(pages.len(), 19, "the gate A page set; got {pages:?}");
+    let mut compared = 0;
+    let mut refused = Vec::new();
+    for page in &pages {
+        let html = std::fs::read_to_string(page).unwrap();
+        if page.file_name().is_some_and(|n| n == "audit.html") && !html.contains("id=\"tm-data\"") {
+            continue;
+        }
+        for entry in tm_data(&html) {
+            let query = entry["query"].as_str().unwrap();
+            let args = args_for(query, &entry["params"]);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let got = if entry.get("error").is_some() {
+                let (exit, obj) = p.refused(&refs);
+                assert_eq!(exit, 1, "a refused query exits 1; {obj}");
+                refused.push(obj["code"].as_str().unwrap_or_default().to_owned());
+                obj
+            } else {
+                p.json(&refs)
+            };
+            let want = entry.get("result").or_else(|| entry.get("error")).unwrap();
+            assert_eq!(
+                &got,
+                want,
+                "{}: tm {} --json differs from the page's {query} entry with params {}",
+                page.display(),
+                args.join(" "),
+                entry["params"]
+            );
+            compared += 1;
+        }
+    }
+    (compared, refused)
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[test]
+fn probe_child_renames_the_probe_file() {
+    let p = Project::empty();
+    let from = p.tmp.path().join("probe.a");
+    let to = p.tmp.path().join("probe.b");
+    std::fs::write(&from, "probe\n").unwrap();
+    p.tm()
+        .arg("probe-child")
+        .env("TM_PROBE_FROM", &from)
+        .env("TM_PROBE_TO", &to)
+        .assert()
+        .success();
+    assert!(to.is_file() && !from.exists(), "the child renamed the file");
+}
+
+/// The SHA-256 of a file as hex, for a checksum list.
+fn sha256_hex(path: &Path) -> String {
+    // The GNU line form is `<hex>  <name>`; tm-core's own hashing is the
+    // reference, read back through `file show`'s fingerprint would need a
+    // registration first, so a tiny SHA-256 is computed here by shelling
+    // out to the system tool every smoke host has.
+    let out = std::process::Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("sha256sum is on the host");
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}

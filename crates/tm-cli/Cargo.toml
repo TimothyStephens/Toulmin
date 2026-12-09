@@ -1,0 +1,28 @@
+[package]
+name = "tm-cli"
+version = "0.1.0"
+description = "Toulmin's owner command line, the `tm` binary: every gate A command parses its arguments, calls one Core function, and renders the result; the one crate that constructs an OwnerCap"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tm"
+path = "src/main.rs"
+
+[dependencies]
+# Argument parsing, the allocator the musl binary needs (item 1; the P0
+# spike), and the JSON values the Core's results are.
+clap.workspace = true
+mimalloc.workspace = true
+serde_json.workspace = true
+tm-core.workspace = true
+# The one place the `construct` feature is enabled (4.2 rule 4, item 43).
+tm-owner-cap = { workspace = true, features = ["construct"] }
+
+[dev-dependencies]
+assert_cmd.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,28 +1,31 @@
 //! `tm audit` orchestration (item 80; CUJ 8; G13; section 9's `audit`
-//! row): verify the chain and the kept objects, re-hash every registered
-//! version's file, re-run every claim check and compare it with the stored
-//! verdict, list the open items, write the report as
-//! `audit/<report_hash>.json` and `audit/<report_hash>.html`, and record
-//! `audit.completed`.
+//! row): verify the chain and the kept objects, read-only and before the
+//! lock; on any finding but a torn tail beyond `HEAD.offset` write the
+//! report naming each finding with its code, take no lock, record no
+//! event; otherwise, under the lock, re-hash every registered version's
+//! file, re-run every claim check and compare it with the stored verdict,
+//! list the open items, write the report as `audit/<report_hash>.json`
+//! and `audit/<report_hash>.html`, and record `audit.completed`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use tm_claims::claim::{Content, Kind};
 use tm_formats::canonical;
-use tm_formats::events::{EventType, KnownEvent};
+use tm_formats::events::{Event, EventType, KnownEvent};
 use tm_formats::id::{EventId, id_of};
 use tm_index::Param;
 use tm_owner_cap::OwnerCap;
-use tm_record::Finding;
+use tm_record::{Finding, FindingKind};
 
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
-use crate::ops::{Core, Locked, files, latest_version, owner};
+use crate::ops::{Core, Locked, files, latest_version, owner, read_version};
 use crate::read::Flag;
-use crate::read::claims::{claim_rows, current_verdict, revision_content};
+use crate::read::claims::{claim_rows, current_verdict};
 use crate::read::flags::compute;
-use crate::{Code, Error, Result, stat_cache};
+use crate::{Code, Error, FormatError, Result, index, stat_cache};
 
 /// `--since LAST` or `--since <event id>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,13 +91,23 @@ pub struct Report {
     pub counts: Counts,
     /// The integrity findings.
     pub findings: Vec<Finding>,
-    /// The `audit.completed` event.
-    pub event: EventId,
+    /// What the audit reports as catalog errors (section 9's audit row:
+    /// `E2101` for a torn tail the audit's own lock truncated and recorded,
+    /// `E2101`, `E2102`, `E2103` for the integrity findings, `E3401` for
+    /// each hash mismatch), one error per finding and per mismatched file,
+    /// so the codes are produced where the row lists them; the report's
+    /// `integrity` and `files` lists carry the same facts.
+    pub errors: Vec<FormatError>,
+    /// The `audit.completed` event; `None` when verification found a
+    /// finding and the audit stopped with its report written and no lock
+    /// taken (item 80).
+    pub event: Option<EventId>,
 }
 
 fn finding_json(f: &Finding) -> Value {
     json!({
         "finding": f.kind.name(),
+        "code": f.kind.code().as_str(),
         "segment": f.segment,
         "offset": f.offset,
         "object": f.object.as_ref().map(EventId::as_str),
@@ -162,20 +175,54 @@ fn outcome_summary(body: &Map<String, Value>) -> Value {
 
 /// `tm audit [--since LAST] [--out DIR]`.
 ///
+/// The order of steps (item 80; section 9's audit row): nothing that
+/// needs a sound chain runs first. The caller opens the Core without the
+/// open-time index catch-up ([`Core::open_unsynced`]); the record is
+/// verified read-only and before the lock; on any finding but a torn tail
+/// beyond `HEAD.offset`, the report is written and the audit stops, with
+/// no lock and no event; otherwise the lock is taken (which truncates a
+/// torn tail, 3.1, and brings the index to the head), the settings are
+/// reloaded, `--since` is resolved, the record is verified again, and on a
+/// clean record the audit re-hashes, re-runs, lists, writes, and records
+/// `audit.completed`.
+///
 /// # Errors
 /// `E7201` a `--since` that names no `audit.completed`; the checks' codes; the lock's and the
 /// append's; `Error::Io` when the report cannot be written.
 pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
+    // Integrity first, read-only and before the lock (item 38; item 80):
+    // a torn tail beyond HEAD.offset is uncommitted bytes the lock
+    // truncates (3.1), not tampering; anything else stops the audit here,
+    // so the index catch-up never runs on a tampered record. A stopped
+    // audit's report carries `since` null: it skipped nothing.
+    let findings = core.project.record.verify()?;
+    if findings
+        .iter()
+        .any(|f| f.kind != FindingKind::TornTailBeyondHead)
+    {
+        return stopped(core, args, None, findings);
+    }
+
+    let mut locked = core.lock(cap, |_, _| {})?;
+    locked.core.reload_settings()?;
     let since = match &args.since {
-        Some(s) => Some(since_audit(core, s)?),
+        Some(s) => Some(since_audit(locked.core, s)?),
         None => None,
     };
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let since_id = since.as_ref().map(|(id, _)| id.clone());
     let at = locked.core.at.clone();
     let mut counts = Counts::default();
+    let torn_tail = locked.read_in.torn_tail;
 
-    // Integrity: chains and kept objects (item 38).
+    // Verified again under the lock, after the truncation; a finding here
+    // stops the audit the same way, the lock released with its queued
+    // events as their own batch (item 75).
     let findings = locked.core.project.record.verify()?;
+    if !findings.is_empty() {
+        let report = stopped(locked.core, args, since_id.as_deref(), findings);
+        locked.release()?;
+        return report;
+    }
 
     let files_json = rehash_files(
         &mut locked,
@@ -194,12 +241,12 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         .collect();
     counts.open_flags = flags.iter().filter(|f| !f.label).count() as u64;
 
-    let since_id = since.as_ref().map(|(id, _)| id.clone());
     let report = json!({
         "audit": 1,
         "at": at,
         "since": since_id,
-        "integrity": findings.iter().map(finding_json).collect::<Vec<_>>(),
+        "ran": ran(true),
+        "integrity": [],
         "files": files_json,
         "verdicts": verdicts_json,
         "open": {
@@ -207,21 +254,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
             "unreviewed": unreviewed,
         },
     });
-    let report_hash = id_of(&report)?;
-    let dir = args
-        .out
-        .clone()
-        .unwrap_or_else(|| locked.core.project.record.root().to_path_buf())
-        .join("audit");
-    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    let stem = &report_hash.as_str()[7..];
-    let json_path = dir.join(format!("{stem}.json"));
-    let html_path = dir.join(format!("{stem}.html"));
-    let mut text = canonical::canonical(&report)?;
-    text.push('\n');
-    std::fs::write(&json_path, text).map_err(|e| Error::io(&json_path, e))?;
-    std::fs::write(&html_path, html(&report, &report_hash))
-        .map_err(|e| Error::io(&html_path, e))?;
+    let (report_hash, json_path, html_path) = write_report(locked.core, args, &report)?;
 
     let ev = KnownEvent::new(
         EventType::AuditCompleted,
@@ -233,15 +266,129 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
+    let errors = reported_errors(torn_tail, &[], &report["files"]);
     Ok(Report {
         json: report,
         report_hash,
         json_path,
         html_path,
         counts,
-        findings,
-        event: committed.own()[0].clone(),
+        findings: Vec::new(),
+        errors,
+        event: Some(committed.own()[0].clone()),
     })
+}
+
+/// Item 80's `ran` object: which parts of the audit ran. Verification
+/// runs in every audit; the re-hash and the re-run only when the audit
+/// took the lock on a record that verified.
+fn ran(rehash_and_rerun: bool) -> Value {
+    json!({
+        "verification": true,
+        "rehash": rehash_and_rerun,
+        "rerun": rehash_and_rerun,
+    })
+}
+
+/// The audit that verification stopped (item 80): the report names each
+/// finding with its code, `ran` says the re-hash and the re-run did not
+/// run, `files`, `verdicts`, and `open` are `null` (not run; `[]` would
+/// mean ran and found nothing), and no `audit.completed` is recorded.
+fn stopped(
+    core: &mut Core,
+    args: &Args,
+    since: Option<&str>,
+    findings: Vec<Finding>,
+) -> Result<Report> {
+    let report = json!({
+        "audit": 1,
+        "at": core.at,
+        "since": since,
+        "ran": ran(false),
+        "integrity": findings.iter().map(finding_json).collect::<Vec<_>>(),
+        "files": Value::Null,
+        "verdicts": Value::Null,
+        "open": Value::Null,
+    });
+    let (report_hash, json_path, html_path) = write_report(core, args, &report)?;
+    let errors = reported_errors(None, &findings, &report["files"]);
+    Ok(Report {
+        json: report,
+        report_hash,
+        json_path,
+        html_path,
+        counts: Counts::default(),
+        findings,
+        errors,
+        event: None,
+    })
+}
+
+/// Write `audit/<report_hash>.json` and `.html` under `--out DIR` or the
+/// record directory (item 80).
+fn write_report(core: &Core, args: &Args, report: &Value) -> Result<(EventId, PathBuf, PathBuf)> {
+    let report_hash = id_of(report)?;
+    let dir = args
+        .out
+        .clone()
+        .unwrap_or_else(|| core.project.record.root().to_path_buf())
+        .join("audit");
+    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    let stem = &report_hash.as_str()[7..];
+    let json_path = dir.join(format!("{stem}.json"));
+    let html_path = dir.join(format!("{stem}.html"));
+    let mut text = canonical::canonical(report)?;
+    text.push('\n');
+    std::fs::write(&json_path, text).map_err(|e| Error::io(&json_path, e))?;
+    std::fs::write(&html_path, html(report, &report_hash)).map_err(|e| Error::io(&html_path, e))?;
+    Ok((report_hash, json_path, html_path))
+}
+
+/// What the audit reports as catalog errors (section 9's audit row): a
+/// torn tail its own lock truncated and recorded (3.1), under `E2101`,
+/// since `verify` runs after the truncation; each integrity finding under
+/// its code (`E2101`, `E2102`, `E2103`); and each hash mismatch under
+/// `E3401`.
+fn reported_errors(
+    torn_tail: Option<tm_record::TornTail>,
+    findings: &[Finding],
+    files: &Value,
+) -> Vec<FormatError> {
+    let mut errors: Vec<FormatError> = torn_tail
+        .map(|t| {
+            FormatError::new(
+                Code::E2101,
+                format!(
+                    "a torn tail of {} bytes beyond HEAD.offset {} in segment {} was truncated at lock time and recorded",
+                    t.bytes, t.offset, t.segment
+                ),
+            )
+        })
+        .into_iter()
+        .collect();
+    errors.extend(
+        findings
+            .iter()
+            .map(|f| FormatError::new(f.kind.code(), format!("{}: {}", f.kind.name(), f.message))),
+    );
+    for f in files.as_array().into_iter().flatten() {
+        if f.get("observed").is_some_and(|o| !o.is_null()) {
+            errors.push(
+                FormatError::new(
+                    Code::E3401,
+                    format!(
+                        "{} re-hashes to {} but its latest version {} is {}",
+                        f["path"].as_str().unwrap_or_default(),
+                        f["observed"].as_str().unwrap_or_default(),
+                        f["version"].as_str().unwrap_or_default(),
+                        f["expected"].as_str().unwrap_or_default()
+                    ),
+                )
+                .with_subject(f["path"].as_str().unwrap_or_default()),
+            );
+        }
+    }
+    errors
 }
 
 /// Files: a full re-hash of every registered input against its latest
@@ -273,6 +420,10 @@ fn rehash_files(
         let Some(latest) = latest else {
             continue;
         };
+        // The baseline is the chain's (section 9's resolve-by-ID rule;
+        // item 80): the index row found the candidate, the
+        // `file.version_added` it names gives the expected fingerprint.
+        let latest = read_version(locked.core, &latest)?;
         if let Some(since_at) = since_at
             && let Some(e) = &entry
             && e.confirmed_at.as_deref().is_some_and(|c| c >= since_at)
@@ -331,10 +482,36 @@ fn rehash_files(
     Ok(files_json)
 }
 
+/// A known event read from the chain by ID through the index's `events`
+/// table (section 9's resolve-by-ID rule): the index names the candidate,
+/// the chain is the baseline.
+///
+/// # Errors
+/// `E2103` when the ID is not on the chain, the position does not hold
+/// it, or the event is opaque; `Error::Index`.
+fn chain_event(core: &mut Core, id: &str, what: &str) -> Result<KnownEvent> {
+    let mut tx = core.index.begin()?;
+    let stored = index::read_event(&mut tx, &core.project.record, id)?;
+    tx.rollback()?;
+    match stored.line.event {
+        Event::Known(k) => Ok(k),
+        Event::Opaque(_) => Err(Error::code(
+            Code::E2103,
+            format!("{id} is opaque; it is not a {what}"),
+        )),
+    }
+}
+
 /// Verdicts: every claim's current revision re-checked and compared with
 /// the stored verdict on `evidence`, `assertion`, `final_rows_hash`, and
-/// `key_map_hash`. Returns the `verdicts` entries of the report (one per
-/// change) and counts the rest.
+/// `key_map_hash`. The index finds the candidates (the `claims` row and
+/// the `verdicts` row of its current revision); the baseline is read from
+/// the chain by event ID (item 80; 5.3's index row: a forged index row
+/// changes no audit result): the stored verdict from the `claim.checked`
+/// the index names, the revision's content from its `claim.added` or
+/// `claim.revised`, and the kind from the claim's `claim.added`. Returns
+/// the `verdicts` entries of the report (one per change) and counts the
+/// rest.
 fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<Value>> {
     let claims = {
         let mut tx = locked.core.tx()?;
@@ -345,29 +522,51 @@ fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<
     let limit = locked.core.settings.rows_per_page();
     let mut verdicts_json = Vec::new();
     for row in &claims {
-        let (content, stored) = {
+        let stored = {
             let mut tx = locked.core.tx()?;
-            let c = revision_content(&mut tx, &row.current_revision)?;
             let v = current_verdict(&mut tx, row)?;
             tx.rollback()?;
-            (c, v)
+            v
         };
         let Some(stored) = stored else {
             continue;
         };
         let revision = EventId::parse(&row.current_revision)
             .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
-        let checked = check(
+        let checked_event = chain_event(locked.core, &stored.event_id, "claim.checked")?;
+        let checked_revision = checked_event.get("revision").and_then(Value::as_str);
+        if checked_revision != Some(row.current_revision.as_str()) {
+            return Err(Error::code(
+                Code::E2103,
+                format!(
+                    "the index files {} as a verdict of revision {}, but the event on the chain checks {}",
+                    stored.event_id,
+                    row.current_revision,
+                    checked_revision.unwrap_or("no revision")
+                ),
+            ));
+        }
+        let stored_body = Value::Object(checked_event.body().clone());
+        let content = Content::from_body(&chain_event(
             locked.core,
-            row.claim_ref,
-            &revision,
-            row.kind,
-            &content,
-            limit,
-        )?;
+            &row.current_revision,
+            "claim.added or claim.revised",
+        )?);
+        let added = chain_event(locked.core, &row.id, "claim.added")?;
+        let kind = added
+            .get("kind")
+            .and_then(Value::as_str)
+            .and_then(Kind::parse)
+            .ok_or_else(|| {
+                Error::code(
+                    Code::E2103,
+                    format!("{} carries no claim kind; it is not a claim.added", row.id),
+                )
+            })?;
+        let checked = check(locked.core, row.claim_ref, &revision, kind, &content, limit)?;
         counts.verdicts_rerun += 1;
         let observed = checked.event.body();
-        let stored_summary = stored.body.as_object().map_or(Value::Null, outcome_summary);
+        let stored_summary = stored_body.as_object().map_or(Value::Null, outcome_summary);
         let observed_summary = outcome_summary(observed);
         if stored_summary != observed_summary {
             counts.verdicts_changed += 1;
@@ -376,7 +575,7 @@ fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<
                 "revision": row.current_revision,
                 "stored": stored_summary,
                 "observed": observed_summary,
-                "cause": cause(&stored.body, observed),
+                "cause": cause(&stored_body, observed),
             }));
         }
     }
@@ -409,11 +608,26 @@ fn cell(v: &Value) -> String {
 }
 
 fn table(rows: &[Value], columns: &[&str]) -> String {
+    section(Some(rows), columns, 0)
+}
+
+/// A section's table; `None` rows is a part that did not run (item 80): a
+/// stopped audit's `files`, `verdicts`, and `open` are `null`, and the
+/// page says so instead of printing an empty table that reads as "none".
+fn section(rows: Option<&[Value]>, columns: &[&str], findings: usize) -> String {
     let mut out = String::from("<table><thead><tr>");
     for c in columns {
         let _ = write!(out, "<th>{}</th>", escape(c));
     }
     out.push_str("</tr></thead><tbody>");
+    let Some(rows) = rows else {
+        let _ = write!(
+            out,
+            "<tr><td colspan=\"{}\">not run: verification found {findings} finding(s)</td></tr></tbody></table>",
+            columns.len()
+        );
+        return out;
+    };
     if rows.is_empty() {
         let _ = write!(out, "<tr><td colspan=\"{}\">none</td></tr>", columns.len());
     }
@@ -434,32 +648,35 @@ fn table(rows: &[Value], columns: &[&str]) -> String {
 /// table per section; no external resources.
 #[must_use]
 pub fn html(report: &Value, report_hash: &EventId) -> String {
-    let rows = |k: &str| -> Vec<Value> {
-        report
-            .get(k)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
+    // A part that did not run (item 80) is `null`; `[]` ran and found
+    // nothing.
+    let rows = |k: &str| -> Option<Vec<Value>> { report.get(k).and_then(Value::as_array).cloned() };
+    let findings = rows("integrity").map_or(0, |f| f.len());
     let open = report.get("open").cloned().unwrap_or(Value::Null);
-    let flags = open
-        .get("flags")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let unreviewed: Vec<Value> = open
+    let flags = open.get("flags").and_then(Value::as_array).cloned();
+    let unreviewed: Option<Vec<Value>> = open
         .get("unreviewed")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| json!({"ref": r}))
-        .collect();
+        .map(|u| u.iter().map(|r| json!({"ref": r})).collect());
+    let ran_flag = |k: &str| {
+        report
+            .get("ran")
+            .and_then(|r| r.get(k))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let ran = if ran_flag("rehash") && ran_flag("rerun") {
+        "Verification, the re-hash, and the re-run ran.".to_owned()
+    } else {
+        format!(
+            "Verification ran and found {findings} finding(s); the re-hash and the re-run did not run, no lock was taken, and no audit.completed was recorded."
+        )
+    };
     let data = crate::view::script_json(report);
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>tm audit {hash}</title>\
 <style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:.2em .5em;text-align:left}}</style>\
-</head><body><h1>tm audit</h1><p>Report <code>{hash}</code>, at {at}{since}.</p>\
+</head><body><h1>tm audit</h1><p>Report <code>{hash}</code>, at {at}{since}. {ran}</p>\
 <h2>Integrity</h2>{integrity}<h2>Hash mismatches</h2>{files}<h2>Verdict changes</h2>{verdicts}\
 <h2>Open flags</h2>{flags}<h2>Unreviewed claims</h2>{unreviewed}\
 <script type=\"application/json\" id=\"tm-data\">{data}</script></body></html>\n",
@@ -470,11 +687,11 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
             _ => String::new(),
         },
         integrity = table(
-            &rows("integrity"),
-            &["finding", "segment", "offset", "object", "message"]
+            &rows("integrity").unwrap_or_default(),
+            &["finding", "code", "segment", "offset", "object", "message"]
         ),
-        files = table(
-            &rows("files"),
+        files = section(
+            rows("files").as_deref(),
             &[
                 "path",
                 "version",
@@ -482,17 +699,20 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
                 "observed",
                 "last_confirmed",
                 "dependents"
-            ]
+            ],
+            findings
         ),
-        verdicts = table(
-            &rows("verdicts"),
-            &["ref", "revision", "stored", "observed", "cause"]
+        verdicts = section(
+            rows("verdicts").as_deref(),
+            &["ref", "revision", "stored", "observed", "cause"],
+            findings
         ),
-        flags = table(
-            &flags,
-            &["kind", "name", "subject_kind", "subject", "reason", "next"]
+        flags = section(
+            flags.as_deref(),
+            &["kind", "name", "subject_kind", "subject", "reason", "next"],
+            findings
         ),
-        unreviewed = table(&unreviewed, &["ref"]),
+        unreviewed = section(unreviewed.as_deref(), &["ref"], findings),
     )
 }
 
@@ -554,6 +774,52 @@ mod tests {
         assert!(
             !page.contains("<script>alert"),
             "no raw script element on the page: {page}"
+        );
+    }
+
+    /// Item 80 (review m1): a stopped audit's `files`, `verdicts`, and
+    /// `open` are `null`, and the page says each did not run and why,
+    /// instead of printing "none" as a clean audit would.
+    #[test]
+    fn a_stopped_audit_page_says_which_parts_did_not_run() {
+        let hash = EventId::parse(&format!("sha256:{}", "cd".repeat(32))).unwrap();
+        let stopped = json!({
+            "audit": 1,
+            "at": "2026-12-07T00:00:00Z",
+            "since": null,
+            "ran": {"verification": true, "rehash": false, "rerun": false},
+            "integrity": [{"finding": "segment_line_removed", "code": "E2103", "segment": 1,
+                           "offset": 0, "object": null, "message": "m"}],
+            "files": null,
+            "verdicts": null,
+            "open": null,
+        });
+        let page = html(&stopped, &hash);
+        let not_run = page
+            .matches("not run: verification found 1 finding(s)")
+            .count();
+        assert_eq!(
+            not_run, 4,
+            "looked for the not-run cell under hash mismatches, verdict changes, open flags, and unreviewed claims; found {not_run} in {page}"
+        );
+        assert!(
+            page.contains("the re-hash and the re-run did not run"),
+            "looked for the heading line naming the parts that did not run; page: {page}"
+        );
+        assert!(
+            !page.contains(">none<"),
+            "a stopped audit prints no `none` cell that reads as a clean section; page: {page}"
+        );
+        let clean = json!({
+            "audit": 1, "at": "2026-12-07T00:00:00Z", "since": null,
+            "ran": {"verification": true, "rehash": true, "rerun": true},
+            "integrity": [], "files": [], "verdicts": [], "open": {"flags": [], "unreviewed": []},
+        });
+        let page = html(&clean, &hash);
+        assert!(
+            page.contains("Verification, the re-hash, and the re-run ran.")
+                && !page.contains("not run:"),
+            "a clean audit's page says every part ran; page: {page}"
         );
     }
 

@@ -100,7 +100,9 @@ pub fn cited_version(text: &str) -> Result<VersionHandle> {
 ///
 /// # Errors
 /// `E6007` malformed citation; `E1003`, `E1001`, `E1004` for the files;
-/// `E6002` for a kind that does not match its inputs; `Error::Index`.
+/// `E6002` for a kind that does not match its inputs, for an assertion
+/// with `steps` null and no `cells` citation, and for one whose `cells`
+/// citations name two versions (7.2); `Error::Index`.
 pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
     let steps = args.steps_file.as_deref().map(read_json_file).transpose()?;
     let assertion = args
@@ -142,6 +144,55 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
         }
     }
     tx.rollback()?;
+    // 7.2: an assertion is checked over the steps' final table or, with
+    // steps null, the rows a `cells` citation names; with neither there is
+    // no table, and the claim is refused here, before any event (section
+    // 9's claim.add row, inherited by claim.supersede). The Checker's own
+    // guard for the same shape stays.
+    if assertion.is_some()
+        && steps.is_none()
+        && !citations
+            .iter()
+            .any(|c| matches!(c, Citation::Cells { .. }))
+    {
+        return Err(Error::code(
+            Code::E6002,
+            format!(
+                "a {} claim with an assertion (`--assert`) and no `--steps` cites cells \
+                 (`--cited F<n>@v<m>#<key>=<value>`), the rows the assertion is checked over: \
+                 `--steps` is absent and no citation names cells (7.2)",
+                args.kind.as_str()
+            ),
+        ));
+    }
+    // 7.2 (review n3): with `steps` null the final table is one table, so
+    // every `cells` citation names one version; two would leave the Checker
+    // to take whichever it met first.
+    if assertion.is_some() && steps.is_none() {
+        let mut cells_versions: Vec<VersionHandle> = Vec::new();
+        for c in &citations {
+            if let Citation::Cells { version, .. } = c
+                && !cells_versions.contains(version)
+            {
+                cells_versions.push(*version);
+            }
+        }
+        if cells_versions.len() > 1 {
+            return Err(Error::code(
+                Code::E6002,
+                format!(
+                    "a {} claim with an assertion and no `--steps` is checked over the rows its cells citations name in one table, but they name {} versions ({}): cite one version by key, or write `--steps` over the tables (7.2)",
+                    args.kind.as_str(),
+                    cells_versions.len(),
+                    cells_versions
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ),
+            ));
+        }
+    }
     if let Some(s) = &steps
         && let Some(tables) = s.get("tables").and_then(serde_json::Value::as_object)
     {

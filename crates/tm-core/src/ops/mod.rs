@@ -83,13 +83,33 @@ impl Core {
         Core::with_project(project, source)
     }
 
+    /// As [`Core::open`] without the open-time index catch-up (3.4), for
+    /// `tm audit` (section 9's audit row; item 80): a rebuild replays the
+    /// chain and would refuse a tampered one before the audit's own
+    /// verification. The index is brought to the head by the lock, when
+    /// the audit takes one; the settings read here are the index's as it
+    /// stands ([`Core::reload_settings`] under the lock).
+    ///
+    /// # Errors
+    /// Item 73's codes; `Error::Index`.
+    pub fn open_unsynced(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
+        let project = Project::open(repo_root, dirs)?;
+        Core::with_project_synced(project, source, false)
+    }
+
     /// As [`Core::open`] for an already resolved project.
     ///
     /// # Errors
     /// `Error::Index`; `Error::Record`.
     pub fn with_project(project: Project, source: SourceKind) -> Result<Core> {
+        Core::with_project_synced(project, source, true)
+    }
+
+    fn with_project_synced(project: Project, source: SourceKind, sync: bool) -> Result<Core> {
         let mut idx = index::open(&project.index_path())?;
-        index::sync(&mut idx, &project.record, index::MainLock::NotHeld)?;
+        if sync {
+            index::sync(&mut idx, &project.record, index::MainLock::NotHeld)?;
+        }
         let settings = {
             let mut tx = idx.begin()?;
             let s = Settings::load(&mut tx)?;
@@ -128,7 +148,9 @@ impl Core {
         Ok(self.index.begin()?)
     }
 
-    /// Re-read the settings after a `settings.changed` was folded.
+    /// Re-read the settings after a `settings.changed` was folded, or after
+    /// a lock brought the index to the head for a Core opened with
+    /// [`Core::open_unsynced`].
     ///
     /// # Errors
     /// `Error::Index`.
