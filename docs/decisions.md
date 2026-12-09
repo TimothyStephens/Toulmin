@@ -2350,3 +2350,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Item 80 says a stopped audit's report carries `since` `null`, since it skipped nothing. The stop before the lock did; the stop at the second verification, under the lock, passed the `--since` ID it had just resolved. It now passes `None`, so both stops write `since` `null`. No design edit (item 80 already says it) and no test: the path is reachable only by a tamper between the two verifications, which no test can place without a hook the Core does not have.
 
 **Why.** Re-audit t6.
+
+## 2026-12-09 P8 follow-up (p8-followup) t7: the audit summary names the last completed audit
+
+**What.** Section 10's `audit.last` row and 11.20's `audit.html` and index rows were edited first (6756441). A stopped audit records no event, so `audit.last`, `tm audit last`, and both pages keep showing the previous completed audit, as item 80 intends; nothing at the point of reading said so. `audit.html` is now headed "Last completed audit" (its document title too) and says in one sentence that an audit that stopped on an integrity finding records no event and is not shown, its report being on disk only; the index page's audit line is headed "Last completed audit"; `tm audit last`'s help text and the `read::audit` module doc say the same. `tm audit last`'s output is unchanged: a read verb's text is its query result as pretty JSON and its `--json` is the query result (G9), so the word is in its help, not in its output. The export test asserts both headings and the sentence.
+
+**Why.** Re-audit t7.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.

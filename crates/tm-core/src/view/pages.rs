@@ -1682,7 +1682,7 @@ pub fn audit_page(core: &mut Core, in_export: InExport<'_>) -> Result<Page> {
     };
     let body = render(&page)?;
     Ok(Page {
-        html: document("Last audit", "audit.html", &body, &calls, None),
+        html: document("Last completed audit", "audit.html", &body, &calls, None),
         path: "audit.html".to_owned(),
         calls,
     })

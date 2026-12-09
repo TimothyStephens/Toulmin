@@ -1,5 +1,6 @@
-{#- 11.20 `audit.html`: the last audit summary and its report hash, linked only when the export holds the report. -#}
-<h1>Last audit</h1>
+{#- 11.20 `audit.html`: the last completed audit's summary and its report hash, linked only when the export holds the report; a stopped audit is not shown. -#}
+<h1>Last completed audit</h1>
+<p>An audit that stopped on an integrity finding records no event and is not shown here; its report is on disk only, under the record's <code>audit/</code> directory or the <code>--out</code> directory it was given.</p>
 {% if let Some(a) = audit %}
 <p>Run at {{ a.at }}{% if let Some(s) = a.since %}, since <code>{{ s }}</code>{% endif %}; event <code>{{ a.event }}</code>.</p>
 <table>{% for c in a.counts %}<tr><th>{{ c.name }}</th><td>{{ c.value }}</td></tr>{% endfor %}</table>

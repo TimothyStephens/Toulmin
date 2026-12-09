@@ -559,7 +559,8 @@ pub struct AuditArgs {
 
 #[derive(Subcommand)]
 pub enum AuditSub {
-    /// The last audit's summary (audit.last)
+    /// The last completed audit's summary (audit.last); a stopped audit
+    /// records no event and is not shown, its report being on disk only
     Last,
 }
 

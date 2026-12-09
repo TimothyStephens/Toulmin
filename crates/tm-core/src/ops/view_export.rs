@@ -1173,11 +1173,28 @@ mod tests {
             "not in this export",
             "the page does not say the report is absent when it is there",
         );
+        // Re-audit t7: the page names the last completed audit and says a
+        // stopped audit is not shown.
+        has(
+            &audit_page,
+            "<h1>Last completed audit</h1>",
+            "the audit page is headed as the last completed audit",
+        );
+        has(
+            &audit_page,
+            "An audit that stopped on an integrity finding records no event and is not shown here",
+            "the audit page says a stopped audit is not shown",
+        );
         let index = std::fs::read_to_string(out.join("index.html")).unwrap();
         has(
             &index,
             &format!("<a href=\"{rel}\"><code>{}</code></a>", escape(hash)),
             "the index links the copied report",
+        );
+        has(
+            &index,
+            "<h2>Last completed audit</h2>",
+            "the index's audit line is headed as the last completed audit",
         );
 
         // Review n5: the record's report edited in place no longer hashes
