@@ -2330,3 +2330,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Re-audit t3: a refusal cites the rule that makes it.
 
 **Unverified in the sandbox.** The unit test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t4: `file list --kind` and a colonless `--types` entry are usage faults
+
+**What.** Item 83 was edited first (c1d6002). `file list --kind` was a plain string, so `--kind nonsense` returned `[]` with exit 0; it is now a `clap` value enum, `input|output`, mapped to the Core's `input` or `output`, and any other word is a usage fault, exit 2. Item 83 made a `--types` entry without a colon both `E3105` (the m3 text) and a usage fault (the m5 rule); the m5 rule wins, since the parser alone can tell an entry has no colon: `table spec`'s `--types` takes a value parser, `type_entry`, that rejects one with exit 2 and no catalog code. `table_spec::draft` keeps its `E3105` for a colonless entry, for a front end that is not the CLI, and its unit test is unchanged. The CLI's malformed-argument test adds both usage faults and asserts that `file list --kind input` still returns the `files.list` array. This corrects the m3 entry of 2026-12-07 for the CLI: a colonless `--types` entry no longer reaches the Core's `E3105` from `tm table spec`.
+
+**Why.** Re-audit t4: item 83's one rule for a malformed argument, applied to the two gaps it found.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

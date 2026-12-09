@@ -2272,6 +2272,17 @@ fn a_malformed_argument_is_a_usage_fault_and_an_unknown_one_a_catalog_refusal() 
     usage(&["claim", "list", "--state", "x"]);
     usage(&["claim", "list", "--kind", "x"]);
     usage(&["audit", "--since", "nonsense"]);
+    // Re-audit t4: file list --kind is input|output, and a --types entry
+    // without a colon is not of its form.
+    usage(&["file", "list", "--kind", "nonsense"]);
+    usage(&[
+        "table", "spec", "de.tsv", "--key", "gene_id", "--types", "gene_id",
+    ]);
+    let listed = p.json(&["file", "list", "--kind", "input"]);
+    assert!(
+        listed.is_array(),
+        "looked for files.list's array from file list --kind input; got {listed}"
+    );
     // Review n8: --start and --limit belong to the row range; beside the
     // cells spelling they are a usage fault, not ignored.
     usage(&["file", "rows", "F1@v1#gene_id=G01", "--start", "2"]);

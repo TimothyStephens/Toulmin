@@ -12,7 +12,7 @@ use tm_core::read::files::{self, ListFilter};
 use tm_owner_cap::OwnerCap;
 
 use super::{Run, confirmed, open, owner_done, query};
-use crate::{FileCmd, LevelArg};
+use crate::{FileCmd, FileKindArg, LevelArg};
 
 fn version_json(v: &tm_core::ops::file_register::Registered) -> Value {
     match &v.version {
@@ -133,7 +133,13 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
                     LevelArg::Tracked => Level::Tracked,
                     LevelArg::Registered => Level::Registered,
                 }),
-                kind,
+                kind: kind.map(|k| {
+                    match k {
+                        FileKindArg::Input => "input",
+                        FileKindArg::Output => "output",
+                    }
+                    .to_owned()
+                }),
                 cited,
                 retired,
                 analysis,

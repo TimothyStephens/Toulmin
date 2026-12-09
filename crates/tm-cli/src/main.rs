@@ -67,6 +67,18 @@ fn claim_kind(s: &str) -> Result<Kind, String> {
     Kind::parse(s).ok_or_else(|| format!("{s:?} is not quantitative, qualitative, or mixed"))
 }
 
+/// A `--types` entry, `COL:TYPE`: one without a colon is not of its form
+/// (item 83). Whether the column and the type are valid is the Core's.
+fn type_entry(s: &str) -> Result<String, String> {
+    if s.contains(':') {
+        Ok(s.to_owned())
+    } else {
+        Err(format!(
+            "{s:?} is not COL:TYPE; --types takes COL:TYPE entries"
+        ))
+    }
+}
+
 /// `LAST` or an event ID; whether the ID is an `audit.completed` on the
 /// chain is the Core's `E7201`.
 fn since(s: &str) -> Result<Since, String> {
@@ -168,6 +180,12 @@ pub enum LevelArg {
     Registered,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum FileKindArg {
+    Input,
+    Output,
+}
+
 #[derive(Subcommand)]
 pub enum FileCmd {
     /// Register an input file or directory with a title and a description
@@ -211,8 +229,8 @@ pub enum FileCmd {
         #[arg(long, value_enum)]
         level: Option<LevelArg>,
         /// input or output
-        #[arg(long)]
-        kind: Option<String>,
+        #[arg(long, value_enum)]
+        kind: Option<FileKindArg>,
         /// Cited by at least one claim (true) or by none (false)
         #[arg(long)]
         cited: Option<bool>,
@@ -307,7 +325,7 @@ pub enum TableCmd {
         key: Vec<String>,
         /// Column types in file order, as COL:TYPE,... (int, dec, str,
         /// bool, date, datetime, float64)
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',', required = true, value_parser = type_entry)]
         types: Vec<String>,
         /// Missing tokens, as TOKENS (every column) or COL:TOKENS (one
         /// column), TOKENS comma-separated; repeatable
