@@ -2310,3 +2310,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Owner ruling on r2 (2026-12-09): additive, so one `settings set` cannot unlabel agent-issued owner commands.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t1: `main.rs`'s module doc no longer lists `E2101` under exit 4
+
+**What.** `exit_code` lost its `E2101` arm in 8a0b10a (the entry "review n2" above), and item 83 says a torn tail is reported under exit 0; the module doc of `crates/tm-cli/src/main.rs` still listed `E2101` under exit 4. It now lists `E2102`, `E2103`, and an audit whose integrity list is not empty, and says `E2101` is reported under exit 0. Comment only.
+
+**Why.** Re-audit t1.

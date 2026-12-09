@@ -11,8 +11,9 @@
 //!
 //! Exit codes (item 83): 0 success, 1 refused by a catalog error (the code
 //! printed), 2 usage, 3 lock not acquired (`E2201`), 4 integrity failure
-//! found (`E2101`, `E2102`, `E2103`, or an audit whose integrity list is
-//! not empty).
+//! found (`E2102`, `E2103`, or an audit whose integrity list is not
+//! empty). `E2101`, a torn tail, is reported by the audit under exit 0
+//! and refuses nothing (3.1).
 
 // The 11.12 error shape is fixed and errors are the cold path, as in every
 // other crate. The doc comments on the clap tree are the `--help` text the
