@@ -436,10 +436,12 @@ jobs:
     # TM_ERROR_LOG set, then the diff runs as its own step, ignored in the
     # workspace run (it would otherwise run before the later crates' suites
     # have written their codes), with the same log. No continue-on-error:
-    # the diff is a gate.
-    env:
-      TM_ERROR_LOG: ${{ runner.temp }}/tm-error-log
+    # the diff is a gate. The runner context is not available in a job's
+    # env block, so the first step writes the path to $GITHUB_ENV, and both
+    # later steps see the same TM_ERROR_LOG.
     steps:
+      - name: TM_ERROR_LOG for the later steps
+        run: echo "TM_ERROR_LOG=$RUNNER_TEMP/tm-error-log" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2
