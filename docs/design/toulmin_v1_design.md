@@ -1373,7 +1373,7 @@ Each build gate after A gets its own design document, scoped by this one.
 
 The gate A plan omits the following, which the gate B, C, and D documents pick up.
 
-Gate B: `tm-agent` and `tm-bridge` crates, binaries, release jobs, and the standalone owner-cap builds; `events/{session,journal,draft}.rs`; `handshake.rs`, `action_file.rs` beyond `claim.review`; `journals/` layout and `journal.rs`; `S<n>.<m>` parsing; the D29 cross-journal order; the session actor variant; the journal half of `read_in.rs`; `apply.rs` for `draft.promote`; `read/sessions.rs`, `read/pending.rs`; OQ3 and OQ4 readers; `static_view_apply` beyond reviews.
+Gate B: `tm-agent` and `tm-bridge` crates, binaries, release jobs, and the standalone owner-cap builds; `events/{session,journal,draft}.rs`; `handshake.rs`, `action_file.rs` beyond `claim.review`; `journals/` layout and `journal.rs`; `S<n>.<m>` parsing; the D29 cross-journal order; the session actor variant; the journal half of `read_in.rs`; `apply.rs` for `draft.promote`; `read/sessions.rs`, `read/pending.rs`; OQ3 and OQ4 readers; `static_view_apply` beyond reviews; D23's confirmation on owner actions when a known harness variable is set (gate A records `src.harness_env` and prints the `possibly agent-issued` note; item 83; runbook section 6).
 
 Gate C: `events/{runs,receipt,engine}.rs`; `receipt.rs`, `declaration.rs`; `inbox/` layout and `inbox.rs`; `recheck.rs`; the receipt half of `read_in.rs`; `engine_upgrade.rs` and `tm upgrade`; `read/{analyses,runs,staleness}.rs`; `staleness.rs`; analyses and runs pages and the lineage tree beyond the registered input; `docs/user/clusters.md`; `claim.accept`; `file.retired` and `tm file restore`'s retired case.
 
