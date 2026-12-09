@@ -2344,3 +2344,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** Section 9's doctor row now says what the m6 code already does: under `--json`, `tm doctor` exiting 1 prints its report on standard output, whose `refusal` member is the 11.12 error object (`null` when nothing is refused), and not the bare 11.12 object every other exit-1 verb prints. Design only; the CLI test of m6 already asserts `refusal.code` `E2003` in the JSON.
 
 **Why.** Re-audit t5: the ruling "still prints its report" asked for this shape, and no design sentence said this verb differs.
+
+## 2026-12-09 P8 follow-up (p8-followup) t6: a stop at the second verification carries `since` null
+
+**What.** Item 80 says a stopped audit's report carries `since` `null`, since it skipped nothing. The stop before the lock did; the stop at the second verification, under the lock, passed the `--since` ID it had just resolved. It now passes `None`, so both stops write `since` `null`. No design edit (item 80 already says it) and no test: the path is reachable only by a tamper between the two verifications, which no test can place without a hook the Core does not have.
+
+**Why.** Re-audit t6.

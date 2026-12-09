@@ -261,10 +261,11 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
 
     // Verified again under the lock, after the truncation; a finding here
     // stops the audit the same way, the lock released with its queued
-    // events as their own batch (item 75).
+    // events as their own batch (item 75), and its report carries `since`
+    // null like the stop before the lock: it skipped nothing (item 80).
     let findings = locked.core.project.record.verify()?;
     if !findings.is_empty() {
-        let report = stopped(locked.core, args, since_id.as_deref(), findings);
+        let report = stopped(locked.core, args, None, findings);
         locked.release()?;
         return report;
     }
