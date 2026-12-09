@@ -2338,3 +2338,9 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Re-audit t4: item 83's one rule for a malformed argument, applied to the two gaps it found.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t5: `tm doctor --json` on exit 1 prints its report, with the 11.12 object as its `refusal`
+
+**What.** Section 9's doctor row now says what the m6 code already does: under `--json`, `tm doctor` exiting 1 prints its report on standard output, whose `refusal` member is the 11.12 error object (`null` when nothing is refused), and not the bare 11.12 object every other exit-1 verb prints. Design only; the CLI test of m6 already asserts `refusal.code` `E2003` in the JSON.
+
+**Why.** Re-audit t5: the ruling "still prints its report" asked for this shape, and no design sentence said this verb differs.
