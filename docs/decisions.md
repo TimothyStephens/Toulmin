@@ -2322,3 +2322,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **What.** The p8-cli review's m4 held D23's confirmation on owner actions back to gate B in item 83 and a runbook section 6 row (fd5092e), but the design's own list "Items held back from gate A", which the gate B document picks up, did not name it. Its Gate B line now ends with the confirmation, what gate A does instead, and pointers to item 83 and the runbook row. Design only; nothing built.
 
 **Why.** Re-audit t2: the list is where the gate B document looks.
+
+## 2026-12-09 P8 follow-up (p8-followup) t3: the doctor's index-not-writable refusal cites the doctor row, not 3.4
+
+**What.** Section 9's doctor row was edited first (1cddb5e): 3.4 says the doctor refuses a network filesystem for the index and the stat cache, and says nothing of a directory that cannot be written. The refusal stays (an index directory that cannot be written cannot hold the index) and is now stated as the row's own rule. `doctor::Report::refusal`'s message for it no longer says "(3.4)": "is not writable, so it cannot hold the index (section 9's doctor row)". The unit test `a_refused_check_is_e2003_and_a_warning_is_not` asserts `E2003` for an index directory not writable, with a message that names the doctor row and not 3.4. This corrects the m6 entry of 2026-12-07, which attributed that check to 3.4.
+
+**Why.** Re-audit t3: a refusal cites the rule that makes it.
+
+**Unverified in the sandbox.** The unit test is in `tm-core`'s library test binary, which links DuckDB.
