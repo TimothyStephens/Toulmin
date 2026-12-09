@@ -2302,3 +2302,11 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Owner ruling on r1 (2026-12-09): the part of ruling m2 for this branch; the cited-version part is built with the parse cache.
 
 **Unverified in the sandbox.** The scenario test links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) item 3, re-audit r2: `harness.env_vars` adds to the built-in harness list
+
+**What.** 11.19 and item 83 were edited first (e0230c2) to agree with OQ7 ("extendable") and 5.5 ("Extra agent-harness variables"). `Settings::harness_env_vars` returned the stored list instead of the built-in one, so `tm settings set harness.env_vars FOO` stopped labeling every later command run under `AGENTBOX_SESSION` or `CLAUDECODE`. It now returns the built-in list, `AGENTBOX_SESSION` and `CLAUDECODE`, followed by each stored name not already in it: no value of the setting removes a built-in name, and an unset leaves the built-in list alone. The setting's stored value, its default (still the built-in list, what `settings show` reports when unset), and `settings set`'s replace of the stored list are unchanged. A unit test loads a stored `[TM_EXTRA_HARNESS, CLAUDECODE]` and asserts the detected list `[AGENTBOX_SESSION, CLAUDECODE, TM_EXTRA_HARNESS]`, then the built-in list alone after an unset; a CLI test sets `harness.env_vars` to `TM_EXTRA_HARNESS` and asserts the `possibly agent-issued` note first in an owner verb's output under each of `AGENTBOX_SESSION`, `CLAUDECODE`, and `TM_EXTRA_HARNESS`, and no note under none. The note is printed from the same `Source` whose `harness_env` every owner event records (item 72), so the test reads the label through the note.
+
+**Why.** Owner ruling on r2 (2026-12-09): additive, so one `settings set` cannot unlabel agent-issued owner commands.
+
+**Unverified in the sandbox.** Both tests link DuckDB.

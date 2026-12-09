@@ -2060,6 +2060,58 @@ fn the_possibly_agent_issued_note_is_on_every_owner_verb_and_no_read_verb() {
     }
 }
 
+/// 11.19 (owner ruling on re-audit r2, 2026-12-09): `harness.env_vars`
+/// adds names to the built-in list. After `tm settings set
+/// harness.env_vars` to a list without the built-in names, an owner verb
+/// run with a built-in harness variable set is still labeled `possibly
+/// agent-issued`; the added name labels too, and no variable labels
+/// nothing.
+#[test]
+fn a_harness_env_vars_list_without_the_built_ins_still_labels_them() {
+    let p = Project::initialized();
+    p.ok(&["settings", "set", "harness.env_vars", "TM_EXTRA_HARNESS"]);
+    let shown = p.json(&["settings", "show"]);
+    let row = shown
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["key"] == "harness.env_vars"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(
+        row["value"]["v"][0]["v"], "TM_EXTRA_HARNESS",
+        "looked for harness.env_vars stored as [TM_EXTRA_HARNESS]; got {row}"
+    );
+    let note = "note: possibly agent-issued (a harness variable is set)";
+    let run = |var: Option<&str>| -> String {
+        let mut c = p.tm();
+        c.args(["settings", "set", "view.rows_per_page", "9"]);
+        if let Some(v) = var {
+            c.env(v, "1");
+        }
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "looked for exit 0 from tm settings set with {var:?} set; got {:?} with {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for var in ["AGENTBOX_SESSION", "CLAUDECODE", "TM_EXTRA_HARNESS"] {
+        let text = run(Some(var));
+        assert!(
+            text.starts_with(note),
+            "looked for the possibly agent-issued note first with {var} set and harness.env_vars [TM_EXTRA_HARNESS]; got {}",
+            excerpt(&text)
+        );
+    }
+    let text = run(None);
+    assert!(
+        !text.contains("possibly agent-issued"),
+        "looked for no note with no harness variable set; got {}",
+        excerpt(&text)
+    );
+}
+
 #[test]
 fn lock_status_and_break_without_a_holder() {
     let p = Project::initialized();
