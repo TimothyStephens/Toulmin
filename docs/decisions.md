@@ -2366,3 +2366,30 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** Re-audit t8: the n5 rule, applied to the whole page.
 
 **Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-10 P8 follow-up (p8-followup) c3: the CI phase guards are gone
+
+**What.** Every job in `.github/workflows/ci.yml` now runs its work unconditionally. The first CI run on this code passed every job except `cargo deny`. Sixteen guards remained that could make a job, or a step, pass without doing its work. The input each one waited for is in the tree since P8 at the latest, so a guard could now fire only if that input were deleted, and then it would hide the failure. Each guard and its condition:
+
+- `lint`: `exit 0` without `crates/`.
+- `test`: `exit 0` without `crates/`.
+- `conformance`, four steps:
+  - formats: `exit 0` without `crates/tm-formats`.
+  - the P1 ID checkpoint: `exit 0` without `reference/formats/test_formats.py`.
+  - record: `exit 0` without `crates/tm-record`.
+  - record regeneration: `exit 0` without `crates/tm-record/examples/gen-chain.rs`.
+- `conformance`'s checker step: `exit 0` without `crates/tm-checker`.
+- `python-crosscheck`'s formats step: `exit 0` without `reference/formats/test_formats.py`.
+- `deny-audit`: a `ready` output, set only when `crates/` exists, gating all four of its steps.
+- `musl-build`, `glibc-fallback`, and `smoke`: a `name` output, set only when `crates/tm-cli` exists, gating every later step. The guards are now plain `CLI_PKG` and `CLI_BIN` workflow variables.
+- `coverage`: `exit 0` without `crates/tm-formats`, plus a loop that dropped any of `tm-formats`, `tm-record`, `tm-checker`, or `tm-claims` whose directory was absent. Now it is one `cargo llvm-cov` over the four.
+- `insta`: `exit 0` without `crates/tm-checker`.
+- `fuzz`: `exit 0` without `crates/tm-checker/fuzz`. The job's `schedule` or `workflow_dispatch` condition is its weekly timing (item 6), not a phase guard, and it stays.
+- `nfs-lock`: `exit 0` without `crates/tm-record/src/lock_tests.rs`.
+- `spec-drift`: `TM_ERRORS_OUT` exported and `tm-formats` built only when `crates/tm-formats` exists.
+
+All are removed, as the `error-codes` guard was (2026-12-04 entry above), with no `continue-on-error` and no job skipped. The header comment now says no job carries a phase guard. `actionlint` 1.7.12, with `shellcheck` on the path, passes the file. The design needs no edit: item 6 lists the jobs, and P0's row says their no-ops last "until their phase".
+
+The scripts the jobs call keep their own guards, which the header has always said they carry for hand runs: `check-owner-cap.sh` (without `crates/`), `spec-drift.sh` (without `docs/spec`), `bench-index.sh` (without `crates/tm-core/examples/index-rebuild.rs`), and `smoke.sh` (with no executable `tm` given, or without `fixtures/claims` and `fixtures/de.tsv`). None of them can fire in this workflow. Each input is in the tree, and `smoke`'s layout step fails before the script when a binary is missing. They are left for the owner to rule on.
+
+**Why.** Item 3 of the follow-up brief. A guard that makes a job a no-op when a file is absent hides the job's failure once the file is expected (2026-11-23 P5 review follow-ups entry above).
