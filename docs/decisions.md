@@ -2449,3 +2449,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **What.** `tm view`'s note for a skipped report file said "{rel} in the record no longer hashes to its name", and `Written.audit_skipped`'s doc said the same of the file's content; under f3 the one condition is the record's `audit/<hash>.json`, absent or not hashing to its name, and the page is never read. The note is now "not in the export: {rel}; the record's report JSON is absent or does not hash to its name; the pages say the report is not in this export", and the field's doc says the same. No test asserts the note's text. This corrects the wording the t8 and n5 entries' code carried, as review f4 found.
 
 **Why.** Review f4 (`reviews/2026-12-10-p8-followup.md`); owner ruling 4 of 2026-12-10.
+
+## 2026-12-10 P8 follow-up (p8-followup) f5: item 72 points at 11.19's always-applied list
+
+**What.** Item 72 still called the built-in names "the `harness.env_vars` list (default `AGENTBOX_SESSION` and `CLAUDECODE` ...)", wording that reads as a default a `settings set` replaces. Since the r2 entry (2026-12-09, item 3) 11.19's paragraph makes the built-in list always applied and the setting additive. Item 72 now says "the built-in list, `AGENTBOX_SESSION` and `CLAUDECODE`, plus the names `harness.env_vars` adds (11.19)". Design only; the code already does this. This completes the r2 entry's design edit.
+
+**Why.** Review f5 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.
