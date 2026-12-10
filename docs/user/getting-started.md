@@ -281,7 +281,7 @@ event, and `tm claim show` lists them all.
 ## 6. The static view and the review round trip
 
 `tm view --out DIR` writes one page per claim, file, and report, plus an
-index, the open flags, and the last audit, into an empty directory:
+index, the open flags, and the last completed audit, into an empty directory:
 
 ```sh
 tm view --out review/

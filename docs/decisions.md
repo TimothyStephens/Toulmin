@@ -2461,3 +2461,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **What.** The c1 entry above said only the `tm-data` blocks use `serde_json`'s formatting. Its Hashes paragraph now also names `audit::html`'s table cells and the view pages' cells (`Value::to_string` for a non-string value), `tm-cli`'s text and `--json` output (`to_string_pretty`), and `gen-chain`'s `expected.json` (`to_string_pretty`), which CI's record regeneration step compares byte for byte with `conformance/record/*/expected.json`, so a change in the pretty-printer fails CI loudly. None is hashed; the entry's conclusion stands. This corrects the c1 entry above.
 
 **Why.** Review f6 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.
+
+## 2026-12-10 P8 follow-up (p8-followup) f7: the remaining "last audit" wordings say "last completed audit"
+
+**What.** The t7 entry above renamed the pages' headings and `tm audit last`'s help; three doc comments in `view/pages.rs` (`AuditView`, and the `audit` field of the index and audit page structs) and `docs/user/getting-started.md`'s section 6 still said "the last audit". They say "the last completed audit" now. Comments and a user doc only. This completes the t7 entry.
+
+**Why.** Review f7 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.
