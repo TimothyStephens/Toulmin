@@ -16,7 +16,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 arrow = { version = "=60.1.0", default-features = false }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 tempfile = "=3.27.0"
 tm-checker = { path = ".." }
 tm-duckdb = { path = "../../tm-duckdb" }
