@@ -576,7 +576,10 @@ fn forge_fingerprint(fx: &mut Fx, version: &str, forged: &EventId) -> String {
         )
         .unwrap();
     tx.commit().unwrap();
-    assert_eq!(n, 1, "looked for one file_versions row of {version} forged; got {n}");
+    assert_eq!(
+        n, 1,
+        "looked for one file_versions row of {version} forged; got {n}"
+    );
     real
 }
 
@@ -622,10 +625,7 @@ fn forged_latest_fingerprint_leaves_the_rehash_alone_and_is_never_read_as_clean(
         report.json["files"]
     );
     assert!(
-        !report
-            .errors
-            .iter()
-            .any(|e| e.code == Code::E3401),
+        !report.errors.iter().any(|e| e.code == Code::E3401),
         "looked for no E3401 after a forged fingerprint on an unchanged file; got {:?}",
         report.errors
     );
