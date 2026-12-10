@@ -1,7 +1,8 @@
 //! `tm doctor` (section 9's `doctor` row; item 85): the full report is
-//! printed whatever it finds; when a check that 2.3 or 3.4 says the doctor
-//! refuses fails, the Core's `E2003` is printed on standard error too and
-//! the exit code is that refusal's, 1 (item 83); a warning leaves it at 0.
+//! printed whatever it finds; when a check the doctor row refuses fails (the
+//! Core decides, `doctor::Report::refusal`), the Core's `E2003` is printed
+//! on standard error too and the exit code is that refusal's, 1 (item 83);
+//! a warning leaves it at 0.
 
 use tm_core::ops::doctor;
 use tm_owner_cap::OwnerCap;

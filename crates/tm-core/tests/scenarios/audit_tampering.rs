@@ -477,8 +477,9 @@ fn kept_byte_changed() {
 /// baselines are read from the chain, so a forged `verdicts.body` row and
 /// a forged `claim_revisions` row change no audit result. The index's
 /// head stays on the chain, so no rebuild undoes the forgery.
+/// Not covered: the cited versions' fingerprints and specs, due on the parse-cache branch.
 #[test]
-fn forged_index_rows_do_not_change_the_audit_result() {
+fn forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result() {
     let mut fx = Fx::with_claims();
     let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert_eq!(clean.counts.verdicts_changed, 0, "{:?}", clean.counts);
