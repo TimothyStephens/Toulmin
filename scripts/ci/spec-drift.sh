@@ -19,15 +19,16 @@
 #     from heading lines on both sides, and trailing whitespace and blank-line
 #     runs are collapsed.
 #   * docs/errors.md is compared byte for byte with the file build.rs writes
-#     to $TM_ERRORS_OUT when that variable is set.
-# No-op that passes until docs/spec exists (P1).
+#     to $TM_ERRORS_OUT, which must be set and exist.
+# The script never passes as a no-op: a missing docs/spec, docs/errors.md,
+# or TM_ERRORS_OUT fails it with a message.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 design=docs/design/toulmin_v1_design.md
 
 if [ ! -d docs/spec ]; then
-  echo "spec-drift: no-op, docs/spec does not exist yet (P1)"
-  exit 0
+  echo "FAIL: docs/spec does not exist; the four spec files are expected there" >&2
+  exit 1
 fi
 
 status=0
@@ -122,16 +123,17 @@ print(f"OK {spec_path} matches {', '.join(wanted)}")
 PY
 done
 
-if [ -f docs/errors.md ]; then
-  if [ -z "${TM_ERRORS_OUT:-}" ] || [ ! -f "$TM_ERRORS_OUT" ]; then
-    echo "FAIL: docs/errors.md exists but TM_ERRORS_OUT does not point at build.rs output" >&2
-    status=1
-  elif ! cmp -s docs/errors.md "$TM_ERRORS_OUT"; then
-    echo "FAIL: docs/errors.md differs from build.rs output" >&2
-    diff -u docs/errors.md "$TM_ERRORS_OUT" || true
-    status=1
-  else
-    echo "OK docs/errors.md matches build.rs output"
-  fi
+if [ ! -f docs/errors.md ]; then
+  echo "FAIL: docs/errors.md is absent; the error catalog is expected there (item 25)" >&2
+  status=1
+elif [ -z "${TM_ERRORS_OUT:-}" ] || [ ! -f "$TM_ERRORS_OUT" ]; then
+  echo "FAIL: TM_ERRORS_OUT does not point at build.rs output (export it and build tm-formats first)" >&2
+  status=1
+elif ! cmp -s docs/errors.md "$TM_ERRORS_OUT"; then
+  echo "FAIL: docs/errors.md differs from build.rs output" >&2
+  diff -u docs/errors.md "$TM_ERRORS_OUT" || true
+  status=1
+else
+  echo "OK docs/errors.md matches build.rs output"
 fi
 exit $status

@@ -25,8 +25,8 @@ events="${1:-1000000}"
 limit="${2:-60}"
 
 if [ ! -f crates/tm-core/examples/index-rebuild.rs ]; then
-  echo "bench-index: no-op, crates/tm-core/examples/index-rebuild.rs does not exist yet (P7)"
-  exit 0
+  echo "FAIL: crates/tm-core/examples/index-rebuild.rs does not exist; the runner is expected there (item 76)" >&2
+  exit 1
 fi
 
 work=$(mktemp -d)

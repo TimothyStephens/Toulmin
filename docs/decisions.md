@@ -2419,3 +2419,19 @@ The scripts the jobs call keep their own guards, which the header has always sai
 **Why.** Review f1 (`reviews/2026-12-10-p8-followup.md`); owner ruling 1 of 2026-12-10, as the review's builder prompt states it.
 
 **Unverified in the sandbox.** The scenario is in `tm-core`'s `scenarios` test binary, which links DuckDB. Which of the two accepted outcomes the second half meets today is an inference from `table_of` and `locate_bytes` (`E3203`: the cache misses under the forged fingerprint, the disk does not match it, and the bytes are not kept); the host run decides.
+
+## 2026-12-10 P8 follow-up (p8-followup) f2: no script under `scripts/ci/` passes as a no-op
+
+**What.** The c3 entry above left the scripts' own guards for the owner's ruling; the ruling (2026-12-10) removes them. Every branch under `scripts/ci/` that exited 0 without doing its check, and what became of it:
+
+- `smoke.sh`: no binary given, or the binary not executable, printed "no-op" and exited 0; a binary present on the bind mount but without its mode bit would have passed the smoke step without running `tm`. Now four checks, each exit 2 with a message on standard error: no binary given, the binary absent, the binary not executable where the script runs, the fixture lacking `claims/` or `de.tsv` (the fixture guard also exited 0). The header's "Until the tm binary exists the script is a no-op that passes" is gone.
+- `spec-drift.sh`: without `docs/spec` it exited 0; without `docs/errors.md` the catalog comparison was skipped and the four spec comparisons alone decided the exit. Now a missing `docs/spec` is exit 1 and a missing `docs/errors.md` is a failure like a differing one, as is an unset `TM_ERRORS_OUT`.
+- `check-owner-cap.sh`: without `crates/` it exited 0; now exit 1. Its check 3 prints "no binary crate other than tm-cli exists yet (gate A)" and exits with the status of checks 1 and 2; that stays, since item 8 says the set is empty in gate A and that part passes, and the exit carries the two checks that ran.
+- `bench-index.sh`: without `crates/tm-core/examples/index-rebuild.rs` it exited 0; now exit 1. Without `TM_BENCH_CHAIN` the folded count is not compared with `EVENTS`; that stays, since the chain is then generated fresh at `EVENTS` and the budget check runs either way.
+- `symbol-versions.sh`: none; a missing binary is exit 2 and a failed check exit 1.
+
+The workflow's header comment no longer says the scripts keep their guards. The design needs no edit: item 8 describes what each script checks and names no no-op, and the P0 row's "no-ops until their phase" is the jobs' history, as the c3 entry says. Each new branch was run here: `smoke.sh` with no argument, a missing path, a non-executable file, and a missing fixture exits 2 with its message; `spec-drift.sh` with `docs/errors.md` moved aside exits 1 naming it. This replaces the c3 entry's last paragraph.
+
+**Why.** Review f2 (`reviews/2026-12-10-p8-followup.md`); owner ruling 2 of 2026-12-10. A guard that makes a check a no-op when its input is absent hides the check's failure once the input is expected (2026-11-23 P5 review follow-ups entry above).
+
+**Unverified in the sandbox.** actionlint is not installed here; the workflow file parses as YAML, and only its header comment changed. The smoke step itself runs only on GitHub.

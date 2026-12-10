@@ -15,8 +15,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 if [ ! -d crates ]; then
-  echo "check-owner-cap: no-op, crates/ does not exist yet (P1)"
-  exit 0
+  echo "FAIL: crates/ does not exist; the workspace is expected there" >&2
+  exit 1
 fi
 
 status=0

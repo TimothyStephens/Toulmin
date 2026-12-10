@@ -2,9 +2,9 @@
 #
 # Every job's inputs exist since P8 (crates/tm-cli), so no job carries a
 # phase guard: each runs its work, and a missing input fails the job. The
-# scripts under scripts/ci/ keep their own guards so the owner can run them
-# by hand; in this workflow none of them can skip, since each one's input is
-# in the tree.
+# scripts under scripts/ci/ carry none either: each fails with a message
+# when its input is missing (smoke.sh when the binary is missing or not
+# executable inside the container), so no script passes as a no-op.
 #
 # Toolchains: rust-toolchain.toml pins the Rust version and the musl target.
 # The musl C and C++ side is the pinned cross-tools/musl-cross release below

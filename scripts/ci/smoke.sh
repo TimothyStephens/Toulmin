@@ -7,21 +7,31 @@
 #
 #   scripts/ci/smoke.sh TM_BINARY [FIXTURE_DIR]
 #
-# Until the tm binary exists the script is a no-op that passes. It must
-# stay bash 4.2 compatible (CentOS 7). The record, the config directory,
+# The script never passes as a no-op: it fails with a message when no
+# binary is given, when the binary is missing or not executable where the
+# script runs (inside the container, on the bind mount), or when the
+# fixture is incomplete. It must stay bash 4.2 compatible (CentOS 7). The record, the config directory,
 # and the cache live under one temporary directory, so nothing touches the
 # host's ~/.config/toulmin or its cache.
 set -euo pipefail
 tm="${1:-}"
 fixture="${2:-fixtures}"
 
-if [ -z "$tm" ] || [ ! -x "$tm" ]; then
-  echo "smoke: no-op, no tm binary given or built yet (P8)"
-  exit 0
+if [ -z "$tm" ]; then
+  echo "smoke: FAIL: no tm binary given (usage: smoke.sh TM_BINARY [FIXTURE_DIR])" >&2
+  exit 2
+fi
+if [ ! -f "$tm" ]; then
+  echo "smoke: FAIL: $tm does not exist here" >&2
+  exit 2
+fi
+if [ ! -x "$tm" ]; then
+  echo "smoke: FAIL: $tm is not executable here (the bind mount dropped the mode bit?)" >&2
+  exit 2
 fi
 if [ ! -d "$fixture/claims" ] || [ ! -f "$fixture/de.tsv" ]; then
-  echo "smoke: no-op, fixture $fixture is not complete yet (P3)"
-  exit 0
+  echo "smoke: FAIL: fixture $fixture lacks claims/ or de.tsv" >&2
+  exit 2
 fi
 
 case "$tm" in /*) ;; *) tm="$PWD/$tm" ;; esac
