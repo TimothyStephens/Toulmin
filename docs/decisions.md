@@ -2443,3 +2443,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review f3 (`reviews/2026-12-10-p8-followup.md`); owner ruling 3 of 2026-12-10: the JSON is the hashed object and the page is derived from it, so the export derives it.
 
 **Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-10 P8 follow-up (p8-followup) f4: the skip note names the JSON's condition
+
+**What.** `tm view`'s note for a skipped report file said "{rel} in the record no longer hashes to its name", and `Written.audit_skipped`'s doc said the same of the file's content; under f3 the one condition is the record's `audit/<hash>.json`, absent or not hashing to its name, and the page is never read. The note is now "not in the export: {rel}; the record's report JSON is absent or does not hash to its name; the pages say the report is not in this export", and the field's doc says the same. No test asserts the note's text. This corrects the wording the t8 and n5 entries' code carried, as review f4 found.
+
+**Why.** Review f4 (`reviews/2026-12-10-p8-followup.md`); owner ruling 4 of 2026-12-10.

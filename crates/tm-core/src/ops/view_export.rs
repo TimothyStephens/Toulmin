@@ -37,9 +37,10 @@ pub struct Written {
     /// `dir/audit/`, if any: its page, rendered from the record's JSON by
     /// this binary, and that JSON, copied.
     pub audit_copied: Vec<String>,
-    /// The record's report files not copied because their content no
-    /// longer hashes to the name they would be served under (review n5);
-    /// the pages then say the report is not in this export (11.20).
+    /// The last audit's report files not written because the record's
+    /// `audit/<hash>.json` is absent or does not hash to its name, so the
+    /// report is not the one its name says (section 9's `view.export`
+    /// row); the pages then say the report is not in this export (11.20).
     pub audit_skipped: Vec<String>,
 }
 
