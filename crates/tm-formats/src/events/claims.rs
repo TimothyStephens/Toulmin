@@ -44,7 +44,10 @@ pub(crate) const TYPES: &[TypeDef] = &[
                 "assertion",
                 Form::Null(&Form::Object(&[
                     ("outcome", Form::Choice(OUTCOMES)),
-                    ("observed", Form::Observed),
+                    // `null` only for a check the Checker did not run
+                    // because a cited table's pinned bytes were
+                    // unavailable (11.16; 7.2).
+                    ("observed", Form::Null(&Form::Observed)),
                     // `null` for `compare_rows` and `exists` (11.16).
                     ("expected", Form::Null(&Form::Expected)),
                 ])),

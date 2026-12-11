@@ -215,23 +215,30 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
 }
 
 /// `tm claim add`'s refusals that need no lock, in section 9's order:
-/// citability, the `cells` keys at add time (`E6003`), the steps and
-/// assertion against the cited specs (the first 11.8 or 11.9 error), and a
-/// `page` citation on a file without a page tree (`E3302`).
+/// citability, the `cells` keys at add time (`E6003`; `E3203` when the
+/// cited version's pinned bytes are unavailable, so no table can validate
+/// them), the steps and assertion against the cited specs (the first 11.8
+/// or 11.9 error), and a `page` citation on a file without a page tree
+/// (`E3302`).
 ///
 /// # Errors
-/// `E6001`, `E6002`, `E6003`, `E6004`, `E6005`, `E6006`, `E3302`.
+/// `E6001`, `E6002`, `E6003`, `E3203`, `E6004`, `E6005`, `E6006`, `E3302`.
 pub fn validate(core: &mut Core, content: &Content) -> Result<()> {
     require_citable(core, content)?;
     // E6003: a cells citation's key absent from the pinned version now.
     for c in &content.citations {
         match c {
             Citation::Cells { version, keys, .. } => {
-                let (env, index) = super::split(core);
-                let mut tx = index.begin()?;
-                let (file, row) = super::citable(&mut tx, version)?;
-                let (batch, spec, _) = super::table_of(env, &mut tx, &file.identity, &row)?;
-                tx.rollback()?;
+                let (file, row) = {
+                    let mut tx = core.tx()?;
+                    let r = super::citable(&mut tx, version)?;
+                    tx.rollback()?;
+                    r
+                };
+                // The keys are validated against the pinned table, which
+                // exists only while the pinned bytes do (item 48): E3203
+                // otherwise, whatever the parse cache holds.
+                let (batch, spec, _) = super::pinned_table(core, &file.identity, &row)?;
                 let present: Vec<String> = tm_files::parse::key_tuples(&batch, &spec)?
                     .iter()
                     .map(|t| tm_files::parse::key_tuple_json(t, &(0..t.len()).collect::<Vec<_>>()))

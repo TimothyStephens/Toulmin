@@ -156,7 +156,10 @@ fixture so the view has something to show.
 - **Verdict**: the two checks by name, "Evidence exists" and "Assertion",
   each with its own outcome (`holds`, `fails`, `not checkable`, or
   `error` with its code). A claim has no single verdict word; a check that
-  does not hold is listed first wherever the two are summarized.
+  does not hold is listed first wherever the two are summarized. The
+  assertion is `not checkable` when the cited table's pinned bytes are
+  gone: the file was edited or deleted and the version was not kept, so
+  nothing can run the check (`tm file keep` keeps a version's bytes).
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's

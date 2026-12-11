@@ -1775,10 +1775,11 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
     //
     // de.tsv (F1@v1) is cited whole by C1 to C6, with steps: 7.3's
     // whole-file row holds against the pinned version whatever disk holds,
-    // and the Checker reads the pinned version from the parse cache (item
-    // 48, keyed by its fingerprint), so no verdict changes; the re-hash
-    // reports the mismatch under E3401 with the six citing claims as its
-    // dependents (item 80).
+    // but the pinned bytes are gone, so the Checker is not run and each
+    // assertion is `not_checkable` (7.2; item 48: the parse cache is not a
+    // substitute for the bytes): six verdicts change with cause `data
+    // changed`, and the re-hash reports the mismatch under E3401 with the
+    // six citing claims as its dependents (item 80).
     let de = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
     let edited = de.replace("G10\t-2.40", "G10\t-2.50");
     assert_ne!(edited, de, "G10's row was found");
@@ -1809,17 +1810,53 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
         d["report"]["files"][0]
     );
     assert_eq!(e3401_subjects(&d), ["de.tsv"], "{}", d["errors"]);
+    let changed_refs = |r: &Value| -> Vec<String> {
+        r["report"]["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["ref"].as_str().unwrap().to_owned())
+            .collect()
+    };
     assert_eq!(
-        d["report"]["verdicts"],
-        json!([]),
-        "a table cited whole: every verdict rests on the pinned version (7.3); got {}",
+        changed_refs(&d),
+        ["C1", "C2", "C3", "C4", "C5", "C6"],
+        "looked for the six claims citing F1@v1 among the changed verdicts (their pinned bytes are gone, so the assertion is not checkable); got {}",
         d["report"]["verdicts"]
+    );
+    for v in d["report"]["verdicts"].as_array().unwrap() {
+        assert_eq!(
+            (
+                &v["cause"],
+                &v["observed"]["evidence"],
+                &v["observed"]["assertion"]
+            ),
+            (
+                &json!("data changed"),
+                &json!("holds"),
+                &json!("not_checkable")
+            ),
+            "a whole-file citation keeps evidence holds (7.3) while the assertion is not checkable (7.2); {v}"
+        );
+        assert!(
+            matches!(v["stored"]["assertion"].as_str(), Some("holds" | "fails")),
+            "the stored assertion was checked over the bytes; {v}"
+        );
+    }
+    assert!(
+        !d["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "E3402"),
+        "looked for no E3402: no parse cache was compared, the bytes being gone; got {}",
+        d["errors"]
     );
     // samples.tsv (F2@v1) is cited by key by C10 (`(treated, 2)`) and whole
     // by C7: 7.3's cells row with disk differing and the bytes not kept is
     // `not checkable`, so C10's verdict changes with cause `data changed`
-    // (item 80), its assertion still checked on the pinned version; C7's
-    // whole-file citation still holds.
+    // (item 80), its assertion not checkable either, the bytes being gone;
+    // C7, qualitative, keeps evidence holds on its whole-file citation.
     let samples = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
     let edited = samples.replace("S5\ttreated\t2", "S9\ttreated\t2");
     assert_ne!(edited, samples, "the (treated, 2) row was found");
@@ -1837,14 +1874,14 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
         "each hash mismatch is an E3401 naming its path; {}",
         e["errors"]
     );
-    let changed = e["report"]["verdicts"].as_array().unwrap();
-    let refs: Vec<&str> = changed.iter().map(|v| v["ref"].as_str().unwrap()).collect();
     assert_eq!(
-        refs,
-        ["C10"],
-        "looked for C10 alone among the changed verdicts; got {changed:?}"
+        changed_refs(&e),
+        ["C1", "C2", "C3", "C4", "C5", "C6", "C10"],
+        "looked for C10 beside the six F1@v1 claims among the changed verdicts; got {}",
+        e["report"]["verdicts"]
     );
-    let c10 = &changed[0];
+    let changed = e["report"]["verdicts"].as_array().unwrap();
+    let c10 = changed.iter().find(|v| v["ref"] == "C10").unwrap();
     assert_eq!(
         c10["cause"], "data changed",
         "the cause names the data, not the engine; {c10}"
@@ -1855,25 +1892,25 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
         "disk differs and the bytes are not kept (7.3); {c10}"
     );
     assert_eq!(
-        c10["observed"]["assertion"], "holds",
-        "the assertion is checked on the pinned version and still holds; {c10}"
+        (&c10["stored"]["assertion"], &c10["observed"]["assertion"]),
+        (&json!("holds"), &json!("not_checkable")),
+        "the assertion was checked over the bytes and cannot be now (7.2); {c10}"
     );
     let text = p.ok(&["audit"]);
-    assert!(text.contains("verdicts re-run 10, changed 1"), "{text}");
+    assert!(text.contains("verdicts re-run 10, changed 7"), "{text}");
 }
 
 // --------------------------------------------------------- doctor, lock, settings
 
-/// Item 48's parse cache is keyed by the file's and the spec's fingerprints
-/// and read back by the Core's `table_of` with no check against that spec,
-/// so a cache file replaced with a well-formed table of another schema is
-/// met where the batch is first read against its spec (Verification Plan,
-/// Error codes row; owner ruling, 2026-12-03): for a claim with steps that
-/// is the Checker's `Table::from_arrow`, which records verdict `error` with
-/// `E5001`; for a `cells` claim the Core's pinned key test reads it first,
-/// and `tm claim check` fails with `E3102` and records nothing.
+/// Item 48's trust model, part (a) (owner ruling, 2026-12-07; built
+/// 2026-12-11): the Core checks every parse-cache batch against the spec
+/// at load, and one of another schema is a miss. With the pinned bytes
+/// available (the file on disk unchanged) the table is parsed from them
+/// again, the cache file is rewritten, and the verdict is the bytes': no
+/// `E5001` verdict for a claim with steps and no `E3102` refusal for a
+/// `cells` claim, the two codes the old behaviour produced off their rows.
 #[test]
-fn a_parse_cache_file_of_another_schema_is_an_e5001_verdict_with_steps_and_e3102_for_cells() {
+fn a_parse_cache_file_of_another_schema_is_a_miss_reparsed_from_the_pinned_bytes() {
     let p = Project::fixture();
     let de = cache_file(&p, "de.tsv");
     let samples = cache_file(&p, "samples.tsv");
@@ -1882,45 +1919,212 @@ fn a_parse_cache_file_of_another_schema_is_an_e5001_verdict_with_steps_and_e3102
     assert_ne!(de_bytes, samples_bytes);
     // de.tsv's cache now holds samples.tsv's table (sample_id, condition,
     // batch), a well-formed Parquet file without de.tsv's spec columns. C1
-    // cites de.tsv whole, with steps: the evidence check hashes the
-    // unchanged file and holds; the Checker reads the batch against the
-    // spec and records the error verdict.
+    // cites de.tsv whole, with steps; the file on disk still matches.
     std::fs::write(&de, &samples_bytes).unwrap();
     let c = p.json(&["claim", "check", "C1"]);
     assert_eq!(
-        c["verdict"]["error"]["code"], "E5001",
-        "the Checker met the bad cache; {c}"
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"]["outcome"],
+            &c["verdict"]["error"]
+        ),
+        (&json!("holds"), &json!("holds"), &Value::Null),
+        "looked for C1's verdict from the pinned bytes (evidence holds, assertion holds, no error) after its cache held another schema; got {c}"
     );
-    assert!(c["verdict"]["assertion"].is_null(), "{c}");
-    assert_eq!(c["verdict"]["evidence"]["outcome"], "holds", "{c}");
-    assert!(
-        c["verdict"]["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("gene_id"),
-        "the message names the spec column the batch lacks; {c}"
+    let rewritten = std::fs::read(&de).unwrap();
+    assert_ne!(
+        rewritten, samples_bytes,
+        "looked for de.tsv's cache file rewritten from the pinned bytes; it still holds samples.tsv's table"
     );
-    let show = p.json(&["claim", "show", "C1"]);
+    let rows = p.json(&["file", "rows", "F1@v1", "--limit", "1"]);
     assert_eq!(
-        show["verdicts"].as_array().unwrap().len(),
-        2,
-        "the error verdict was recorded as a claim.checked; {show}"
+        rows["columns"][0]["name"], "gene_id",
+        "looked for the rewritten cache to read as de.tsv's table; got {rows}"
     );
     // samples.tsv's cache now holds de.tsv's table. C10 cites samples.tsv
-    // by key: the 7.3 pinned test reads the batch against the spec before
-    // the Checker runs, and the check fails instead of recording.
+    // by key: the 7.3 pinned test reads the table before the Checker
+    // runs, and both come from the bytes.
     std::fs::write(&samples, &de_bytes).unwrap();
-    let (exit, obj) = p.refused(&["claim", "check", "C10"]);
+    let c = p.json(&["claim", "check", "C10"]);
     assert_eq!(
-        (exit, obj["code"].as_str().unwrap()),
-        (1, "E3102"),
-        "the Core's key test met the bad cache first; {obj}"
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"]["outcome"],
+            &c["verdict"]["error"]
+        ),
+        (&json!("holds"), &json!("holds"), &Value::Null),
+        "looked for C10's verdict from the pinned bytes after its cache held another schema (no E3102 refusal); got {c}"
     );
-    let show = p.json(&["claim", "show", "C10"]);
+    assert_ne!(
+        std::fs::read(&samples).unwrap(),
+        de_bytes,
+        "looked for samples.tsv's cache file rewritten from the pinned bytes; it still holds de.tsv's table"
+    );
+    for r in ["C1", "C10"] {
+        let show = p.json(&["claim", "show", r]);
+        let verdicts = show["verdicts"].as_array().unwrap();
+        assert_eq!(
+            verdicts.len(),
+            2,
+            "looked for the re-check of {r} recorded as a second claim.checked; got {}",
+            verdicts.len()
+        );
+        for v in verdicts {
+            assert!(
+                v["body"]["error"].is_null(),
+                "looked for no error verdict on {r} (a bad cache never produces E5001); got {}",
+                v["body"]["error"]
+            );
+        }
+    }
+}
+
+/// Item 48's trust model, part (b): with the pinned bytes unavailable (the
+/// file on disk edited, the version not kept) the parse cache is not read,
+/// whatever it holds: the evidence check is 7.3's cell for the citation
+/// type, the Checker is not run, and the assertion is `not_checkable`
+/// with `observed` `null` (7.2; 11.16). The cache file, here one of
+/// another schema, is left as it was: nothing read it and nothing
+/// rewrote it.
+#[test]
+fn with_the_pinned_bytes_unavailable_the_assertion_is_not_checkable_and_the_cache_is_not_read() {
+    let p = Project::fixture();
+    let de = cache_file(&p, "de.tsv");
+    let samples = cache_file(&p, "samples.tsv");
+    let de_bytes = std::fs::read(&de).unwrap();
+    let samples_bytes = std::fs::read(&samples).unwrap();
+    // de.tsv edited on disk, its bytes not kept, its cache replaced with
+    // samples.tsv's table. C2 cites de.tsv whole, with steps, and its
+    // assertion fails over the true bytes.
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    let edited = text.replace("G10\t-2.40", "G10\t-2.50");
+    assert_ne!(edited, text, "G10's row was found");
+    std::fs::write(p.repo.join("de.tsv"), edited).unwrap();
+    std::fs::write(&de, &samples_bytes).unwrap();
+    let c = p.json(&["claim", "check", "C2"]);
     assert_eq!(
-        show["verdicts"].as_array().unwrap().len(),
-        1,
-        "nothing was recorded for C10; {show}"
+        c["verdict"]["evidence"]["outcome"], "holds",
+        "a whole-file citation holds against the pinned version in the disk-differs column (7.3); got {c}"
+    );
+    assert_eq!(
+        (
+            &c["verdict"]["assertion"]["outcome"],
+            &c["verdict"]["assertion"]["observed"]
+        ),
+        (&json!("not_checkable"), &Value::Null),
+        "looked for the assertion not checkable with observed null (the pinned bytes are gone, 7.2); got {c}"
+    );
+    assert_eq!(
+        c["verdict"]["assertion"]["expected"],
+        json!({"t": "dec", "v": "-2.50"}),
+        "the recorded expected is the assertion's (11.16); got {c}"
+    );
+    assert!(
+        c["verdict"]["error"].is_null() && c["verdict"]["final_rows_hash"].is_null(),
+        "a check the Checker did not run records no error and no result (11.16); got {c}"
+    );
+    assert_eq!(
+        std::fs::read(&de).unwrap(),
+        samples_bytes,
+        "looked for de.tsv's cache file untouched: nothing read it and nothing rewrote it while the pinned bytes are unavailable"
+    );
+    let (_, obj) = p.refused(&["claim", "evidence", "C2"]);
+    assert_eq!(
+        obj["code"], "E3203",
+        "claims.evidence is refused when the pinned bytes are unavailable (section 10); got {obj}"
+    );
+    // samples.tsv edited on disk, not kept, its cache replaced with
+    // de.tsv's table. C10 cites it by key.
+    let text = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    let edited = text.replace("S5\ttreated\t2", "S9\ttreated\t2");
+    assert_ne!(edited, text, "the (treated, 2) row was found");
+    std::fs::write(p.repo.join("samples.tsv"), edited).unwrap();
+    std::fs::write(&samples, &de_bytes).unwrap();
+    let c = p.json(&["claim", "check", "C10"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"]["outcome"],
+            &c["verdict"]["assertion"]["observed"]
+        ),
+        (
+            &json!("not_checkable"),
+            &json!("not_checkable"),
+            &Value::Null
+        ),
+        "a cells citation with disk differing and the bytes not kept is not checkable on both checks (7.3, 7.2), never an E3102 refusal; got {c}"
+    );
+    assert!(
+        c["verdict"]["evidence"]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("disk differs, bytes not kept")),
+        "the evidence detail names 7.3's reason; got {c}"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        de_bytes,
+        "looked for samples.tsv's cache file untouched while its pinned bytes are unavailable"
+    );
+    let (_, obj) = p.refused(&["file", "rows", "F2@v1"]);
+    assert_eq!(
+        obj["code"], "E3203",
+        "files.rows is refused when the pinned bytes are unavailable, whatever the cache holds (section 10); got {obj}"
+    );
+}
+
+/// 7.2 and 11.20: a claim page for a version whose pinned bytes are gone
+/// shows the recorded assertion check as not checkable, never as holds or
+/// fails, its Evidence section says `claims.evidence` was refused with
+/// `E3203`, and the page's `claims.show` entry equals the verb's `--json`
+/// (G9).
+#[test]
+fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_checkable() {
+    let p = Project::fixture();
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"]["outcome"]
+        ),
+        (&json!("not_checkable"), &json!("not_checkable")),
+        "a deleted, unkept version is not checkable on both checks (7.3, 7.2); got {c}"
+    );
+    let out = p.tmp.path().join("gone");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+    assert!(
+        page.contains("<span class=\"verdict assertion not-checkable\">not checkable</span>"),
+        "looked for the assertion check shown as not checkable on C1's page; page opens: {}",
+        excerpt(&page)
+    );
+    assert!(
+        !page.contains("verdict assertion holds") && !page.contains("verdict assertion fails"),
+        "looked for no holds or fails assertion span on a page whose bytes are gone; page opens: {}",
+        excerpt(&page)
+    );
+    assert!(
+        page.contains("<code>claims.evidence</code> was refused with <code>E3203</code>"),
+        "the Evidence section names the refusal (11.20); page opens: {}",
+        excerpt(&page)
+    );
+    let entries = tm_data(&page);
+    let show = entries
+        .iter()
+        .find(|e| e["query"] == "claims.show")
+        .expect("the claims.show call is embedded");
+    let args = args_for("claims.show", &show["params"]);
+    let via_cli = p.json(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        show["result"],
+        via_cli,
+        "looked for the page's claims.show entry to equal `tm {}` (G9); they differ",
+        args.join(" ")
+    );
+    let recorded = via_cli["verdicts"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        recorded["body"]["assertion"]["outcome"], "not_checkable",
+        "the recorded verdict the page shows is the not-checkable one; got {recorded}"
     );
 }
 
