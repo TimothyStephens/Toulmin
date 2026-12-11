@@ -2481,3 +2481,10 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review f9 (`reviews/2026-12-10-p8-followup.md`, addendum of 2026-12-11); owner ruling of 2026-12-11, as the addendum's builder prompt states it.
 
 **Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+
+## 2026-12-11 P8 follow-up addendum (p8-cache) f10: `check-owner-cap.sh`'s check 3 detects a binary crate by its `src/bin` directory too
+
+**What.** Check 3 of `scripts/ci/check-owner-cap.sh` found a binary crate by `src/main.rs` or a `[[bin]]` table and would have missed a crate whose only binaries are under `src/bin/` (Cargo's autobins), so its kept "no binary crate other than `tm-cli` exists yet" branch was safe only while no crate had one. The test now also takes `[ -d "$dir/src/bin" ]`. No crate has such a directory today, so the script's result is unchanged; `bash -n` and the script itself ran here (check 3 still reports the gate A branch). This completes the f2 entry of 2026-12-10 above, which kept the branch.
+
+**Why.** Review f10 (`reviews/2026-12-10-p8-followup.md`, addendum of 2026-12-11); owner ruling of 2026-12-11.
