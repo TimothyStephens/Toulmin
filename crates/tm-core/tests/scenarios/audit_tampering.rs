@@ -9,10 +9,17 @@
 //! that follows verifies clean, and the truncation is reported under
 //! `E2101`.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use arrow::array::{Array, AsArray, Decimal128Array, RecordBatch};
+use arrow::datatypes::Decimal128Type;
 use serde_json::json;
 use tm_core::Code;
+use tm_core::api::{ClaimRef, VersionHandle};
 use tm_core::audit::{self, Args};
-use tm_core::ops::{file_attrs, settings_set};
+use tm_core::ops::{claim_add, file_attrs, settings_set};
+use tm_core::read::claims::{ListFilter, claims_list_json};
 use tm_formats::envelope::{Actor, ActorKind, Source, SourceKind};
 use tm_formats::events::{EventType, KnownEvent};
 use tm_formats::id::EventId;
@@ -583,24 +590,46 @@ fn forge_fingerprint(fx: &mut Fx, version: &str, forged: &EventId) -> String {
     real
 }
 
-/// Item 80 (review f1 of `reviews/2026-12-10-p8-followup.md`; owner
-/// ruling, 2026-12-10): the re-hash compares the disk with the chain's
-/// fingerprint (`rehash_files` reads the latest version through
-/// `read_version`), so a forged `file_versions.fingerprint` on a file's
-/// latest version neither hides a changed file nor makes an unchanged file
-/// a mismatch. The re-run still reads each cited version's fingerprint from
-/// the index, so on a claim that cites that version the forgery shows as a
-/// changed verdict (cause `data changed`) or as `E3203` from `table_of`,
-/// never as clean. The re-run runs after the re-hash and an `E3203` returns
-/// before the report is written, so the re-hash half is asserted on a
-/// project with no claims and the re-run half on the fixture's ten.
-///
-/// The parse-cache runbook row (`docs/design/runbook-to-p1.md`, section 6)
-/// names this scenario: when the re-run reads the cited fingerprints from
-/// the chain, the second half flips to no verdict change and no error.
+/// Item 80 (review f1 and f12 of `reviews/2026-12-10-p8-followup.md`;
+/// owner rulings of 2026-12-10 and 2026-12-11): the audit reads each
+/// version's fingerprint from the chain, in the re-hash through
+/// `read_version` and in the re-run through the check path's chain reads
+/// (the parse-cache branch, runbook section 6), so a forged
+/// `file_versions.fingerprint` on a file's latest version changes no audit
+/// result: it neither hides a changed file nor makes an unchanged file a
+/// mismatch, and a claim that cites the version re-runs against the
+/// chain's fingerprint and changes no verdict. Three halves, each pinned
+/// to one outcome: the re-hash on a project with no claims, the re-run on
+/// the fixture's ten claims (every claim citing `F1@v1` has an assertion
+/// check), and the re-run on one qualitative claim citing `F1@v1` (no
+/// assertion check, so the evidence check alone decides).
 #[test]
-fn forged_latest_fingerprint_leaves_the_rehash_alone_and_is_never_read_as_clean() {
+fn forged_latest_fingerprint_changes_no_audit_result() {
     let forged = EventId::parse(&format!("sha256:{}", "cd".repeat(32))).unwrap();
+    let no_change = |report: &audit::Report, real: &str, what: &str| {
+        assert!(
+            report.event.is_some() && report.findings.is_empty(),
+            "{what}: the chain is sound, so the audit completes; got findings {:?}",
+            report.findings
+        );
+        assert_eq!(
+            (report.counts.mismatches, &report.json["files"]),
+            (0, &json!([])),
+            "{what}: looked for no hash mismatch (the re-hash compares disk with the chain's fingerprint {real}, not with the forged row {forged}); got {}",
+            report.json["files"]
+        );
+        assert_eq!(
+            (report.counts.verdicts_changed, &report.json["verdicts"]),
+            (0, &json!([])),
+            "{what}: looked for no verdict change (the re-run reads the cited fingerprint {real} from the chain, not the forged row {forged}); got {}",
+            report.json["verdicts"]
+        );
+        assert!(
+            report.errors.is_empty(),
+            "{what}: looked for no reported error after a forged fingerprint on an unchanged file; got {:?}",
+            report.errors
+        );
+    };
 
     // The re-hash half: five files registered, none cited.
     let mut fx = Fx::registered();
@@ -609,31 +638,15 @@ fn forged_latest_fingerprint_leaves_the_rehash_alone_and_is_never_read_as_clean(
         panic!("looked for the audit to complete on a sound chain with no claims; got {e}")
     });
     assert!(
-        report.event.is_some() && report.findings.is_empty(),
-        "the chain is sound, so the audit completes; got findings {:?}",
-        report.findings
-    );
-    assert!(
         report.counts.files_rehashed >= 1,
         "looked for de.tsv among the files re-hashed; got {:?}",
         report.counts
     );
-    assert_eq!(
-        (report.counts.mismatches, &report.json["files"]),
-        (0, &json!([])),
-        "looked for no hash mismatch: the re-hash compares disk with the chain's fingerprint {real}, not with the forged row {forged}; got {}",
-        report.json["files"]
-    );
-    assert!(
-        !report.errors.iter().any(|e| e.code == Code::E3401),
-        "looked for no E3401 after a forged fingerprint on an unchanged file; got {:?}",
-        report.errors
-    );
+    no_change(&report, &real, "re-hash, no claims");
 
-    // The re-run half: F1@v1 is cited by C1 to C6, each with steps and an
-    // assertion, so `table_of` looks the bytes up under the forged
-    // fingerprint. The parse-cache runbook row flips this half to "no
-    // verdict change" when the cited fingerprints come from the chain.
+    // The re-run half with assertion checks: F1@v1 is cited by C1 to C6,
+    // each with steps and an assertion, so the check path looks the bytes
+    // and the parse cache up under the fingerprint it reads.
     let mut fx = Fx::with_claims();
     let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert_eq!(
@@ -642,34 +655,50 @@ fn forged_latest_fingerprint_leaves_the_rehash_alone_and_is_never_read_as_clean(
         clean.counts
     );
     let real = forge_fingerprint(&mut fx, "F1@v1", &forged);
-    let citing = ["C1", "C2", "C3", "C4", "C5", "C6"];
-    match audit::audit(&mut fx.core, &fx.cap, &Args::default()) {
-        Ok(report) => {
-            assert_eq!(
-                (report.counts.mismatches, &report.json["files"]),
-                (0, &json!([])),
-                "looked for no hash mismatch (the re-hash reads the chain's {real}); got {}",
-                report.json["files"]
-            );
-            let changed = report.json["verdicts"].as_array().unwrap();
-            let refs: Vec<&str> = changed.iter().map(|v| v["ref"].as_str().unwrap()).collect();
-            assert!(
-                !refs.is_empty() && refs.iter().all(|r| citing.contains(r)),
-                "looked for a changed verdict on claims citing F1@v1 ({citing:?}), never a clean re-run under the forged fingerprint {forged}; got {changed:?}"
-            );
-            for v in changed {
-                assert_eq!(
-                    v["cause"], "data changed",
-                    "looked for cause `data changed` on a verdict moved by the forged fingerprint; got {v}"
-                );
-            }
-        }
-        Err(e) => assert_eq!(
-            e.catalog_code(),
-            Some(Code::E3203),
-            "looked for E3203 (the bytes of F1@v1 looked up under the forged fingerprint {forged} are not available) or a changed verdict, never a clean report; got {e}"
-        ),
-    }
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+        panic!(
+            "looked for the audit to complete after F1@v1's index fingerprint was forged to {forged} (the check path reads {real} from the chain); got {e}"
+        )
+    });
+    assert_eq!(
+        report.counts.verdicts_rerun, 10,
+        "every claim is re-run; {:?}",
+        report.counts
+    );
+    no_change(&report, &real, "re-run, ten claims");
+
+    // The re-run half without an assertion check: one qualitative claim
+    // citing F1@v1 whole, so only 7.3's evidence check reads the
+    // fingerprint (the disk still matches the chain's).
+    let mut fx = Fx::registered();
+    let mut args = fx.claim_args(7);
+    args.expected_ref = None;
+    args.cited = vec!["F1@v1".to_owned()];
+    args.sentence = "Differential expression was measured per gene".to_owned();
+    let added = claim_add::add(&mut fx.core, &fx.cap, &args)
+        .unwrap_or_else(|e| panic!("looked for a qualitative claim citing F1@v1 added; got {e}"));
+    assert_eq!(
+        added
+            .check
+            .event
+            .get("evidence")
+            .and_then(|e| e.get("outcome")),
+        Some(&json!("holds")),
+        "looked for the qualitative claim's evidence to hold at add time; got {:?}",
+        added.check.event.body()
+    );
+    let real = forge_fingerprint(&mut fx, "F1@v1", &forged);
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+        panic!(
+            "looked for the audit to complete on one qualitative claim after the forgery; got {e}"
+        )
+    });
+    assert_eq!(
+        report.counts.verdicts_rerun, 1,
+        "the one claim is re-run; {:?}",
+        report.counts
+    );
+    no_change(&report, &real, "re-run, one qualitative claim");
 }
 
 /// Item 80's `--since` confirmation (re-audit r1; owner ruling,
@@ -746,8 +775,10 @@ fn verdict_data_changed() {
     //
     // de.tsv (F1@v1) is cited whole by C1 to C6, with steps: 7.3's
     // whole-file row holds against the pinned version whatever disk holds,
-    // and the Checker reads the pinned bytes from the parse cache (item
-    // 48), so no verdict changes; the re-hash reports the mismatch under
+    // but the pinned bytes are gone, so the Checker is not run and each
+    // assertion is `not_checkable` (7.2; item 48's trust model: the parse
+    // cache is not a substitute for the bytes); six verdicts change with
+    // cause `data changed`, and the re-hash reports the mismatch under
     // E3401 with the six citing claims as its dependents (item 80).
     let de = std::fs::read_to_string(fx.repo.join("de.tsv")).unwrap();
     let edited = de.replace("G10\t-2.40", "G10\t-2.50");
@@ -756,7 +787,8 @@ fn verdict_data_changed() {
     // samples.tsv (F2@v1) is cited by key by C10 (`(treated, 2)`) and
     // whole by C7: 7.3's cells row with disk differing and the bytes not
     // kept is `not checkable`, so C10's verdict changes with cause `data
-    // changed` (item 80); C7's whole-file citation still holds.
+    // changed` (item 80), its assertion not checkable too; C7,
+    // qualitative, keeps evidence holds on its whole-file citation.
     let samples = std::fs::read_to_string(fx.repo.join("samples.tsv")).unwrap();
     let edited = samples.replace("S5\ttreated\t2", "S9\ttreated\t2");
     assert_ne!(edited, samples, "the (treated, 2) row was found");
@@ -808,27 +840,49 @@ fn verdict_data_changed() {
     let refs: Vec<&str> = changed.iter().map(|v| v["ref"].as_str().unwrap()).collect();
     assert_eq!(
         refs,
-        ["C10"],
-        "looked for C10 alone among the changed verdicts (the whole-file citations rest on the pinned version); got {changed:?}"
+        ["C1", "C2", "C3", "C4", "C5", "C6", "C10"],
+        "looked for the six claims citing F1@v1 and C10 among the changed verdicts (every assertion over a table whose pinned bytes are gone is not checkable, 7.2); got {changed:?}"
     );
-    let c10 = &changed[0];
+    for v in changed.iter().filter(|v| v["ref"] != "C10") {
+        assert_eq!(
+            (
+                &v["cause"],
+                &v["observed"]["evidence"],
+                &v["observed"]["assertion"]
+            ),
+            (
+                &json!("data changed"),
+                &json!("holds"),
+                &json!("not_checkable")
+            ),
+            "a whole-file citation keeps evidence holds with the flag (7.3) while the assertion is not checkable (7.2); {v}"
+        );
+        assert!(
+            matches!(v["stored"]["assertion"].as_str(), Some("holds" | "fails")),
+            "the stored assertion was checked over the bytes; {v}"
+        );
+    }
+    let c10 = changed.iter().find(|v| v["ref"] == "C10").unwrap();
     assert_eq!(
         c10["cause"], "data changed",
         "the cause names the data, not the engine; {c10}"
     );
     assert_eq!(
-        c10["stored"]["evidence"], "holds",
-        "the stored verdict held; {c10}"
+        (&c10["stored"]["evidence"], &c10["stored"]["assertion"]),
+        (&json!("holds"), &json!("holds")),
+        "the stored verdict held on both checks; {c10}"
     );
     assert_eq!(
-        c10["observed"]["evidence"], "not_checkable",
-        "disk differs and the bytes are not kept (7.3); {c10}"
+        (&c10["observed"]["evidence"], &c10["observed"]["assertion"]),
+        (&json!("not_checkable"), &json!("not_checkable")),
+        "disk differs and the bytes are not kept: both checks not checkable (7.3, 7.2); {c10}"
     );
-    assert_eq!(
-        c10["observed"]["assertion"], "holds",
-        "the assertion is checked on the pinned bytes and still holds; {c10}"
+    assert!(
+        !report.errors.iter().any(|e| e.code == Code::E3402),
+        "looked for no E3402: no parse cache was compared, the bytes being gone; got {:?}",
+        report.errors
     );
-    assert_eq!(report.counts.verdicts_changed, 1, "{:?}", report.counts);
+    assert_eq!(report.counts.verdicts_changed, 7, "{:?}", report.counts);
     assert_eq!(
         report.counts.verdicts_rerun, 10,
         "every claim was re-checked; {:?}",
@@ -844,5 +898,230 @@ fn verdict_data_changed() {
         json!([]),
         "no integrity finding on an intact chain; {}",
         report.json["integrity"]
+    );
+}
+
+/// The parse-cache file of a version, with its row and spec fingerprint.
+fn parse_cache_of(fx: &mut Fx, version: &str) -> (tm_core::ops::VersionRow, EventId, PathBuf) {
+    let handle = VersionHandle::parse(version).unwrap();
+    let mut tx = fx.core.tx().unwrap();
+    let row = tm_core::ops::version_by_handle(&mut tx, &handle)
+        .unwrap()
+        .unwrap_or_else(|| panic!("looked for {version}'s file_versions row; got none"));
+    let (_, spec_fp) = tm_core::ops::spec_of(&mut tx, handle.file)
+        .unwrap()
+        .unwrap_or_else(|| panic!("looked for {version}'s parse spec; got none"));
+    tx.rollback().unwrap();
+    let path = fx.core.parse_cache().path(&row.fingerprint, &spec_fp);
+    (row, spec_fp, path)
+}
+
+/// `de.tsv`'s cached table with G10's `log2FoldChange` set to `value`
+/// (scale 2), the schema untouched: a cache of the right schema and one
+/// altered value, which only a comparison with the bytes can tell.
+fn with_g10_fold_change(batch: &RecordBatch, value: i128) -> RecordBatch {
+    let genes = batch.column(0).as_string::<i32>();
+    let g10 = (0..genes.len())
+        .find(|&i| genes.value(i) == "G10")
+        .expect("G10's row");
+    let fold = batch.column(1).as_primitive::<Decimal128Type>();
+    let altered: Decimal128Array = fold
+        .iter()
+        .enumerate()
+        .map(|(i, v)| if i == g10 { Some(value) } else { v })
+        .collect::<Decimal128Array>()
+        .with_precision_and_scale(fold.precision(), fold.scale())
+        .unwrap();
+    let mut columns = batch.columns().to_vec();
+    columns[1] = Arc::new(altered);
+    RecordBatch::try_new(batch.schema(), columns).unwrap()
+}
+
+fn g10_fold_change(batch: &RecordBatch) -> i128 {
+    let genes = batch.column(0).as_string::<i32>();
+    let g10 = (0..genes.len())
+        .find(|&i| genes.value(i) == "G10")
+        .expect("G10's row");
+    batch.column(1).as_primitive::<Decimal128Type>().value(g10)
+}
+
+/// Item 48's trust model, part (c) (owner ruling, 2026-12-07; built
+/// 2026-12-11): a parse-cache file of the right schema with one altered
+/// value passes the load-time schema check, so only `tm audit`'s
+/// comparison with the pinned bytes can find it. The audit parses each
+/// cited table from the bytes, reports a cache that differs under `E3402`
+/// naming the version and the claims citing it, rewrites it, and takes its
+/// verdicts from the bytes. First half: the stored verdicts came from the
+/// true bytes, so none changes. Second half: the claims were added over the
+/// altered cache (C2's failing assertion read as holding), so the audit
+/// reports C2 changed with cause `cache differed`, and a re-check after it
+/// records the bytes' verdict.
+#[test]
+fn a_parse_cache_with_an_altered_value_is_reported_under_e3402_and_the_verdicts_come_from_the_bytes()
+ {
+    fn e3402(report: &audit::Report) -> Vec<&tm_core::FormatError> {
+        report
+            .errors
+            .iter()
+            .filter(|e| e.code == Code::E3402)
+            .collect()
+    }
+
+    // First half: verdicts recorded over the true table, then the cache
+    // altered.
+    let mut fx = Fx::with_claims();
+    let (row, spec_fp, path) = parse_cache_of(&mut fx, "F1@v1");
+    let cache = fx.core.parse_cache();
+    let true_batch = cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap();
+    assert_eq!(
+        g10_fold_change(&true_batch),
+        -240,
+        "the fixture's G10 fold change at scale 2"
+    );
+    let altered = with_g10_fold_change(&true_batch, -250);
+    cache.store(&row.fingerprint, &spec_fp, &altered).unwrap();
+    assert_eq!(
+        g10_fold_change(&cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap()),
+        -250,
+        "the altered value is in the cache file at {}",
+        path.display()
+    );
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert!(
+        report.event.is_some() && report.findings.is_empty(),
+        "the chain is sound, so the audit completes; got findings {:?}",
+        report.findings
+    );
+    let found = e3402(&report);
+    assert_eq!(
+        found.len(),
+        1,
+        "looked for one E3402 naming F1@v1's cache; got {:?}",
+        report.errors
+    );
+    assert_eq!(
+        found[0].subject.as_deref(),
+        Some("F1@v1"),
+        "the E3402 names the version as its subject; got {:?}",
+        found[0]
+    );
+    for r in ["C1", "C2", "C3", "C4", "C5", "C6"] {
+        assert!(
+            found[0].message.contains(r),
+            "the E3402 names the claims citing F1@v1 ({r} among them); got {}",
+            found[0].message
+        );
+    }
+    assert!(
+        found[0].message.contains("de.tsv"),
+        "the E3402 names the file; got {}",
+        found[0].message
+    );
+    assert_eq!(
+        (report.counts.verdicts_changed, &report.json["verdicts"]),
+        (0, &json!([])),
+        "looked for no verdict change: the stored verdicts came from the bytes and so do the audit's; got {}",
+        report.json["verdicts"]
+    );
+    assert_eq!(
+        (report.counts.mismatches, report.counts.verdicts_rerun),
+        (0, 10),
+        "the file on disk is unchanged and every claim is re-run; {:?}",
+        report.counts
+    );
+    assert_eq!(
+        g10_fold_change(&cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap()),
+        -240,
+        "looked for the cache file rewritten from the pinned bytes after the audit"
+    );
+    let again = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert!(
+        e3402(&again).is_empty() && again.counts.verdicts_changed == 0,
+        "looked for a clean second audit once the cache equals the bytes; got {:?} and {:?}",
+        again.errors,
+        again.counts
+    );
+
+    // Second half: the cache altered before the claims are added, so the
+    // stored verdicts rest on it. C2 asserts G10's fold change is -2.50
+    // within 0.01: it fails over the bytes (-2.40) and holds over the
+    // altered cache.
+    let mut fx = Fx::registered();
+    let (row, spec_fp, _) = parse_cache_of(&mut fx, "F1@v1");
+    let cache = fx.core.parse_cache();
+    let true_batch = cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap();
+    cache
+        .store(
+            &row.fingerprint,
+            &spec_fp,
+            &with_g10_fold_change(&true_batch, -250),
+        )
+        .unwrap();
+    for n in 1..=10 {
+        let args = fx.claim_args(n);
+        claim_add::add(&mut fx.core, &fx.cap, &args).unwrap_or_else(|e| panic!("claim {n}: {e}"));
+    }
+    let list = claims_list_json(&mut fx.core, &ListFilter::default()).unwrap();
+    let c2 = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["ref"] == "C2")
+        .unwrap();
+    assert_eq!(
+        c2["verdict"]["assertion"], "holds",
+        "between audits a cache of the right schema is read as the pinned table (5.3's parse-cache row): C2 holds over the altered value; got {c2}"
+    );
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    let found = e3402(&report);
+    assert_eq!(
+        found.len(),
+        1,
+        "looked for one E3402 naming F1@v1's cache; got {:?}",
+        report.errors
+    );
+    let changed = report.json["verdicts"].as_array().unwrap();
+    let c2 = changed
+        .iter()
+        .find(|v| v["ref"] == "C2")
+        .unwrap_or_else(|| panic!("looked for C2 among the changed verdicts; got {changed:?}"));
+    assert_eq!(
+        (
+            &c2["stored"]["assertion"],
+            &c2["observed"]["assertion"],
+            &c2["cause"]
+        ),
+        (&json!("holds"), &json!("fails"), &json!("cache differed")),
+        "the audit's verdict is the bytes' (fails) against the stored one from the altered cache (holds), with cause `cache differed`; got {c2}"
+    );
+    for v in changed {
+        assert!(
+            ["C1", "C2", "C3", "C4", "C5", "C6"].contains(&v["ref"].as_str().unwrap())
+                && v["cause"] == "cache differed",
+            "every changed verdict cites F1@v1 and is caused by the cache; got {v}"
+        );
+    }
+    // The owner re-checks the moved claims; the next audit is clean.
+    for v in changed {
+        let claim_ref = ClaimRef::parse(v["ref"].as_str().unwrap()).unwrap();
+        tm_core::ops::claim_check::recheck(&mut fx.core, &fx.cap, claim_ref).unwrap();
+    }
+    let again = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert!(
+        e3402(&again).is_empty() && again.counts.verdicts_changed == 0,
+        "looked for a clean audit after the re-checks; got {:?} and {:?}",
+        again.errors,
+        again.counts
+    );
+    let list = claims_list_json(&mut fx.core, &ListFilter::default()).unwrap();
+    let c2 = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["ref"] == "C2")
+        .unwrap();
+    assert_eq!(
+        c2["verdict"]["assertion"], "fails",
+        "the re-check recorded the bytes' verdict; got {c2}"
     );
 }
