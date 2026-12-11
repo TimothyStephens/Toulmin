@@ -2286,3 +2286,190 @@ The host is 2.4 times slower than CI on the rebuild.
 **Why.** The review's n9, its first option: 5.6's label is on owner actions, and item 72 says the harness name is shown at the time of the command.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) item 1: the CI workflow was invalid from 4f374a0, and CI was not green on p8-cli
+
+**What.** 4f374a0 (2026-12-04, "the error-code diff is #[ignore]d and CI runs it as its own step") gave the `error-codes` job a job-level `env:` block with `TM_ERROR_LOG: ${{ runner.temp }}/tm-error-log`. The `runner` context is not available in a job's `env`, so GitHub rejects the whole file ("Invalid workflow file: .github/workflows/ci.yml (Line: 441, Col: 21): Unrecognized named-value: 'runner'") and starts no job of any kind on a commit that carries it. Every commit from 4f374a0 to the p8-cli merge c213594 carries it, which includes all 26 commits of the p8-cli review round (cd193ef..1224a69) and the merge itself. The p8-cli design review (`reviews/2026-12-07-p8-cli-design-decisions.md`, "CI green is recorded here as reported") and its re-audit (`reviews/2026-12-07-p8-cli-reaudit.md`, "the owner reports that the workspace tests, the error-code diff, clippy, and CI passed") both recorded CI as green on the owner's report. That was not so: per the owner, no CI job ran on any of the 30 commits from 4f374a0 to c213594 (`git rev-list --count 4f374a0^..c213594`; p8-cli's 35 earlier commits, from its merge base on 2026-12-03 up to 4f374a0, carried a valid file, and whether CI ran on them depends on a pull request or a dispatch, not on the file), and neither the lint, test, error-code, smoke, nor any other job has yet run on the code merged in c213594. The fix: the job's `env:` block is gone, and its first step appends `TM_ERROR_LOG=$RUNNER_TEMP/tm-error-log` to `$GITHUB_ENV`, so the suite step and the diff step see the same path. Every other `${{ }}` expression in the file was checked against the contexts GitHub allows where it is used (job `name` and `runs-on`: `matrix`; step `run` and `with`: `matrix`, `steps`, `strategy`; step `if`: `steps`, `failure()`; job `if`: `github`); none other uses a context outside its place. actionlint was not installed in the sandbox and was not run.
+
+**Why.** Owner's item 1 of the p8-followup brief. A review that records CI as reported must not turn into a record that CI passed; the first green CI run on this branch is the first real one for p8-cli's code.
+
+**Unverified in the sandbox.** The workflow runs only on GitHub; the file parses as YAML here, and actionlint did not run.
+
+## 2026-12-09 P8 follow-up (p8-followup) item 2, re-audit r1: `tm audit --since` is confirmed on the chain, and item 80 says what the audit reads from the index
+
+**What.** Item 80, section 9's audit row, and runbook section 6 were edited first (96c024c). `since_audit` read the `audits` table only, so an ID the index held and the chain lacked passed, its `at` from the row decided the skip set, and the unconfirmed ID was written into `audit.completed.since`. Now the index only finds the candidate (`LAST` the newest `audits` row; an ID as given), and the audit reads the event by ID through `events` and `index::read_event` and refuses with `E7201` unless it is an `audit.completed` on the main chain; an ID absent from `events`, placed where the chain holds another event (`read_event`'s `E2103`, which on a record that has just verified under the lock can only be the index's error), or of another type is `E7201` naming the ID and why, and the skip time is the event's envelope `at`. A scenario test, `since_names_an_audit_the_index_alone_holds_is_e7201`, inserts an `audits` row for an ID on no chain, dated after the real audit, and asserts `E7201` for `--since <that id>` and for `--since LAST`, then that the real audit's ID is accepted and named in the report's `since`. Item 80's "so a forged index row changes no audit result" and the row's "is the baseline of nothing" are narrowed: the stored verdict, the revision, the kind, and the latest version's fingerprint come from the chain; the re-run's cited fingerprints and specs are the index's until the parse-cache branch (the new section 6 row, before gate A acceptance); `--since` trusts the stat cache by design. This corrects the m2 entry of 2026-12-07 above, whose "a forged fingerprint there shows as a changed verdict, reported and never read as clean" holds only for a file's latest version: a forged fingerprint on a cited version that is not the latest can make a changed verdict read as unchanged (`reviews/2026-12-07-p8-cli-reaudit.md`, m2). The second new section 6 row puts section 9's resolve-by-ID rule for `claim.check`, `claim.review`, `claim.update_text`, `claim.retract`, `claim.supersede`, `apply`, and the file operations at gate B. The scenario `forged_index_rows_do_not_change_the_audit_result` keeps its name; it forges only the rows the narrowed sentence still covers.
+
+**Why.** Owner ruling on r1 (2026-12-09): the part of ruling m2 for this branch; the cited-version part is built with the parse cache.
+
+**Unverified in the sandbox.** The scenario test links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) item 3, re-audit r2: `harness.env_vars` adds to the built-in harness list
+
+**What.** 11.19 and item 83 were edited first (e0230c2) to agree with OQ7 ("extendable") and 5.5 ("Extra agent-harness variables"). `Settings::harness_env_vars` returned the stored list instead of the built-in one, so `tm settings set harness.env_vars FOO` stopped labeling every later command run under `AGENTBOX_SESSION` or `CLAUDECODE`. It now returns the built-in list, `AGENTBOX_SESSION` and `CLAUDECODE`, followed by each stored name not already in it: no value of the setting removes a built-in name, and an unset leaves the built-in list alone. The setting's stored value, its default (still the built-in list, what `settings show` reports when unset), and `settings set`'s replace of the stored list are unchanged. A unit test loads a stored `[TM_EXTRA_HARNESS, CLAUDECODE]` and asserts the detected list `[AGENTBOX_SESSION, CLAUDECODE, TM_EXTRA_HARNESS]`, then the built-in list alone after an unset; a CLI test sets `harness.env_vars` to `TM_EXTRA_HARNESS` and asserts the `possibly agent-issued` note first in an owner verb's output under each of `AGENTBOX_SESSION`, `CLAUDECODE`, and `TM_EXTRA_HARNESS`, and no note under none. The note is printed from the same `Source` whose `harness_env` every owner event records (item 72), so the test reads the label through the note.
+
+**Why.** Owner ruling on r2 (2026-12-09): additive, so one `settings set` cannot unlabel agent-issued owner commands.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t1: `main.rs`'s module doc no longer lists `E2101` under exit 4
+
+**What.** `exit_code` lost its `E2101` arm in 8a0b10a (the entry "review n2" above), and item 83 says a torn tail is reported under exit 0; the module doc of `crates/tm-cli/src/main.rs` still listed `E2101` under exit 4. It now lists `E2102`, `E2103`, and an audit whose integrity list is not empty, and says `E2101` is reported under exit 0. Comment only.
+
+**Why.** Re-audit t1.
+
+## 2026-12-09 P8 follow-up (p8-followup) t2: D23's confirmation is in "Items held back from gate A"
+
+**What.** The p8-cli review's m4 held D23's confirmation on owner actions back to gate B in item 83 and a runbook section 6 row (fd5092e), but the design's own list "Items held back from gate A", which the gate B document picks up, did not name it. Its Gate B line now ends with the confirmation, what gate A does instead, and pointers to item 83 and the runbook row. Design only; nothing built.
+
+**Why.** Re-audit t2: the list is where the gate B document looks.
+
+## 2026-12-09 P8 follow-up (p8-followup) t3: the doctor's index-not-writable refusal cites the doctor row, not 3.4
+
+**What.** Section 9's doctor row was edited first (1cddb5e): 3.4 says the doctor refuses a network filesystem for the index and the stat cache, and says nothing of a directory that cannot be written. The refusal stays (an index directory that cannot be written cannot hold the index) and is now stated as the row's own rule. `doctor::Report::refusal`'s message for it no longer says "(3.4)": "is not writable, so it cannot hold the index (section 9's doctor row)". The unit test `a_refused_check_is_e2003_and_a_warning_is_not` asserts `E2003` for an index directory not writable, with a message that names the doctor row and not 3.4. This corrects the m6 entry of 2026-12-07, which attributed that check to 3.4.
+
+**Why.** Re-audit t3: a refusal cites the rule that makes it.
+
+**Unverified in the sandbox.** The unit test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t4: `file list --kind` and a colonless `--types` entry are usage faults
+
+**What.** Item 83 was edited first (c1d6002). `file list --kind` was a plain string, so `--kind nonsense` returned `[]` with exit 0; it is now a `clap` value enum, `input|output`, mapped to the Core's `input` or `output`, and any other word is a usage fault, exit 2. Item 83 made a `--types` entry without a colon both `E3105` (the m3 text) and a usage fault (the m5 rule); the m5 rule wins, since the parser alone can tell an entry has no colon: `table spec`'s `--types` takes a value parser, `type_entry`, that rejects one with exit 2 and no catalog code. `table_spec::draft` keeps its `E3105` for a colonless entry, for a front end that is not the CLI, and its unit test is unchanged. The CLI's malformed-argument test adds both usage faults and asserts that `file list --kind input` still returns the `files.list` array. This corrects the m3 entry of 2026-12-07 for the CLI: a colonless `--types` entry no longer reaches the Core's `E3105` from `tm table spec`.
+
+**Why.** Re-audit t4: item 83's one rule for a malformed argument, applied to the two gaps it found.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t5: `tm doctor --json` on exit 1 prints its report, with the 11.12 object as its `refusal`
+
+**What.** Section 9's doctor row now says what the m6 code already does: under `--json`, `tm doctor` exiting 1 prints its report on standard output, whose `refusal` member is the 11.12 error object (`null` when nothing is refused), and not the bare 11.12 object every other exit-1 verb prints. Design only; the CLI test of m6 already asserts `refusal.code` `E2003` in the JSON.
+
+**Why.** Re-audit t5: the ruling "still prints its report" asked for this shape, and no design sentence said this verb differs.
+
+## 2026-12-09 P8 follow-up (p8-followup) t6: a stop at the second verification carries `since` null
+
+**What.** Item 80 says a stopped audit's report carries `since` `null`, since it skipped nothing. The stop before the lock did; the stop at the second verification, under the lock, passed the `--since` ID it had just resolved. It now passes `None`, so both stops write `since` `null`. No design edit (item 80 already says it) and no test: the path is reachable only by a tamper between the two verifications, which no test can place without a hook the Core does not have.
+
+**Why.** Re-audit t6.
+
+## 2026-12-09 P8 follow-up (p8-followup) t7: the audit summary names the last completed audit
+
+**What.** Section 10's `audit.last` row and 11.20's `audit.html` and index rows were edited first (6756441). A stopped audit records no event, so `audit.last`, `tm audit last`, and both pages keep showing the previous completed audit, as item 80 intends; nothing at the point of reading said so. `audit.html` is now headed "Last completed audit" (its document title too) and says in one sentence that an audit that stopped on an integrity finding records no event and is not shown, its report being on disk only; the index page's audit line is headed "Last completed audit"; `tm audit last`'s help text and the `read::audit` module doc say the same. `tm audit last`'s output is unchanged: a read verb's text is its query result as pretty JSON and its `--json` is the query result (G9), so the word is in its help, not in its output. The export test asserts both headings and the sentence.
+
+**Why.** Re-audit t7.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-09 P8 follow-up (p8-followup) t8: an audit page edited outside its `tm-data` block is not served under its hash
+
+**What.** `report_file_verifies` (n5) checked only the object in an `audit/<hash>.html`'s `tm-data` block, so a page edited in its rendered tables kept passing and was copied into the export under its hash. For the `.html` it now also requires the file to equal `audit::html(&object, &hash)` byte for byte; the page is deterministic in the object (the workspace's `serde_json` keeps key order, and the `tm-data` block round-trips through `view::script_json`), so a page `tm audit` wrote passes and any other edit fails. The `.json` check is unchanged. The export test edits a heading of the record's page outside the block and asserts the page is skipped and not in the export while the untouched JSON is copied, then restores it before the n5 edits. A report page written by an earlier `tm` whose `audit::html` rendered differently is now skipped too, and the pages then say the report is not in this export (11.20).
+
+**Why.** Re-audit t8: the n5 rule, applied to the whole page.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+
+## 2026-12-10 P8 follow-up (p8-followup) c3: the CI phase guards are gone
+
+**What.** Every job in `.github/workflows/ci.yml` now runs its work unconditionally. The first CI run on this code passed every job except `cargo deny`. Sixteen guards remained that could make a job, or a step, pass without doing its work. The input each one waited for is in the tree since P8 at the latest, so a guard could now fire only if that input were deleted, and then it would hide the failure. Each guard and its condition:
+
+- `lint`: `exit 0` without `crates/`.
+- `test`: `exit 0` without `crates/`.
+- `conformance`, four steps:
+  - formats: `exit 0` without `crates/tm-formats`.
+  - the P1 ID checkpoint: `exit 0` without `reference/formats/test_formats.py`.
+  - record: `exit 0` without `crates/tm-record`.
+  - record regeneration: `exit 0` without `crates/tm-record/examples/gen-chain.rs`.
+- `conformance`'s checker step: `exit 0` without `crates/tm-checker`.
+- `python-crosscheck`'s formats step: `exit 0` without `reference/formats/test_formats.py`.
+- `deny-audit`: a `ready` output, set only when `crates/` exists, gating all four of its steps.
+- `musl-build`, `glibc-fallback`, and `smoke`: a `name` output, set only when `crates/tm-cli` exists, gating every later step. The guards are now plain `CLI_PKG` and `CLI_BIN` workflow variables.
+- `coverage`: `exit 0` without `crates/tm-formats`, plus a loop that dropped any of `tm-formats`, `tm-record`, `tm-checker`, or `tm-claims` whose directory was absent. Now it is one `cargo llvm-cov` over the four.
+- `insta`: `exit 0` without `crates/tm-checker`.
+- `fuzz`: `exit 0` without `crates/tm-checker/fuzz`. The job's `schedule` or `workflow_dispatch` condition is its weekly timing (item 6), not a phase guard, and it stays.
+- `nfs-lock`: `exit 0` without `crates/tm-record/src/lock_tests.rs`.
+- `spec-drift`: `TM_ERRORS_OUT` exported and `tm-formats` built only when `crates/tm-formats` exists.
+
+All are removed, as the `error-codes` guard was (2026-12-04 entry above), with no `continue-on-error` and no job skipped. The header comment now says no job carries a phase guard. `actionlint` 1.7.12, with `shellcheck` on the path, passes the file. The design needs no edit: item 6 lists the jobs, and P0's row says their no-ops last "until their phase".
+
+The scripts the jobs call keep their own guards, which the header has always said they carry for hand runs: `check-owner-cap.sh` (without `crates/`), `spec-drift.sh` (without `docs/spec`), `bench-index.sh` (without `crates/tm-core/examples/index-rebuild.rs`), and `smoke.sh` (with no executable `tm` given, or without `fixtures/claims` and `fixtures/de.tsv`). None of them can fire in this workflow. Each input is in the tree, and `smoke`'s layout step fails before the script when a binary is missing. They are left for the owner to rule on.
+
+**Why.** Item 3 of the follow-up brief. A guard that makes a job a no-op when a file is absent hides the job's failure once the file is expected (2026-11-23 P5 review follow-ups entry above).
+
+## 2026-12-10 P8 follow-up (p8-followup) c1: serde_json 1.0.157 and serde 1.0.230, for three advisories and a yanked release
+
+**What.** The first CI run on this code failed only in `cargo deny`: `serde_json` 1.0.154 matched RUSTSEC-2026-0649 (a `RawValue` deserialized from a map skips validation; patched in 1.0.157), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the stack; patched in 1.0.157), and RUSTSEC-2026-0659 (a `bool` map key can produce a non-UTF-8 error message; patched in 1.0.156), and `serde`, `serde_core`, and `serde_derive` 1.0.229 are yanked. Owner ruling: upgrade. Item 1's pins in `Cargo.toml` are now `serde = "=1.0.230"` (the first release after 1.0.229; none is yanked) and `serde_json = "=1.0.157"` (the lowest at or above 1.0.157). `cargo update --precise` moved exactly four lock entries: `serde` 1.0.229 to 1.0.230, `serde_core` 1.0.229 to 1.0.230, `serde_derive` 1.0.229 to 1.0.230, and `serde_json` 1.0.154 to 1.0.157. No other entry moved and no crate name was added, so `deny.toml`'s allow list is unchanged and it has no new ignore entry. The fuzz workspace (`crates/tm-checker/fuzz`, whose manifest says its versions are the root workspace's pins) has the same `serde_json` pin raised and the same four lock entries moved, and no others. The design names no version of these crates, so no design edit.
+
+**Exposure.** RUSTSEC-2026-0649: none. No crate enables `serde_json`'s `raw_value` feature or names `RawValue`. RUSTSEC-2026-0659: none. Nothing derives `Deserialize`, and every JSON map in the workspace is `serde_json::Map<String, Value>`, with no map keyed by `bool`. RUSTSEC-2026-0650: chain lines, action files, the project file, the settings and lock small files, `tm claim add` input, and batch headers are all read by `tm_formats::canonical::parse`. That is Toulmin's own I-JSON parser, which caps nesting at 512 and never calls `serde_json`'s parser, so the advisory does not reach them. Gate A has no journals. `serde_json::from_str` runs in two places. (1) `view_export::report_file_verifies` reads the `.json` file or the `tm-data` block of the `.html` file under the record's `audit/` directory. Those files are outside the chain, and anyone who can write the record directory can edit them, so a crafted file could have crashed `tm view` there under 1.0.154; it could not have changed a result. (2) `tm-core` reads text columns of the index (parse specs, settings values, stat-cache snapshots, claim and audit columns), which Toulmin itself wrote from validated values. Only an edited index file reaches that path. The fuzz target `steps_json` also uses it, outside the product.
+
+**Hashes.** Every hash and ID goes through `tm_formats::canonical`. It writes integers with Rust's own `u64` and `i64` formatting, escapes strings itself, and sorts members by UTF-16 code units itself. From `serde_json` it takes only the `Value`, `Map`, and `Number` types and `Number::as_u64` and `as_i64`. Object and batch fingerprints hash file or payload bytes. No hashed or canonical output depends on `serde_json`'s formatting. Non-hashed outputs do: `view::script_json` writes the `tm-data` blocks of the view pages and `audit/<hash>.html` with `serde_json`'s `Display` (compact, its own escapes, insertion order under `preserve_order`); `audit::html`'s table cells and the view pages' cells format a non-string value with `Value::to_string`; `tm-cli`'s text and `--json` output go through `to_string_pretty`; and `gen-chain` writes `expected.json` through `to_string_pretty`, which CI's record regeneration step compares byte for byte with `conformance/record/*/expected.json`, so a pretty-printer change fails CI rather than passing (review f6, 2026-12-10). Since t8, `report_file_verifies` compares an existing report page byte for byte with a fresh `audit::html`. Between 1.0.154 and 1.0.157, `src/ser.rs` and `src/map.rs` are unchanged, and `Value`'s `Display` changed only by buffering its writes in a 128-byte array, so the text is the same and a page written by the old `tm` still verifies. `cargo test -p tm-formats --locked` passed (44 unit, 3 conformance, 4 RFC 8785). `python3 -I reference/formats/test_formats.py` passed. The P1 checkpoint diff of the Rust and Python ID lists is identical for 350 cases. No case changed.
+
+**Why.** CI's `cargo deny check` denies advisories and yanked versions, and the owner ruled for the upgrade over an ignore entry.
+
+## 2026-12-10 P8 follow-up (p8-followup) c2: the forged-row scenario is named for what it forges; `tm doctor`'s module comment drops "2.3 or 3.4"
+
+**What.** The scenario `forged_index_rows_do_not_change_the_audit_result` is now `forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result`. This replaces the r1 entry's "keeps its name" above. The new name states the part of item 80's narrowed sentence that the scenario forges: a forged `verdicts` or `claim_revisions` row changes no audit result. Its doc comment gains one line saying what it does not cover: the cited versions' fingerprints and specs, due on the parse-cache branch. The third clause of the sentence, a forged fingerprint on a file's latest version, is in the sentence but not in this scenario. The re-audit (`reviews/2026-12-07-p8-cli-reaudit.md`, under r1) asked for it to be added, and this brief did not, so the name does not claim it and it is still untested. The test body is unchanged. `crates/tm-cli/src/commands/doctor.rs`'s module comment said the exit is 1 "when a check that 2.3 or 3.4 says the doctor refuses fails", which leaves out the refusal 3.4 does not state, an index directory that cannot be written (t3). It now says "when a check the doctor row refuses fails (the Core decides, `doctor::Report::refusal`)". That is section 9's doctor row, which names all three sources.
+
+**Why.** The two things left alone in the r1 and t3 round.
+
+**Unverified in the sandbox.** The scenario is in `tm-core`'s `scenarios` test binary, which links DuckDB.
+
+## 2026-12-10 P8 follow-up (p8-followup) f1: item 80 says what a forged latest fingerprint does, and a scenario forges one
+
+**What.** Item 80 and the parse-cache runbook row were edited first (22fe963). The r1 entry of 2026-12-09 above, and the clause of item 80 it narrowed, said "a forged fingerprint on a file's latest version changes no audit result". That is true of the re-hash, which reads the latest version through `read_version` and compares the disk with the chain's fingerprint, and false of the re-run, which reads every cited version's fingerprint from `file_versions`, the latest included: `facts` compares the disk with the row's fingerprint and `table_of` and `locate_bytes` key the cache and the bytes on it, so on a claim that cites that version the forgery shows as a changed verdict (cause `data changed`) or as `E3203`, never as clean. Item 80 now says both halves, and the second clause (a forged fingerprint on a cited version that is not the latest can make a changed verdict read as unchanged) stays. The scenario `forged_latest_fingerprint_leaves_the_rehash_alone_and_is_never_read_as_clean` forges `file_versions.fingerprint` of `F1@v1` twice: on the fixture with its five files and no claims, the audit completes with no mismatch, `files` `[]`, and no `E3401`; on the fixture with its ten claims, the audit returns `E3203` or a report whose changed verdicts are claims citing `F1@v1` with cause `data changed`, never a clean report. The two halves are split because the re-run follows the re-hash and an `E3203` returns before the report is written. The parse-cache runbook row names the scenario, so the second half is flipped to "no change" there. This corrects the r1 entry (2026-12-09, item 2) and closes what the c2 entry above left untested.
+
+**Why.** Review f1 (`reviews/2026-12-10-p8-followup.md`); owner ruling 1 of 2026-12-10, as the review's builder prompt states it.
+
+**Unverified in the sandbox.** The scenario is in `tm-core`'s `scenarios` test binary, which links DuckDB. Which of the two accepted outcomes the second half meets today is an inference from `table_of` and `locate_bytes` (`E3203`: the cache misses under the forged fingerprint, the disk does not match it, and the bytes are not kept). Host run of 2026-12-11: the scenario passed with the 12 others in `audit_tampering`; a passing run does not show which arm it took, so today's outcome stays unobserved.
+
+## 2026-12-10 P8 follow-up (p8-followup) f2: no script under `scripts/ci/` passes as a no-op
+
+**What.** The c3 entry above left the scripts' own guards for the owner's ruling; the ruling (2026-12-10) removes them. Every branch under `scripts/ci/` that exited 0 without doing its check, and what became of it:
+
+- `smoke.sh`: no binary given, or the binary not executable, printed "no-op" and exited 0; a binary present on the bind mount but without its mode bit would have passed the smoke step without running `tm`. Now four checks, each exit 2 with a message on standard error: no binary given, the binary absent, the binary not executable where the script runs, the fixture lacking `claims/` or `de.tsv` (the fixture guard also exited 0). The header's "Until the tm binary exists the script is a no-op that passes" is gone.
+- `spec-drift.sh`: without `docs/spec` it exited 0; without `docs/errors.md` the catalog comparison was skipped and the four spec comparisons alone decided the exit. Now a missing `docs/spec` is exit 1 and a missing `docs/errors.md` is a failure like a differing one, as is an unset `TM_ERRORS_OUT`.
+- `check-owner-cap.sh`: without `crates/` it exited 0; now exit 1. Its check 3 prints "no binary crate other than tm-cli exists yet (gate A)" and exits with the status of checks 1 and 2; that stays, since item 8 says the set is empty in gate A and that part passes, and the exit carries the two checks that ran.
+- `bench-index.sh`: without `crates/tm-core/examples/index-rebuild.rs` it exited 0; now exit 1. Without `TM_BENCH_CHAIN` the folded count is not compared with `EVENTS`; that stays, since the chain is then generated fresh at `EVENTS` and the budget check runs either way.
+- `symbol-versions.sh`: none; a missing binary is exit 2 and a failed check exit 1.
+
+The workflow's header comment no longer says the scripts keep their guards. The design needs no edit: item 8 describes what each script checks and names no no-op, and the P0 row's "no-ops until their phase" is the jobs' history, as the c3 entry says. Each new branch was run here: `smoke.sh` with no argument, a missing path, a non-executable file, and a missing fixture exits 2 with its message; `spec-drift.sh` with `docs/errors.md` moved aside exits 1 naming it. This replaces the c3 entry's last paragraph.
+
+**Why.** Review f2 (`reviews/2026-12-10-p8-followup.md`); owner ruling 2 of 2026-12-10. A guard that makes a check a no-op when its input is absent hides the check's failure once the input is expected (2026-11-23 P5 review follow-ups entry above).
+
+**Unverified in the sandbox.** actionlint is not installed here; the workflow file parses as YAML, and only its header comment changed. The smoke step itself runs only on GitHub. The host run of 2026-12-11 had no actionlint either; `bash -n` passed on every script there.
+
+## 2026-12-10 P8 follow-up (p8-followup) f3: the export renders the audit page from the report JSON and copies no stored page
+
+**What.** Section 9's `view.export` row and 11.20's prose and `audit.html` row were edited first (e3467d1). The export copied both report files from the record's `audit/` directory, each only while it verified: the JSON when its object hashed to its name (the n5 entry of 2026-12-07 above), the page when it also equaled `audit::html` of that object byte for byte (the t8 entry above), and the design said only that the files are copied "when they are there". Now `bring_audit_report` reads the record's `audit/<hash>.json` alone: when it hashes to its name, the JSON is copied into `DIR/audit/` and `DIR/audit/<hash>.html` is written beside it, rendered from that JSON by this binary's `audit::html`; when the JSON is absent or does not hash to its name, neither file is written, each is recorded in `Written.audit_skipped`, and the pages say the report is not in this export. No comparison with a stored page remains, and a stored page is never copied: `verified_report` replaces `report_file_verifies`, and the pages' link rule (`in_export`) asks the same question of the JSON. Files a `tm audit --out DIR` left in `DIR/audit/` are kept as before. The side effect t8 accepted, a page an earlier `tm` rendered differently being skipped, is gone: that page is replaced by this binary's render. The export test now asserts that the exported page equals `audit::html` of the exported JSON and the JSON is a copy of the record's; that a report whose stored page was edited outside its `tm-data` block, or removed, is still in the export with its page rendered from the JSON and without the edit; and that a report whose JSON was edited, or removed with its page left, is skipped with both files recorded, neither written, and the audit and index pages linking nothing. This corrects the t8 entry above and narrows the n5 entry of 2026-12-07 to the JSON.
+
+**Why.** Review f3 (`reviews/2026-12-10-p8-followup.md`); owner ruling 3 of 2026-12-10: the JSON is the hashed object and the page is derived from it, so the export derives it.
+
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB. Host run of 2026-12-11: the eight `view_export` tests passed, this one included; `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo check --workspace --all-targets --locked`, `cargo test -p tm-cli`, and `scripts/ci/spec-drift.sh` against a fresh `TM_ERRORS_OUT` passed on the host the same day.
+
+## 2026-12-10 P8 follow-up (p8-followup) f4: the skip note names the JSON's condition
+
+**What.** `tm view`'s note for a skipped report file said "{rel} in the record no longer hashes to its name", and `Written.audit_skipped`'s doc said the same of the file's content; under f3 the one condition is the record's `audit/<hash>.json`, absent or not hashing to its name, and the page is never read. The note is now "not in the export: {rel}; the record's report JSON is absent or does not hash to its name; the pages say the report is not in this export", and the field's doc says the same. No test asserts the note's text. This corrects the wording the t8 and n5 entries' code carried, as review f4 found.
+
+**Why.** Review f4 (`reviews/2026-12-10-p8-followup.md`); owner ruling 4 of 2026-12-10.
+
+## 2026-12-10 P8 follow-up (p8-followup) f5: item 72 points at 11.19's always-applied list
+
+**What.** Item 72 still called the built-in names "the `harness.env_vars` list (default `AGENTBOX_SESSION` and `CLAUDECODE` ...)", wording that reads as a default a `settings set` replaces. Since the r2 entry (2026-12-09, item 3) 11.19's paragraph makes the built-in list always applied and the setting additive. Item 72 now says "the built-in list, `AGENTBOX_SESSION` and `CLAUDECODE`, plus the names `harness.env_vars` adds (11.19)". Design only; the code already does this. This completes the r2 entry's design edit.
+
+**Why.** Review f5 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.
+
+## 2026-12-10 P8 follow-up (p8-followup) f6: the c1 entry lists every non-hashed output that uses `serde_json`'s formatting
+
+**What.** The c1 entry above said only the `tm-data` blocks use `serde_json`'s formatting. Its Hashes paragraph now also names `audit::html`'s table cells and the view pages' cells (`Value::to_string` for a non-string value), `tm-cli`'s text and `--json` output (`to_string_pretty`), and `gen-chain`'s `expected.json` (`to_string_pretty`), which CI's record regeneration step compares byte for byte with `conformance/record/*/expected.json`, so a change in the pretty-printer fails CI loudly. None is hashed; the entry's conclusion stands. This corrects the c1 entry above.
+
+**Why.** Review f6 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.
+
+## 2026-12-10 P8 follow-up (p8-followup) f7: the remaining "last audit" wordings say "last completed audit"
+
+**What.** The t7 entry above renamed the pages' headings and `tm audit last`'s help; three doc comments in `view/pages.rs` (`AuditView`, and the `audit` field of the index and audit page structs) and `docs/user/getting-started.md`'s section 6 still said "the last audit". They say "the last completed audit" now. Comments and a user doc only. This completes the t7 entry.
+
+**Why.** Review f7 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.
+
+## 2026-12-10 P8 follow-up (p8-followup) f8: the item 1 entry names the commits the invalid workflow covered
+
+**What.** The item 1 entry above said "no CI job ran on any content commit of p8-cli". The file was invalid from 4f374a0 to c213594 and no further: its sentence now says the 30 commits `4f374a0^..c213594`, and that p8-cli's earlier commits carried a valid file, so whether CI ran on them turns on a pull request or a dispatch, not the file. Counted here: 30 commits in that span, and 35 commits from the merge base of c213594's two parents (2026-12-03) up to but not including 4f374a0; the review counted 36 from 2026-12-02, which this entry does not adopt, since the count here is `git rev-list`'s on this clone. This corrects the item 1 entry above.
+
+**Why.** Review f8 (`reviews/2026-12-10-p8-followup.md`); owner ruling 5 of 2026-12-10.

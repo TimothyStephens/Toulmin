@@ -42,8 +42,8 @@ arrow = { version = "=60.1.0", default-features = false }
 parquet = { version = "=60.1.0", default-features = false, features = ["arrow", "zstd"] }
 
 # Formats and record.
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["preserve_order"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sha2 = "=0.11.1"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 zstd = "=0.13.4"

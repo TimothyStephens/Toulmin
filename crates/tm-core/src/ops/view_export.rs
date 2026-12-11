@@ -2,18 +2,19 @@
 //! DIR` writes the gate A page set from the read interface alone. `DIR`
 //! must be absent, or empty apart from an `audit/` directory that `tm audit
 //! --out DIR` left (`E8001`, output path exists and is not an empty
-//! directory, otherwise); the pages, the two static files,
-//! and, when `DIR/audit/` lacks them and the record holds them, a copy of
-//! the last audit's report files are written under it; a page links the
-//! report only when the export holds it (11.20). The exporter makes the
-//! two Record calls section 9's row names, the chain head and that copy;
-//! the view module reads only through the read interface. The capability
-//! is taken for section 9's row (reads only); nothing is written to the
-//! record.
+//! directory, otherwise); the pages, the two static files, and, when
+//! `DIR/audit/` lacks them and the record's `audit/<hash>.json` hashes to
+//! its name, a copy of that JSON and the report page rendered from it by
+//! this binary's `audit::html` are written under it; a stored page is never
+//! copied, and a page links the report only when the export holds it
+//! (11.20). The exporter makes the two Record calls section 9's row names,
+//! the chain head and the read of that JSON; the view module reads only
+//! through the read interface. The capability is taken for section 9's row
+//! (reads only); nothing is written to the record.
 
 use std::path::{Path, PathBuf};
 
-use tm_formats::id::{ClaimRef, FileHandle, ReportHandle};
+use tm_formats::id::{ClaimRef, EventId, FileHandle, ReportHandle};
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::Core;
@@ -32,41 +33,34 @@ pub struct Written {
     pub exported_at: String,
     /// Every page written, relative to `dir`, in the order written.
     pub pages: Vec<String>,
-    /// The last audit's report files copied into `dir/audit/`, if any.
+    /// The last audit's report files the export brought into
+    /// `dir/audit/`, if any: its page, rendered from the record's JSON by
+    /// this binary, and that JSON, copied.
     pub audit_copied: Vec<String>,
-    /// The record's report files not copied because their content no
-    /// longer hashes to the name they would be served under (review n5);
-    /// the pages then say the report is not in this export (11.20).
+    /// The last audit's report files not written because the record's
+    /// `audit/<hash>.json` is absent or does not hash to its name, so the
+    /// report is not the one its name says (section 9's `view.export`
+    /// row); the pages then say the report is not in this export (11.20).
     pub audit_skipped: Vec<String>,
 }
 
-/// Whether a report file under `audit/` still is the report its name says
-/// (item 80): `<hash>.json` is the canonical object whose ID is the hash,
-/// and `<hash>.html` carries that object in its `tm-data` block. A file
-/// edited in place is not served under the hash.
-fn report_file_verifies(path: &Path) -> bool {
-    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let object = if path.extension().is_some_and(|e| e == "json") {
-        text.as_str()
-    } else {
-        let marker = "id=\"tm-data\">";
-        let Some(start) = text.find(marker).map(|i| i + marker.len()) else {
-            return false;
-        };
-        let Some(end) = text[start..].find("</script>").map(|i| start + i) else {
-            return false;
-        };
-        &text[start..end]
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(object) else {
-        return false;
-    };
-    tm_formats::id::id_of(&value).is_ok_and(|id| id.as_str() == format!("sha256:{stem}"))
+/// The report a record's `audit/<hash>.json` holds, with its ID, when the
+/// file is there and its canonical object hashes to the name (item 80;
+/// section 9's `view.export` row); `None` when the file is absent, does
+/// not read, or was edited, so it is not served under the hash.
+fn verified_report(path: &Path) -> Option<(serde_json::Value, EventId)> {
+    let stem = path.file_stem().and_then(|s| s.to_str())?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let id = tm_formats::id::id_of(&value).ok()?;
+    (id.as_str() == format!("sha256:{stem}")).then_some((value, id))
+}
+
+/// The report JSON's path beside a report page's (`audit/<hash>.html`).
+fn json_of(html_rel: &str) -> Option<String> {
+    html_rel
+        .strip_suffix(".html")
+        .map(|stem| format!("{stem}.json"))
 }
 
 /// `DIR` is usable: absent, or a directory holding nothing but `audit/`.
@@ -131,11 +125,17 @@ fn listed<'a>(index: &'a Page, query: &str) -> impl Iterator<Item = &'a serde_js
         .flatten()
 }
 
-/// Copy the last audit's report files (`audit/<hash>.html` and `.json`)
-/// from the record into `DIR/audit/` when they are not there yet and the
-/// record holds them (11.20); after `tm audit --out OTHER` it holds none,
-/// and the pages then show the hash without a link.
-fn copy_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Written) -> Result<()> {
+/// Bring the last audit's report into `DIR/audit/` when its two files are
+/// not there yet (a `tm audit --out DIR` leaves them): the record's
+/// `audit/<hash>.json` is copied when it hashes to its name, and
+/// `audit/<hash>.html` is rendered from it by this binary's `audit::html`,
+/// never copied from the record, so an edited stored page changes nothing
+/// and a page an earlier `tm` rendered differently is replaced (section
+/// 9's `view.export` row; 11.20). When the JSON is absent (after `tm audit
+/// --out OTHER` the record holds none) or does not hash to its name,
+/// neither file is written, each missing one is recorded as skipped, and
+/// the pages show the hash without a link.
+fn bring_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Written) -> Result<()> {
     let Some(last) = index
         .calls
         .iter()
@@ -148,27 +148,34 @@ fn copy_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Writte
     let Some(html_rel) = last.get("path").and_then(serde_json::Value::as_str) else {
         return Ok(());
     };
-    let json_rel = html_rel
-        .strip_suffix(".html")
-        .map(|stem| format!("{stem}.json"));
-    for rel in std::iter::once(html_rel.to_owned()).chain(json_rel) {
-        let target = dir.join(&rel);
-        if target.exists() {
-            continue;
+    let Some(json_rel) = json_of(html_rel) else {
+        return Ok(());
+    };
+    let html_target = dir.join(html_rel);
+    let json_target = dir.join(&json_rel);
+    if html_target.is_file() && json_target.is_file() {
+        return Ok(());
+    }
+    let source = core.project.record.root().join(&json_rel);
+    let Some((report, hash)) = verified_report(&source) else {
+        for (rel, target) in [(html_rel, &html_target), (json_rel.as_str(), &json_target)] {
+            if !target.is_file() {
+                written.audit_skipped.push(rel.to_owned());
+            }
         }
-        let source = core.project.record.root().join(&rel);
-        if !source.is_file() {
-            continue;
-        }
-        if !report_file_verifies(&source) {
-            written.audit_skipped.push(rel);
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-        }
-        std::fs::copy(&source, &target).map_err(|e| Error::io(&target, e))?;
-        written.audit_copied.push(rel);
+        return Ok(());
+    };
+    if let Some(parent) = html_target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    if !html_target.is_file() {
+        std::fs::write(&html_target, crate::audit::html(&report, &hash))
+            .map_err(|e| Error::io(&html_target, e))?;
+        written.audit_copied.push(html_rel.to_owned());
+    }
+    if !json_target.is_file() {
+        std::fs::copy(&source, &json_target).map_err(|e| Error::io(&json_target, e))?;
+        written.audit_copied.push(json_rel);
     }
     Ok(())
 }
@@ -195,15 +202,14 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
     };
     write(dir, "static/style.css", STYLE_CSS)?;
     write(dir, "static/actions.js", ACTIONS_JS)?;
-    // The export holds a report file when `DIR` already has it or the
-    // record does (the copy below brings it over); a page links the
-    // report only then (11.20).
+    // The export holds the report page when `DIR` already has it or the
+    // record's JSON hashes to its name (`bring_audit_report` then renders
+    // the page from it); a page links the report only then (11.20).
     let record_root = core.project.record.root().to_path_buf();
-    // A record file is in the export only while it hashes to its name
-    // (review n5): the copy below skips one that does not.
     let in_export = |rel: &str| {
         dir.join(rel).is_file()
-            || (record_root.join(rel).is_file() && report_file_verifies(&record_root.join(rel)))
+            || json_of(rel)
+                .is_some_and(|json_rel| verified_report(&record_root.join(json_rel)).is_some())
     };
     let index = pages::index(core, &export, &in_export)?;
     write_page(dir, &index, &mut written)?;
@@ -232,7 +238,7 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
     for file in &files {
         write_page(dir, &pages::file(core, *file)?, &mut written)?;
     }
-    copy_audit_report(core, dir, &index, &mut written)?;
+    bring_audit_report(core, dir, &index, &mut written)?;
     Ok(written)
 }
 
@@ -1090,10 +1096,12 @@ mod tests {
     }
 
     /// 11.20's audit report rule: the pages link the report only when the
-    /// export holds it. An audit written to the record is copied and
-    /// linked; one written with `--out` to another directory is not in the
-    /// record, so nothing is copied and the pages show the hash and say the
-    /// report is not in this export.
+    /// export holds it. An audit written to the record is brought over (its
+    /// JSON copied, its page rendered from that JSON) and linked; one
+    /// written with `--out` to another directory is not in the record, so
+    /// nothing is written and the pages show the hash and say the report is
+    /// not in this export; so does one whose JSON was edited or removed,
+    /// while an edited or missing stored page changes nothing.
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -1173,42 +1181,138 @@ mod tests {
             "not in this export",
             "the page does not say the report is absent when it is there",
         );
+        // Re-audit t7: the page names the last completed audit and says a
+        // stopped audit is not shown.
+        has(
+            &audit_page,
+            "<h1>Last completed audit</h1>",
+            "the audit page is headed as the last completed audit",
+        );
+        has(
+            &audit_page,
+            "An audit that stopped on an integrity finding records no event and is not shown here",
+            "the audit page says a stopped audit is not shown",
+        );
         let index = std::fs::read_to_string(out.join("index.html")).unwrap();
         has(
             &index,
             &format!("<a href=\"{rel}\"><code>{}</code></a>", escape(hash)),
             "the index links the copied report",
         );
+        has(
+            &index,
+            "<h2>Last completed audit</h2>",
+            "the index's audit line is headed as the last completed audit",
+        );
 
-        // Review n5: the record's report edited in place no longer hashes
-        // to its name; neither file is copied, the export records the skip,
-        // and the pages say the report is not in this export.
-        let record_root = fx.core.project.record.root().to_path_buf();
+        // The page is this binary's render of the copied JSON (section 9's
+        // `view.export` row; f3).
         let json_rel = rel.replace(".html", ".json");
-        for r in [&rel, &json_rel] {
-            let path = record_root.join(r);
-            let text = std::fs::read_to_string(&path).unwrap();
-            let edited = text.replacen("\"audit\":1", "\"audit\":2", 1);
-            assert_ne!(
-                edited,
-                text,
-                "looked for \"audit\":1 to edit in {}",
-                path.display()
-            );
-            std::fs::write(&path, edited).unwrap();
-        }
+        let record_root = fx.core.project.record.root().to_path_buf();
+        let rendered_from = |json_path: &Path| -> String {
+            let value: Value =
+                serde_json::from_str(&std::fs::read_to_string(json_path).unwrap()).unwrap();
+            crate::audit::html(&value, &EventId::parse(hash).unwrap())
+        };
+        assert_eq!(
+            std::fs::read_to_string(out.join(&rel)).unwrap(),
+            rendered_from(&out.join(&json_rel)),
+            "looked for the exported {rel} to equal audit::html of the exported {json_rel}"
+        );
+        assert_eq!(
+            std::fs::read(out.join(&json_rel)).unwrap(),
+            std::fs::read(record_root.join(&json_rel)).unwrap(),
+            "looked for the exported {json_rel} to be a copy of the record's"
+        );
+
+        // Follow-up f3: the record's page edited outside its tm-data block
+        // (a rendered heading) is not what the export serves; the export
+        // renders the page from the JSON, so the report is still in it.
+        let html_file = record_root.join(&rel);
+        let page = std::fs::read_to_string(&html_file).unwrap();
+        let tampered = page.replacen(
+            "<h2>Verdict changes</h2>",
+            "<h2>Verdict changes</h2><p>none</p>",
+            1,
+        );
+        assert_ne!(
+            tampered,
+            page,
+            "looked for the Verdict changes heading to edit in {}",
+            html_file.display()
+        );
+        std::fs::write(&html_file, &tampered).unwrap();
+        let out = fx.tmp.path().join("review-with-edited-page");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            (&written.audit_copied, &written.audit_skipped),
+            (&vec![rel.clone(), json_rel.clone()], &Vec::<String>::new()),
+            "looked for the report in the export (its page rendered from the JSON) after an edit to the stored page; got copied {:?} skipped {:?}",
+            written.audit_copied,
+            written.audit_skipped
+        );
+        let exported = std::fs::read_to_string(out.join(&rel)).unwrap();
+        assert_eq!(
+            exported,
+            rendered_from(&record_root.join(&json_rel)),
+            "looked for the exported {rel} to equal audit::html of the record's {json_rel}, not the edited stored page"
+        );
+        assert!(
+            !exported.contains("<h2>Verdict changes</h2><p>none</p>"),
+            "looked for the stored page's edit absent from the exported {rel}"
+        );
+        let audit_page = std::fs::read_to_string(out.join("audit.html")).unwrap();
+        has(
+            &audit_page,
+            &format!("<a href=\"{rel}\"><code>{}</code></a>", escape(hash)),
+            "the audit page links the rendered report",
+        );
+        std::fs::write(&html_file, &page).unwrap();
+
+        // The record's page missing altogether: the JSON is there and hashes
+        // to its name, so the export still holds the report.
+        std::fs::remove_file(&html_file).unwrap();
+        let out = fx.tmp.path().join("review-with-missing-page");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            (&written.audit_copied, &written.audit_skipped),
+            (&vec![rel.clone(), json_rel.clone()], &Vec::<String>::new()),
+            "looked for the report in the export with the record's page missing; got copied {:?} skipped {:?}",
+            written.audit_copied,
+            written.audit_skipped
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join(&rel)).unwrap(),
+            rendered_from(&record_root.join(&json_rel)),
+            "looked for the exported {rel} rendered from the record's {json_rel}"
+        );
+        std::fs::write(&html_file, &page).unwrap();
+
+        // Review n5, under f3: the record's JSON edited in place no longer
+        // hashes to its name; the export writes neither file, records both
+        // as skipped, and the pages say the report is not in this export.
+        let json_file = record_root.join(&json_rel);
+        let text = std::fs::read_to_string(&json_file).unwrap();
+        let edited = text.replacen("\"audit\":1", "\"audit\":2", 1);
+        assert_ne!(
+            edited,
+            text,
+            "looked for \"audit\":1 to edit in {}",
+            json_file.display()
+        );
+        std::fs::write(&json_file, edited).unwrap();
         let out = fx.tmp.path().join("review-with-edited-report");
         let written = export(&mut fx.core, &fx.cap, &out).unwrap();
         assert_eq!(
             (&written.audit_copied, &written.audit_skipped),
             (&Vec::<String>::new(), &vec![rel.clone(), json_rel.clone()]),
-            "looked for both edited files skipped and none copied; got copied {:?} skipped {:?}",
+            "looked for both files skipped and none written after the JSON was edited; got copied {:?} skipped {:?}",
             written.audit_copied,
             written.audit_skipped
         );
         assert!(
             !out.join(&rel).exists() && !out.join(&json_rel).exists(),
-            "an edited report is not served under its hash"
+            "looked for neither {rel} nor {json_rel} in the export: an edited report is not served under its hash"
         );
         let audit_page = std::fs::read_to_string(out.join("audit.html")).unwrap();
         has(
@@ -1220,6 +1324,30 @@ mod tests {
             &audit_page,
             &format!("href=\"{rel}\""),
             "the audit page links no file the export lacks",
+        );
+        let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+        lacks(
+            &index,
+            &format!("href=\"{rel}\""),
+            "the index links no file the export lacks",
+        );
+        std::fs::write(&json_file, &text).unwrap();
+
+        // The record's JSON absent, its page present: the page alone is not
+        // the report, so the export holds nothing and says so.
+        std::fs::remove_file(&json_file).unwrap();
+        let out = fx.tmp.path().join("review-with-missing-json");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            (&written.audit_copied, &written.audit_skipped),
+            (&Vec::<String>::new(), &vec![rel.clone(), json_rel.clone()]),
+            "looked for both files skipped with the record's JSON absent and its page present; got copied {:?} skipped {:?}",
+            written.audit_copied,
+            written.audit_skipped
+        );
+        assert!(
+            !out.join(&rel).exists(),
+            "looked for no {rel} in the export: a stored page is never copied"
         );
     }
 

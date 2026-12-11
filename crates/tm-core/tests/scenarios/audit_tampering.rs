@@ -477,8 +477,9 @@ fn kept_byte_changed() {
 /// baselines are read from the chain, so a forged `verdicts.body` row and
 /// a forged `claim_revisions` row change no audit result. The index's
 /// head stays on the chain, so no rebuild undoes the forgery.
+/// Not covered: the cited versions' fingerprints and specs, due on the parse-cache branch.
 #[test]
-fn forged_index_rows_do_not_change_the_audit_result() {
+fn forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result() {
     let mut fx = Fx::with_claims();
     let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert_eq!(clean.counts.verdicts_changed, 0, "{:?}", clean.counts);
@@ -542,6 +543,197 @@ fn forged_index_rows_do_not_change_the_audit_result() {
         report.counts.mismatches, 0,
         "no file changed; {:?}",
         report.counts
+    );
+}
+
+/// Forge `file_versions.fingerprint` of a version's row in the index and
+/// return the fingerprint the row held.
+fn forge_fingerprint(fx: &mut Fx, version: &str, forged: &EventId) -> String {
+    let mut tx = fx.core.tx().unwrap();
+    let rows = tx
+        .query_rows(
+            "SELECT fingerprint FROM file_versions WHERE version = ?",
+            &[tm_index::Param::from(version)],
+        )
+        .unwrap();
+    let real = rows
+        .first()
+        .and_then(|r| r.text(0))
+        .unwrap_or_else(|| panic!("looked for {version}'s file_versions row; got none"))
+        .to_owned();
+    assert_ne!(
+        real,
+        forged.as_str(),
+        "the forged fingerprint differs from the chain's"
+    );
+    let n = tx
+        .execute(
+            "UPDATE file_versions SET fingerprint = ? WHERE version = ?",
+            &[
+                tm_index::Param::from(forged.as_str()),
+                tm_index::Param::from(version),
+            ],
+        )
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        n, 1,
+        "looked for one file_versions row of {version} forged; got {n}"
+    );
+    real
+}
+
+/// Item 80 (review f1 of `reviews/2026-12-10-p8-followup.md`; owner
+/// ruling, 2026-12-10): the re-hash compares the disk with the chain's
+/// fingerprint (`rehash_files` reads the latest version through
+/// `read_version`), so a forged `file_versions.fingerprint` on a file's
+/// latest version neither hides a changed file nor makes an unchanged file
+/// a mismatch. The re-run still reads each cited version's fingerprint from
+/// the index, so on a claim that cites that version the forgery shows as a
+/// changed verdict (cause `data changed`) or as `E3203` from `table_of`,
+/// never as clean. The re-run runs after the re-hash and an `E3203` returns
+/// before the report is written, so the re-hash half is asserted on a
+/// project with no claims and the re-run half on the fixture's ten.
+///
+/// The parse-cache runbook row (`docs/design/runbook-to-p1.md`, section 6)
+/// names this scenario: when the re-run reads the cited fingerprints from
+/// the chain, the second half flips to no verdict change and no error.
+#[test]
+fn forged_latest_fingerprint_leaves_the_rehash_alone_and_is_never_read_as_clean() {
+    let forged = EventId::parse(&format!("sha256:{}", "cd".repeat(32))).unwrap();
+
+    // The re-hash half: five files registered, none cited.
+    let mut fx = Fx::registered();
+    let real = forge_fingerprint(&mut fx, "F1@v1", &forged);
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+        panic!("looked for the audit to complete on a sound chain with no claims; got {e}")
+    });
+    assert!(
+        report.event.is_some() && report.findings.is_empty(),
+        "the chain is sound, so the audit completes; got findings {:?}",
+        report.findings
+    );
+    assert!(
+        report.counts.files_rehashed >= 1,
+        "looked for de.tsv among the files re-hashed; got {:?}",
+        report.counts
+    );
+    assert_eq!(
+        (report.counts.mismatches, &report.json["files"]),
+        (0, &json!([])),
+        "looked for no hash mismatch: the re-hash compares disk with the chain's fingerprint {real}, not with the forged row {forged}; got {}",
+        report.json["files"]
+    );
+    assert!(
+        !report.errors.iter().any(|e| e.code == Code::E3401),
+        "looked for no E3401 after a forged fingerprint on an unchanged file; got {:?}",
+        report.errors
+    );
+
+    // The re-run half: F1@v1 is cited by C1 to C6, each with steps and an
+    // assertion, so `table_of` looks the bytes up under the forged
+    // fingerprint. The parse-cache runbook row flips this half to "no
+    // verdict change" when the cited fingerprints come from the chain.
+    let mut fx = Fx::with_claims();
+    let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert_eq!(
+        clean.counts.verdicts_changed, 0,
+        "the audit before the forgery is clean; {:?}",
+        clean.counts
+    );
+    let real = forge_fingerprint(&mut fx, "F1@v1", &forged);
+    let citing = ["C1", "C2", "C3", "C4", "C5", "C6"];
+    match audit::audit(&mut fx.core, &fx.cap, &Args::default()) {
+        Ok(report) => {
+            assert_eq!(
+                (report.counts.mismatches, &report.json["files"]),
+                (0, &json!([])),
+                "looked for no hash mismatch (the re-hash reads the chain's {real}); got {}",
+                report.json["files"]
+            );
+            let changed = report.json["verdicts"].as_array().unwrap();
+            let refs: Vec<&str> = changed.iter().map(|v| v["ref"].as_str().unwrap()).collect();
+            assert!(
+                !refs.is_empty() && refs.iter().all(|r| citing.contains(r)),
+                "looked for a changed verdict on claims citing F1@v1 ({citing:?}), never a clean re-run under the forged fingerprint {forged}; got {changed:?}"
+            );
+            for v in changed {
+                assert_eq!(
+                    v["cause"], "data changed",
+                    "looked for cause `data changed` on a verdict moved by the forged fingerprint; got {v}"
+                );
+            }
+        }
+        Err(e) => assert_eq!(
+            e.catalog_code(),
+            Some(Code::E3203),
+            "looked for E3203 (the bytes of F1@v1 looked up under the forged fingerprint {forged} are not available) or a changed verdict, never a clean report; got {e}"
+        ),
+    }
+}
+
+/// Item 80's `--since` confirmation (re-audit r1; owner ruling,
+/// 2026-12-09): the index finds the candidate and the chain confirms it.
+/// An `audits` row forged for an ID that is on no chain is refused with
+/// `E7201`, whether `--since` names it or `LAST` finds it as the newest
+/// row, and the real audit's ID is still accepted.
+#[test]
+fn since_names_an_audit_the_index_alone_holds_is_e7201() {
+    let mut fx = Fx::with_claims();
+    let real = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    let real_id = real
+        .event
+        .clone()
+        .expect("the clean audit records an audit.completed");
+    let forged = EventId::parse(&format!("sha256:{}", "ab".repeat(32))).unwrap();
+    {
+        let mut tx = fx.core.tx().unwrap();
+        let n = tx
+            .execute(
+                "INSERT INTO audits (event_id, at, since, report_hash, counts) VALUES (?, ?, NULL, ?, ?)",
+                &[
+                    tm_index::Param::from(forged.as_str()),
+                    tm_index::Param::from("2999-01-01T00:00:00Z"),
+                    tm_index::Param::from(real_id.as_str()),
+                    tm_index::Param::from(r#"{"files_rehashed":0,"mismatches":0,"open_flags":0,"verdicts_changed":0,"verdicts_rerun":0}"#),
+                ],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(n, 1, "looked for one forged audits row inserted; got {n}");
+    }
+    for (label, since) in [
+        ("--since <forged id>", audit::Since::Event(forged.clone())),
+        ("--since LAST", audit::Since::Last),
+    ] {
+        let args = Args {
+            since: Some(since),
+            out: None,
+        };
+        match audit::audit(&mut fx.core, &fx.cap, &args) {
+            Ok(r) => panic!(
+                "{label}: looked for E7201 for an audit the index alone holds; got a report with since {} and event {:?}",
+                r.json["since"], r.event
+            ),
+            Err(e) => assert_eq!(
+                e.catalog_code(),
+                Some(Code::E7201),
+                "{label}: looked for E7201 for {forged}, an audits row with no event on the chain; got {e}"
+            ),
+        }
+    }
+    let args = Args {
+        since: Some(audit::Since::Event(real_id.clone())),
+        out: None,
+    };
+    let confirmed = audit::audit(&mut fx.core, &fx.cap, &args).unwrap_or_else(|e| {
+        panic!("looked for --since {real_id}, an audit.completed on the chain, accepted; got {e}")
+    });
+    assert_eq!(
+        confirmed.json["since"].as_str(),
+        Some(real_id.as_str()),
+        "looked for the report's since to name the confirmed audit {real_id}; got {}",
+        confirmed.json["since"]
     );
 }
 

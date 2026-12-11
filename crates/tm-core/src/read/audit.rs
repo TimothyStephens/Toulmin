@@ -1,5 +1,7 @@
-//! `audit.last` (section 10; item 78): the last audit's `counts`, `since`,
-//! `report_hash`, and the report's path relative to an export directory.
+//! `audit.last` (section 10; item 78): the last completed audit's
+//! `counts`, `since`, `report_hash`, and the report's path relative to an
+//! export directory. A stopped audit records no `audit.completed` and is
+//! not shown; its report is on disk only (item 80).
 
 use serde_json::{Value, json};
 

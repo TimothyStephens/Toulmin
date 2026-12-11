@@ -485,15 +485,22 @@ impl Settings {
             .unwrap_or_else(|| DEFAULT_IGNORE.iter().map(|s| (*s).to_owned()).collect())
     }
 
-    /// `harness.env_vars`, OQ7's default when unset.
+    /// The harness variables detected (11.19; OQ7; 5.5): the built-in
+    /// list, which always applies, followed by the names
+    /// `harness.env_vars` adds. No value of the setting removes a built-in
+    /// name, and an unset leaves the built-in list alone.
     #[must_use]
     pub fn harness_env_vars(&self) -> Vec<String> {
-        self.list("harness.env_vars").unwrap_or_else(|| {
-            DEFAULT_HARNESS_ENV_VARS
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect()
-        })
+        let mut names: Vec<String> = DEFAULT_HARNESS_ENV_VARS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        for extra in self.list("harness.env_vars").unwrap_or_default() {
+            if !names.contains(&extra) {
+                names.push(extra);
+            }
+        }
+        names
     }
 
     /// The hashing settings (item 27).
@@ -768,5 +775,52 @@ mod tests {
         assert_eq!(row_of(&unset)["value"], json!({"t": "int", "v": "500"}));
         assert_eq!(row_of(&unset)["set_by"], Value::Null);
         assert_eq!(unset.get("keep.budget_mib"), None, "no default: unset");
+    }
+
+    /// 11.19 (owner ruling on re-audit r2, 2026-12-09): `harness.env_vars`
+    /// adds names to the built-in list; a stored list without the built-in
+    /// names still leaves them detected, and an unset leaves the built-in
+    /// list alone.
+    #[test]
+    fn harness_env_vars_adds_to_the_built_in_list_and_removes_none() {
+        let mut fx = crate::testutil::Fixture::init();
+        let stored = TypedValue::List(vec![
+            TypedValue::str_nfc("TM_EXTRA_HARNESS"),
+            TypedValue::str_nfc("CLAUDECODE"),
+        ])
+        .to_json();
+        let mut load_after = |sql: &str, params: &[tm_index::Param]| -> Settings {
+            let mut tx = fx.core.tx().unwrap();
+            tx.execute(sql, params).unwrap();
+            let s = Settings::load(&mut tx).unwrap();
+            tx.commit().unwrap();
+            s
+        };
+        let set = load_after(
+            "INSERT OR REPLACE INTO settings (key, value, event_id) \
+             VALUES ('harness.env_vars', ?, 'sha256:set')",
+            &[tm_index::Param::from(stored.to_string().as_str())],
+        );
+        assert_eq!(
+            set.list("harness.env_vars"),
+            Some(vec!["TM_EXTRA_HARNESS".to_owned(), "CLAUDECODE".to_owned()]),
+            "looked for the stored list as set"
+        );
+        let detected = set.harness_env_vars();
+        assert_eq!(
+            detected,
+            vec!["AGENTBOX_SESSION", "CLAUDECODE", "TM_EXTRA_HARNESS"],
+            "looked for the built-in names first, then the added name, each once; got {detected:?}"
+        );
+        let unset = load_after(
+            "INSERT OR REPLACE INTO settings (key, value, event_id) \
+             VALUES ('harness.env_vars', NULL, 'sha256:unset')",
+            &[],
+        );
+        let detected = unset.harness_env_vars();
+        assert_eq!(
+            detected, DEFAULT_HARNESS_ENV_VARS,
+            "looked for the built-in list alone after an unset; got {detected:?}"
+        );
     }
 }

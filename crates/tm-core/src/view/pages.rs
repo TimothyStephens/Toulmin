@@ -126,7 +126,7 @@ pub struct Pair {
     pub value: String,
 }
 
-/// The last audit as the pages show it.
+/// The last completed audit as the pages show it (11.20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditView {
     /// The `audit.completed` event.
@@ -174,7 +174,7 @@ pub struct IndexPage {
     pub files: Vec<FileLink>,
     /// The settings.
     pub settings: Vec<SettingView>,
-    /// The last audit.
+    /// The last completed audit.
     pub audit: Option<AuditView>,
 }
 
@@ -547,7 +547,7 @@ pub struct FlagsPage {
 #[derive(Template, Debug)]
 #[template(path = "audit.html")]
 pub struct AuditPage {
-    /// The last audit.
+    /// The last completed audit.
     pub audit: Option<AuditView>,
 }
 
@@ -1682,7 +1682,7 @@ pub fn audit_page(core: &mut Core, in_export: InExport<'_>) -> Result<Page> {
     };
     let body = render(&page)?;
     Ok(Page {
-        html: document("Last audit", "audit.html", &body, &calls, None),
+        html: document("Last completed audit", "audit.html", &body, &calls, None),
         path: "audit.html".to_owned(),
         calls,
     })

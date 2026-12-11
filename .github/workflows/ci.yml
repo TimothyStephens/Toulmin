@@ -1,8 +1,10 @@
 # Item 6. Every gate A exit criterion a machine can check.
 #
-# Jobs whose inputs do not exist yet print a no-op notice and pass; each
-# guard names the phase that brings the input. The scripts under scripts/ci/
-# carry their own guards so the owner can run them by hand.
+# Every job's inputs exist since P8 (crates/tm-cli), so no job carries a
+# phase guard: each runs its work, and a missing input fails the job. The
+# scripts under scripts/ci/ carry none either: each fails with a message
+# when its input is missing (smoke.sh when the binary is missing or not
+# executable inside the container), so no script passes as a no-op.
 #
 # Toolchains: rust-toolchain.toml pins the Rust version and the musl target.
 # The musl C and C++ side is the pinned cross-tools/musl-cross release below
@@ -30,8 +32,10 @@ env:
   MUSL_CROSS_SHA256: faeaf3c7c377cb4351490988d9a1c8fed7d403a5b8066e5103af5d4dd96450fe
   ZIGLANG_VERSION: 0.17.1
   CARGO_ZIGBUILD_VERSION: 0.24.1
-  # The release-shaped jobs (musl, glibc 2.17, smoke) are no-ops until P8.
+  # The package and binary the release-shaped jobs (musl, glibc 2.17,
+  # smoke) build and run.
   CLI_PKG: tm-cli
+  CLI_BIN: tm
 
 jobs:
   lint:
@@ -48,10 +52,7 @@ jobs:
       # what the cache is for.
       - name: drop stale DuckDB sources
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-      # cargo refuses a workspace with no members, which is the state between
-      # the spike's deletion (P0) and the first crate (P1).
       - run: |
-          if [ ! -d crates ]; then echo "::notice::no-op until P1: crates/ does not exist"; exit 0; fi
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -65,7 +66,6 @@ jobs:
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
-          if [ ! -d crates ]; then echo "::notice::no-op until P1: crates/ does not exist"; exit 0; fi
           cargo test --workspace --locked --no-fail-fast
 
   conformance:
@@ -79,25 +79,21 @@ jobs:
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: formats
         run: |
-          if [ ! -d crates/tm-formats ]; then echo "::notice::no-op until P1: crates/tm-formats absent"; exit 0; fi
           cargo test -p tm-formats --test conformance --locked
       - name: formats, identical IDs in Rust and Python (P1 checkpoint)
         run: |
-          if [ ! -f reference/formats/test_formats.py ]; then echo "::notice::no-op until P1: reference/formats absent"; exit 0; fi
           TM_FORMATS_IDS_OUT="$RUNNER_TEMP/ids-rust.txt" cargo test -p tm-formats --test conformance --locked
           TM_FORMATS_IDS_OUT="$RUNNER_TEMP/ids-python.txt" python3 -I reference/formats/test_formats.py
           diff -u "$RUNNER_TEMP/ids-rust.txt" "$RUNNER_TEMP/ids-python.txt"
           echo "identical IDs for $(wc -l < "$RUNNER_TEMP/ids-rust.txt") cases"
       - name: record
         run: |
-          if [ ! -d crates/tm-record ]; then echo "::notice::no-op until P2: crates/tm-record absent"; exit 0; fi
           cargo test -p tm-record --test record_conformance --locked
       - name: record cases regenerate byte-identically (item 40)
         # The cases are only as frozen as the generator: regenerate them into
         # a temporary directory and fail on any difference. Empty directories
         # are dropped first because git does not keep them.
         run: |
-          if [ ! -f crates/tm-record/examples/gen-chain.rs ]; then echo "::notice::no-op until P2: gen-chain absent"; exit 0; fi
           regen="$RUNNER_TEMP/record-cases"
           rm -rf "$regen"
           cargo run -q -p tm-record --features gen-chain --example gen-chain --locked -- --conformance "$regen"
@@ -106,7 +102,6 @@ jobs:
           echo "conformance/record regenerates byte-identically"
       - name: checker
         run: |
-          if [ ! -d crates/tm-checker ]; then echo "::notice::no-op until P4: crates/tm-checker absent"; exit 0; fi
           cargo test -p tm-checker --test conformance --locked
           cargo test -p tm-checker --test property --locked
 
@@ -120,7 +115,6 @@ jobs:
           python-version: "3.12"
       - name: formats
         run: |
-          if [ ! -f reference/formats/test_formats.py ]; then echo "::notice::no-op until P1: reference/formats absent"; exit 0; fi
           python3 -I reference/formats/test_formats.py
       - name: checker
         run: |
@@ -169,22 +163,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: crates present
-        id: ws
-        run: |
-          if [ -d crates ]; then echo "ready=yes" >> "$GITHUB_OUTPUT"
-          else echo "::notice::no-op until P1: crates/ does not exist (cargo deny needs a workspace member)"; fi
       - run: rustup toolchain install && rustup show
-        if: steps.ws.outputs.ready == 'yes'
       - uses: EmbarkStudios/cargo-deny-action@v2
-        if: steps.ws.outputs.ready == 'yes'
         with:
           command: check
           arguments: --locked
       - run: cargo install cargo-audit --locked
-        if: steps.ws.outputs.ready == 'yes'
       - run: cargo audit
-        if: steps.ws.outputs.ready == 'yes'
 
   owner-cap:
     name: OwnerCap stays in tm-cli
@@ -202,20 +187,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: package to build
-        id: pkg
-        run: |
-          if [ -d crates/tm-cli ]; then echo "name=$CLI_PKG" >> "$GITHUB_OUTPUT"; echo "bin=tm" >> "$GITHUB_OUTPUT"
-          else echo "::notice::no-op until P8: crates/tm-cli absent"; fi
       - run: rustup toolchain install && rustup show
-        if: steps.pkg.outputs.name != ''
       - uses: Swatinem/rust-cache@v2
-        if: steps.pkg.outputs.name != ''
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-        if: steps.pkg.outputs.name != ''
       - name: musl cross toolchain
-        if: steps.pkg.outputs.name != ''
         run: |
           curl -sSfL -o musl.tar.xz "$MUSL_CROSS_URL"
           echo "$MUSL_CROSS_SHA256  musl.tar.xz" | sha256sum -c -
@@ -228,15 +204,12 @@ jobs:
             echo "AR_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-ar"
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=x86_64-unknown-linux-musl-gcc"
           } >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p ${{ steps.pkg.outputs.name }}
-        if: steps.pkg.outputs.name != ''
-      - run: scripts/ci/symbol-versions.sh --static target/x86_64-unknown-linux-musl/release/${{ steps.pkg.outputs.bin }}
-        if: steps.pkg.outputs.name != ''
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p "$CLI_PKG"
+      - run: scripts/ci/symbol-versions.sh --static target/x86_64-unknown-linux-musl/release/"$CLI_BIN"
       - uses: actions/upload-artifact@v4
-        if: steps.pkg.outputs.name != ''
         with:
           name: musl
-          path: target/x86_64-unknown-linux-musl/release/${{ steps.pkg.outputs.bin }}
+          path: target/x86_64-unknown-linux-musl/release/${{ env.CLI_BIN }}
           if-no-files-found: error
 
   glibc-fallback:
@@ -244,39 +217,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: package to build
-        id: pkg
-        run: |
-          if [ -d crates/tm-cli ]; then echo "name=$CLI_PKG" >> "$GITHUB_OUTPUT"; echo "bin=tm" >> "$GITHUB_OUTPUT"
-          else echo "::notice::no-op until P8: crates/tm-cli absent"; fi
       - run: rustup toolchain install && rustup show
-        if: steps.pkg.outputs.name != ''
       - uses: Swatinem/rust-cache@v2
-        if: steps.pkg.outputs.name != ''
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-        if: steps.pkg.outputs.name != ''
       - uses: actions/setup-python@v5
-        if: steps.pkg.outputs.name != ''
         with:
           python-version: "3.12"
       - run: pip install "ziglang==$ZIGLANG_VERSION" "cargo-zigbuild==$CARGO_ZIGBUILD_VERSION"
-        if: steps.pkg.outputs.name != ''
       # cargo-zigbuild's C/C++ wrapper adds -g; DuckDB's unity files at -O3 -g
       # need several GiB per compile. The release binary carries no debug info
       # anyway, so turn it off (-g0 comes after the wrapper's -g and wins).
-      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.17 -p ${{ steps.pkg.outputs.name }}
-        if: steps.pkg.outputs.name != ''
+      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.17 -p "$CLI_PKG"
         env:
           CFLAGS_x86_64_unknown_linux_gnu: -g0
           CXXFLAGS_x86_64_unknown_linux_gnu: -g0
-      - run: scripts/ci/symbol-versions.sh --max-glibc 2.17 target/x86_64-unknown-linux-gnu/release/${{ steps.pkg.outputs.bin }}
-        if: steps.pkg.outputs.name != ''
+      - run: scripts/ci/symbol-versions.sh --max-glibc 2.17 target/x86_64-unknown-linux-gnu/release/"$CLI_BIN"
       - uses: actions/upload-artifact@v4
-        if: steps.pkg.outputs.name != ''
         with:
           name: glibc217
-          path: target/x86_64-unknown-linux-gnu/release/${{ steps.pkg.outputs.bin }}
+          path: target/x86_64-unknown-linux-gnu/release/${{ env.CLI_BIN }}
           if-no-files-found: error
 
   smoke:
@@ -289,23 +249,16 @@ jobs:
         image: ["centos:7", "rockylinux:8", "rockylinux:9"]
     steps:
       - uses: actions/checkout@v4
-      - name: package to build
-        id: pkg
-        run: |
-          if [ -d crates/tm-cli ]; then echo "name=$CLI_PKG" >> "$GITHUB_OUTPUT"; echo "bin=tm" >> "$GITHUB_OUTPUT"
-          else echo "::notice::no-op until P8: crates/tm-cli absent"; fi
       - uses: actions/download-artifact@v4
-        if: steps.pkg.outputs.name != ''
         with:
           path: artifacts
       - name: layout
         id: lay
-        if: steps.pkg.outputs.name != ''
         # upload-artifact strips the common path prefix and does not keep
         # the executable bit.
         run: |
           ls -lR artifacts
-          bin=${{ steps.pkg.outputs.bin }}
+          bin="$CLI_BIN"
           for flavour in musl glibc217; do
             path=$(find "artifacts/$flavour" -type f -name "$bin" | head -n 1)
             [ -n "$path" ] || { echo "::error::no $bin in artifacts/$flavour"; exit 1; }
@@ -313,7 +266,6 @@ jobs:
             echo "$flavour=$path" >> "$GITHUB_OUTPUT"
           done
       - name: run the smoke list with both binaries in the container
-        if: steps.pkg.outputs.name != ''
         run: |
           set -o pipefail
           tag=$(echo "${{ matrix.image }}" | tr ':/' '--')
@@ -325,7 +277,6 @@ jobs:
               scripts/ci/smoke.sh $path fixtures" | tee "out/$flavour-$tag.txt"
           done
       - uses: actions/upload-artifact@v4
-        if: steps.pkg.outputs.name != ''
         with:
           name: smoke-${{ strategy.job-index }}
           path: out/
@@ -351,13 +302,9 @@ jobs:
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
-          if [ ! -d crates/tm-formats ]; then echo "::notice::no-op until P1: no library crate yet"; exit 0; fi
           rustup component add llvm-tools
           cargo install cargo-llvm-cov --locked
-          pkgs=""
-          for c in tm-formats tm-record tm-checker tm-claims; do [ -d "crates/$c" ] && pkgs="$pkgs -p $c"; done
-          # shellcheck disable=SC2086
-          cargo llvm-cov $pkgs --locked --fail-under-lines 85
+          cargo llvm-cov -p tm-formats -p tm-record -p tm-checker -p tm-claims --locked --fail-under-lines 85
 
   insta:
     name: snapshots
@@ -369,7 +316,6 @@ jobs:
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
-          if [ ! -d crates/tm-checker ]; then echo "::notice::no-op until P4: crates/tm-checker absent"; exit 0; fi
           cargo install cargo-insta --locked
           # cargo-insta takes no --locked: it hands everything after -- to
           # the test binaries. The build step enforces the lock, and
@@ -384,7 +330,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          if [ ! -d crates/tm-checker/fuzz ]; then echo "::notice::no-op until P4: crates/tm-checker/fuzz absent"; exit 0; fi
           rustup toolchain install nightly --profile minimal
           cargo +nightly install cargo-fuzz --locked
           cd crates/tm-checker
@@ -402,7 +347,6 @@ jobs:
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
-          if [ ! -f crates/tm-record/src/lock_tests.rs ]; then echo "::notice::no-op until P2: crates/tm-record/src/lock_tests.rs absent"; exit 0; fi
           sudo apt-get update && sudo apt-get install -y nfs-kernel-server
           sudo mkdir -p /srv/tm-export /mnt/tm-nfs
           sudo chown "$USER" /srv/tm-export
@@ -423,10 +367,8 @@ jobs:
       # docs/errors.md is compared with the catalog build.rs writes to
       # $TM_ERRORS_OUT (item 25), so the generator runs first.
       - run: |
-          if [ -d crates/tm-formats ]; then
-            export TM_ERRORS_OUT="$RUNNER_TEMP/errors.md"
-            cargo build -p tm-formats --locked
-          fi
+          export TM_ERRORS_OUT="$RUNNER_TEMP/errors.md"
+          cargo build -p tm-formats --locked
           scripts/ci/spec-drift.sh
 
   error-codes:
@@ -436,10 +378,12 @@ jobs:
     # TM_ERROR_LOG set, then the diff runs as its own step, ignored in the
     # workspace run (it would otherwise run before the later crates' suites
     # have written their codes), with the same log. No continue-on-error:
-    # the diff is a gate.
-    env:
-      TM_ERROR_LOG: ${{ runner.temp }}/tm-error-log
+    # the diff is a gate. The runner context is not available in a job's
+    # env block, so the first step writes the path to $GITHUB_ENV, and both
+    # later steps see the same TM_ERROR_LOG.
     steps:
+      - name: TM_ERROR_LOG for the later steps
+        run: echo "TM_ERROR_LOG=$RUNNER_TEMP/tm-error-log" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - run: rustup toolchain install && rustup show
       - uses: Swatinem/rust-cache@v2

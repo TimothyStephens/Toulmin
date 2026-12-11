@@ -11,8 +11,9 @@
 //!
 //! Exit codes (item 83): 0 success, 1 refused by a catalog error (the code
 //! printed), 2 usage, 3 lock not acquired (`E2201`), 4 integrity failure
-//! found (`E2101`, `E2102`, `E2103`, or an audit whose integrity list is
-//! not empty).
+//! found (`E2102`, `E2103`, or an audit whose integrity list is not
+//! empty). `E2101`, a torn tail, is reported by the audit under exit 0
+//! and refuses nothing (3.1).
 
 // The 11.12 error shape is fixed and errors are the cold path, as in every
 // other crate. The doc comments on the clap tree are the `--help` text the
@@ -64,6 +65,18 @@ fn claim_state(s: &str) -> Result<State, String> {
 /// A claim kind word.
 fn claim_kind(s: &str) -> Result<Kind, String> {
     Kind::parse(s).ok_or_else(|| format!("{s:?} is not quantitative, qualitative, or mixed"))
+}
+
+/// A `--types` entry, `COL:TYPE`: one without a colon is not of its form
+/// (item 83). Whether the column and the type are valid is the Core's.
+fn type_entry(s: &str) -> Result<String, String> {
+    if s.contains(':') {
+        Ok(s.to_owned())
+    } else {
+        Err(format!(
+            "{s:?} is not COL:TYPE; --types takes COL:TYPE entries"
+        ))
+    }
 }
 
 /// `LAST` or an event ID; whether the ID is an `audit.completed` on the
@@ -167,6 +180,12 @@ pub enum LevelArg {
     Registered,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum FileKindArg {
+    Input,
+    Output,
+}
+
 #[derive(Subcommand)]
 pub enum FileCmd {
     /// Register an input file or directory with a title and a description
@@ -210,8 +229,8 @@ pub enum FileCmd {
         #[arg(long, value_enum)]
         level: Option<LevelArg>,
         /// input or output
-        #[arg(long)]
-        kind: Option<String>,
+        #[arg(long, value_enum)]
+        kind: Option<FileKindArg>,
         /// Cited by at least one claim (true) or by none (false)
         #[arg(long)]
         cited: Option<bool>,
@@ -306,7 +325,7 @@ pub enum TableCmd {
         key: Vec<String>,
         /// Column types in file order, as COL:TYPE,... (int, dec, str,
         /// bool, date, datetime, float64)
-        #[arg(long, value_delimiter = ',', required = true)]
+        #[arg(long, value_delimiter = ',', required = true, value_parser = type_entry)]
         types: Vec<String>,
         /// Missing tokens, as TOKENS (every column) or COL:TOKENS (one
         /// column), TOKENS comma-separated; repeatable
@@ -540,7 +559,8 @@ pub struct AuditArgs {
 
 #[derive(Subcommand)]
 pub enum AuditSub {
-    /// The last audit's summary (audit.last)
+    /// The last completed audit's summary (audit.last); a stopped audit
+    /// records no event and is not shown, its report being on disk only
     Last,
 }
 

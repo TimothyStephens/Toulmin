@@ -58,10 +58,12 @@ impl Report {
     }
 
     /// Section 9's doctor row: `E2003`, filesystem unsuitable, when a check
-    /// that 2.3 or 3.4 says the doctor refuses fails. 2.3: the record path
-    /// must be writable and support atomic exclusive create and a rename
-    /// visible to a second process; 3.4: the index and stat cache
-    /// directory in use must be local and writable. A probe that did not
+    /// that 2.3 or 3.4 says the doctor refuses fails, or the index directory
+    /// cannot be written. 2.3: the record path must be writable and support
+    /// atomic exclusive create and a rename visible to a second process;
+    /// 3.4: the index and stat cache directory in use must be local; the
+    /// row's own rule: that directory must be writable, since one that
+    /// cannot be written cannot hold the index. A probe that did not
     /// run (`None`) is a warning, not a refusal, as are a network
     /// filesystem for the record whose probes pass and `DuckDB` not opening.
     /// The front end prints the full report and exits with this refusal's
@@ -82,7 +84,7 @@ impl Report {
             } else if d.network {
                 Some("is on a network filesystem, which 3.4 refuses for the index and the stat cache")
             } else if !d.writable {
-                Some("is not writable (3.4)")
+                Some("is not writable, so it cannot hold the index (section 9's doctor row)")
             } else {
                 None
             }?;
@@ -234,6 +236,13 @@ mod tests {
         assert!(
             e.code == Code::E2003 && e.message.contains("3.4"),
             "looked for E2003 citing 3.4 for the index on a network filesystem; got {e}"
+        );
+        let mut r = clean.clone();
+        r.dirs[1].writable = false;
+        let e = r.refusal().unwrap();
+        assert!(
+            e.code == Code::E2003 && e.message.contains("doctor row") && !e.message.contains("3.4"),
+            "looked for E2003 citing the doctor row's own rule, not 3.4, for an index directory not writable; got {e}"
         );
         let mut r = clean.clone();
         r.dirs[0].network = true;

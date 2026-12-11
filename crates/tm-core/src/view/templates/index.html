@@ -34,5 +34,5 @@
 <table><thead><tr><th>Key</th><th>Value</th><th>Default</th><th>Set by</th></tr></thead><tbody>
 {% for s in settings %}<tr><td><code>{{ s.key }}</code></td><td>{{ s.value }}</td><td>{{ s.default }}</td><td>{{ s.set_by }}</td></tr>
 {% endfor %}</tbody></table>
-<h2>Last audit</h2>
+<h2>Last completed audit</h2>
 {% if let Some(a) = audit %}<p>Audit at {{ a.at }}: report {% if let Some(h) = a.href %}<a href="{{ h }}"><code>{{ a.report_hash }}</code></a>{% else %}<code>{{ a.report_hash }}</code> (not in this export){% endif %}; {{ a.summary }}. Details: <a href="audit.html">audit.html</a>.</p>{% else %}<p>No audit has run (<code>tm audit</code>).</p>{% endif %}

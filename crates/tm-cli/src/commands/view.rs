@@ -23,7 +23,7 @@ pub fn run(cap: &OwnerCap, args: &ViewArgs) -> Run {
     for rel in &w.audit_skipped {
         let _ = write!(
             text,
-            "\nnot copied: {rel} in the record no longer hashes to its name; the pages say the report is not in this export"
+            "\nnot in the export: {rel}; the record's report JSON is absent or does not hash to its name; the pages say the report is not in this export"
         );
     }
     done(
