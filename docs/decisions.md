@@ -2418,7 +2418,7 @@ The scripts the jobs call keep their own guards, which the header has always sai
 
 **Why.** Review f1 (`reviews/2026-12-10-p8-followup.md`); owner ruling 1 of 2026-12-10, as the review's builder prompt states it.
 
-**Unverified in the sandbox.** The scenario is in `tm-core`'s `scenarios` test binary, which links DuckDB. Which of the two accepted outcomes the second half meets today is an inference from `table_of` and `locate_bytes` (`E3203`: the cache misses under the forged fingerprint, the disk does not match it, and the bytes are not kept); the host run decides.
+**Unverified in the sandbox.** The scenario is in `tm-core`'s `scenarios` test binary, which links DuckDB. Which of the two accepted outcomes the second half meets today is an inference from `table_of` and `locate_bytes` (`E3203`: the cache misses under the forged fingerprint, the disk does not match it, and the bytes are not kept). Host run of 2026-12-11: the scenario passed with the 12 others in `audit_tampering`; a passing run does not show which arm it took, so today's outcome stays unobserved.
 
 ## 2026-12-10 P8 follow-up (p8-followup) f2: no script under `scripts/ci/` passes as a no-op
 
@@ -2434,7 +2434,7 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 
 **Why.** Review f2 (`reviews/2026-12-10-p8-followup.md`); owner ruling 2 of 2026-12-10. A guard that makes a check a no-op when its input is absent hides the check's failure once the input is expected (2026-11-23 P5 review follow-ups entry above).
 
-**Unverified in the sandbox.** actionlint is not installed here; the workflow file parses as YAML, and only its header comment changed. The smoke step itself runs only on GitHub.
+**Unverified in the sandbox.** actionlint is not installed here; the workflow file parses as YAML, and only its header comment changed. The smoke step itself runs only on GitHub. The host run of 2026-12-11 had no actionlint either; `bash -n` passed on every script there.
 
 ## 2026-12-10 P8 follow-up (p8-followup) f3: the export renders the audit page from the report JSON and copies no stored page
 
@@ -2442,7 +2442,7 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 
 **Why.** Review f3 (`reviews/2026-12-10-p8-followup.md`); owner ruling 3 of 2026-12-10: the JSON is the hashed object and the page is derived from it, so the export derives it.
 
-**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB.
+**Unverified in the sandbox.** The export test is in `tm-core`'s library test binary, which links DuckDB. Host run of 2026-12-11: the eight `view_export` tests passed, this one included; `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo check --workspace --all-targets --locked`, `cargo test -p tm-cli`, and `scripts/ci/spec-drift.sh` against a fresh `TM_ERRORS_OUT` passed on the host the same day.
 
 ## 2026-12-10 P8 follow-up (p8-followup) f4: the skip note names the JSON's condition
 
