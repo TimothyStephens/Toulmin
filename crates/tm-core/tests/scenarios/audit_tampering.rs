@@ -701,6 +701,100 @@ fn forged_latest_fingerprint_changes_no_audit_result() {
     no_change(&report, &real, "re-run, one qualitative claim");
 }
 
+/// Item 80 (the parse-cache branch's second runbook row; owner ruling,
+/// 2026-12-09): the check path reads each cited version's fingerprint
+/// from its `file.version_added` and its parse spec from its
+/// `file.parse_spec_set`, on the chain by event ID, so a forged
+/// `file_versions.fingerprint` and a forged `parse_specs` row (its spec
+/// and fingerprint) change no audit result and no verdict: the audit
+/// completes clean, with no `E3402` (the cache is keyed by the chain's
+/// fingerprints and matches the chain's spec), and a re-check after the
+/// forgery records the chain's spec fingerprint in `versions.parse_specs`.
+#[test]
+fn forged_cited_fingerprint_and_spec_rows_do_not_change_the_audit_result() {
+    let mut fx = Fx::with_claims();
+    let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
+    assert_eq!(clean.counts.verdicts_changed, 0, "{:?}", clean.counts);
+    let forged = EventId::parse(&format!("sha256:{}", "cd".repeat(32))).unwrap();
+    let real = forge_fingerprint(&mut fx, "F1@v1", &forged);
+    let (real_spec, real_spec_fp) = {
+        let mut tx = fx.core.tx().unwrap();
+        let rows = tx
+            .query_rows(
+                "SELECT spec, spec_fingerprint FROM parse_specs WHERE file = 'F1'",
+                &[],
+            )
+            .unwrap();
+        let r = rows.first().expect("F1's parse_specs row");
+        let (spec, fp) = (r.text(0).unwrap().to_owned(), r.text(1).unwrap().to_owned());
+        assert!(
+            spec.contains("\"scale\":2"),
+            "looked for log2FoldChange's scale 2 in the stored spec; got {spec}"
+        );
+        // A spec of another shape (log2FoldChange at scale 3) under a
+        // fingerprint on no chain.
+        let forged_spec = spec.replacen("\"scale\":2", "\"scale\":3", 1);
+        let n = tx
+            .execute(
+                "UPDATE parse_specs SET spec = ?, spec_fingerprint = ? WHERE file = 'F1'",
+                &[
+                    tm_index::Param::from(forged_spec.as_str()),
+                    tm_index::Param::from(format!("sha256:{}", "ef".repeat(32)).as_str()),
+                ],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(n, 1, "looked for one parse_specs row of F1 forged; got {n}");
+        (spec, fp)
+    };
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+        panic!("looked for the audit to complete after F1@v1's fingerprint and F1's spec row were forged; got {e}")
+    });
+    assert!(
+        report.event.is_some() && report.findings.is_empty(),
+        "the chain is sound, so the audit completes; got findings {:?}",
+        report.findings
+    );
+    assert_eq!(
+        (
+            report.counts.verdicts_rerun,
+            report.counts.verdicts_changed,
+            &report.json["verdicts"]
+        ),
+        (10, 0, &json!([])),
+        "looked for every claim re-run and no verdict change: the fingerprint {real} and the spec {real_spec_fp} come from the chain, not the forged rows; got {}",
+        report.json["verdicts"]
+    );
+    assert_eq!(
+        (report.counts.mismatches, &report.json["files"]),
+        (0, &json!([])),
+        "looked for no hash mismatch; got {}",
+        report.json["files"]
+    );
+    assert!(
+        report.errors.is_empty(),
+        "looked for no reported error (no E3402: the cache is keyed by the chain's fingerprints and matches the chain's spec); got {:?}",
+        report.errors
+    );
+    // A claim check shares the path: the recorded verdict names the
+    // chain's spec fingerprint and is the chain's verdict.
+    let rechecked =
+        tm_core::ops::claim_check::recheck(&mut fx.core, &fx.cap, ClaimRef::parse("C2").unwrap())
+            .unwrap_or_else(|e| panic!("looked for C2 re-checked after the forgery; got {e}"));
+    let body = rechecked.checked.event.body();
+    assert_eq!(
+        body["assertion"]["outcome"],
+        json!("fails"),
+        "C2's assertion fails over the chain's table (the fixture's one failing claim); got {body:?}"
+    );
+    assert_eq!(
+        body["versions"]["parse_specs"]["F1@v1"],
+        json!(real_spec_fp),
+        "the recorded spec fingerprint is the chain's, not the forged row's; got {body:?}"
+    );
+    let _ = real_spec;
+}
+
 /// Item 80's `--since` confirmation (re-audit r1; owner ruling,
 /// 2026-12-09): the index finds the candidate and the chain confirms it.
 /// An `audits` row forged for an ID that is on no chain is refused with

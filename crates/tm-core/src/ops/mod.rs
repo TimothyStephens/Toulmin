@@ -749,6 +749,62 @@ pub fn read_version(core: &mut Core, row: &VersionRow) -> Result<Version> {
     Ok(v)
 }
 
+/// A version's row with its pinned fingerprint read from the chain
+/// (section 9's resolve-by-ID rule; item 80): the index's `file_versions`
+/// row finds the candidate, and the `file.version_added` it names gives
+/// the fingerprint, so a forged index fingerprint reaches no check, no
+/// cache key, and no audit result. The row's kept state stays the index's.
+///
+/// # Errors
+/// As [`read_version`].
+pub fn pinned_version(core: &mut Core, row: &VersionRow) -> Result<VersionRow> {
+    let v = read_version(core, row)?;
+    let mut out = row.clone();
+    out.fingerprint = v.fingerprint;
+    Ok(out)
+}
+
+/// A file's parse spec and its fingerprint read from the chain: the
+/// index's `parse_specs` row names the `file.parse_spec_set`, and the
+/// event's body is the spec (section 9's resolve-by-ID rule; item 80), so
+/// a forged `parse_specs` row changes no check and no cache key.
+///
+/// # Errors
+/// `E2103` when the event is not on the chain or is not a
+/// `file.parse_spec_set`; `E3105` for a spec that does not read;
+/// `Error::Index`.
+pub fn spec_on_chain(core: &mut Core, file: FileHandle) -> Result<Option<(ParseSpec, EventId)>> {
+    let mut tx = core.index.begin()?;
+    let rows = tx.query_rows(
+        "SELECT event_id FROM parse_specs WHERE file = ?",
+        &[Param::from(file.to_string())],
+    )?;
+    let Some(event_id) = rows.first().and_then(|r| r.text(0).map(str::to_owned)) else {
+        tx.rollback()?;
+        return Ok(None);
+    };
+    let stored = index::read_event(&mut tx, &core.project.record, &event_id)?;
+    tx.rollback()?;
+    let body = match &stored.line.event {
+        Event::Known(k) if k.ty() == tm_formats::events::EventType::FileParseSpecSet => k.body(),
+        _ => {
+            return Err(Error::code(
+                Code::E2103,
+                format!(
+                    "{event_id} is not a file.parse_spec_set; the index's parse_specs row of {file} names it"
+                ),
+            ));
+        }
+    };
+    let spec = ParseSpec::from_json(body.get("spec").unwrap_or(&Value::Null))?;
+    let fp = body
+        .get("spec_fingerprint")
+        .and_then(Value::as_str)
+        .and_then(EventId::parse)
+        .ok_or_else(|| Error::code(Code::E3105, "stored spec fingerprint"))?;
+    Ok(Some((spec, fp)))
+}
+
 /// Where a version's bytes are now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bytes {
@@ -873,17 +929,13 @@ pub fn version_file(
     bytes_file(env, identity, &locate_bytes(env, identity, row)?, scratch)
 }
 
-/// A file's parse spec and its fingerprint, or `E6001` when it has none.
-///
-/// # Errors
-/// `E6001`; as [`spec_of`].
-pub fn required_spec(tx: &mut IndexTx<'_>, identity: &Identity) -> Result<(ParseSpec, EventId)> {
-    spec_of(tx, identity.file)?.ok_or_else(|| {
-        Error::code(
-            Code::E6001,
-            format!("{} has no parse spec (`tm table spec`)", identity.path),
-        )
-    })
+/// The `E6001` of a table without a parse spec.
+#[must_use]
+pub fn no_spec(identity: &Identity) -> Error {
+    Error::code(
+        Code::E6001,
+        format!("{} has no parse spec (`tm table spec`)", identity.path),
+    )
 }
 
 /// A cached batch when the cache holds one that reads and matches the
@@ -949,26 +1001,25 @@ pub fn table_of(
 }
 
 /// [`table_of`] with its spec, for a reader that has not located the
-/// bytes: `E3203` when the version's pinned bytes are unavailable,
-/// whatever the cache holds (item 48's trust model; section 10's
-/// `files.rows`, `claims.evidence`, and `checker.preview_steps`).
+/// bytes: the fingerprint and the spec are read from the chain
+/// ([`pinned_version`], [`spec_on_chain`]), and the result is `E3203` when
+/// the version's pinned bytes are unavailable, whatever the cache holds
+/// (item 48's trust model; section 10's `files.rows`, `claims.evidence`,
+/// and `checker.preview_steps`).
 ///
 /// # Errors
-/// `E6001` when the file has no parse spec; `E3203`; as [`table_of`].
+/// `E6001` when the file has no parse spec; `E3203`; as [`table_of`] and
+/// [`spec_on_chain`].
 pub fn pinned_table(
     core: &mut Core,
     identity: &Identity,
     row: &VersionRow,
 ) -> Result<(RecordBatch, ParseSpec, EventId)> {
-    let (spec, spec_fp) = {
-        let mut tx = core.tx()?;
-        let s = required_spec(&mut tx, identity)?;
-        tx.rollback()?;
-        s
-    };
+    let row = pinned_version(core, row)?;
+    let (spec, spec_fp) = spec_on_chain(core, identity.file)?.ok_or_else(|| no_spec(identity))?;
     let env = core.env();
-    let bytes = locate_bytes(env, identity, row)?;
-    let batch = table_of(env, identity, row, &bytes, &spec, &spec_fp)?;
+    let bytes = locate_bytes(env, identity, &row)?;
+    let batch = table_of(env, identity, &row, &bytes, &spec, &spec_fp)?;
     Ok((batch, spec, spec_fp))
 }
 

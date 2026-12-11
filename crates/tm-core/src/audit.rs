@@ -26,7 +26,7 @@ use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
 use crate::ops::{
     Core, Locked, cached_table, file_by_handle, files, latest_version, owner, parse_pinned,
-    pinned_bytes, read_version, spec_of, version_by_handle,
+    pinned_bytes, pinned_version, read_version, spec_on_chain, version_by_handle,
 };
 use crate::read::Flag;
 use crate::read::claims::{claim_rows, current_verdict};
@@ -556,8 +556,9 @@ fn rehash_files(
 }
 
 /// Item 48's trust model, part (c): for each cited version whose pinned
-/// bytes are available, parse the table from the bytes with its spec and
-/// compare it with the parse cache. A cache that differs (in schema or in
+/// bytes are available (its fingerprint and spec read from the chain),
+/// parse the table from the bytes with its spec and compare it with the
+/// parse cache. A cache that differs (in schema or in
 /// any value) or does not read is rewritten from the bytes and reported
 /// under `E3402` with the claims citing the version; an absent cache file
 /// is written without a report. The re-run that follows reads the
@@ -591,15 +592,20 @@ fn verify_parse_caches(locked: &mut Locked<'_>) -> Result<(Vec<FormatError>, BTr
         let Some(handle) = VersionHandle::parse(&version) else {
             continue;
         };
-        let (file, row, spec) = {
+        let (file, row) = {
             let mut tx = locked.core.tx()?;
             let file = file_by_handle(&mut tx, handle.file)?;
             let row = version_by_handle(&mut tx, &handle)?;
-            let spec = spec_of(&mut tx, handle.file)?;
             tx.rollback()?;
-            (file, row, spec)
+            (file, row)
         };
-        let (Some(file), Some(row), Some((spec, spec_fp))) = (file, row, spec) else {
+        let (Some(file), Some(row)) = (file, row) else {
+            continue;
+        };
+        // The fingerprint and the spec are the chain's (section 9's
+        // resolve-by-ID rule; item 80); the index rows found the candidate.
+        let row = pinned_version(locked.core, &row)?;
+        let Some((spec, spec_fp)) = spec_on_chain(locked.core, handle.file)? else {
             continue;
         };
         let env = locked.core.env();

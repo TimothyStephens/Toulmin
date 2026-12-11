@@ -26,7 +26,8 @@ use tm_owner_cap::OwnerCap;
 
 use crate::ops::{
     Bytes, Core, Env, FileRow, VersionRow, bytes_file, bytes_missing, citable, file_by_handle,
-    kept_bytes, owner, panels_of, spec_of, split, table_of, version_by_handle,
+    kept_bytes, no_spec, owner, panels_of, pinned_version, spec_on_chain, table_of,
+    version_by_handle,
 };
 use crate::read::claims::{claim_row, revision_content};
 use crate::{Code, Error, Result};
@@ -81,10 +82,14 @@ fn locate(env: Env<'_>, file: &FileRow, row: &VersionRow) -> (VersionFacts, Opti
     (facts, bytes)
 }
 
+/// Every version the content cites, each located once. The index rows
+/// find the candidates; the fingerprint and the parse spec are read from
+/// the chain (`pinned_version`, `spec_on_chain`; section 9's
+/// resolve-by-ID rule; item 80), so the 7.3 facts, the cache key, the
+/// located bytes, and `versions.parse_specs` rest on the chain.
 fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String, Cited>> {
-    let mut out = BTreeMap::new();
-    let (env, index) = split(core);
-    let mut tx = index.begin()?;
+    let mut candidates: Vec<(String, FileRow, VersionRow)> = Vec::new();
+    let mut tx = core.tx()?;
     for v in content
         .cited
         .iter()
@@ -96,17 +101,23 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
             Citation::Reserved(_) => None,
         }))
     {
-        if out.contains_key(&v.to_string()) {
+        if candidates.iter().any(|(k, _, _)| *k == v.to_string()) {
             continue;
         }
         let file = file_by_handle(&mut tx, v.file)?
             .ok_or_else(|| Error::code(Code::E6001, format!("{v}: no file {}", v.file)))?;
         let row = version_by_handle(&mut tx, v)?
             .ok_or_else(|| Error::code(Code::E6001, format!("{v} does not exist")))?;
-        let spec = spec_of(&mut tx, v.file)?;
-        let (facts, bytes) = locate(env, &file, &row);
+        candidates.push((v.to_string(), file, row));
+    }
+    tx.rollback()?;
+    let mut out = BTreeMap::new();
+    for (key, file, row) in candidates {
+        let row = pinned_version(core, &row)?;
+        let spec = spec_on_chain(core, file.identity.file)?;
+        let (facts, bytes) = locate(core.env(), &file, &row);
         out.insert(
-            v.to_string(),
+            key,
             Cited {
                 file,
                 row,
@@ -116,22 +127,13 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
             },
         );
     }
-    tx.rollback()?;
     Ok(out)
 }
 
 /// A cited version's table from its pinned bytes ([`table_of`]): `E6001`
 /// without a parse spec, `E3203` when the bytes are unavailable.
 fn cited_table(env: Env<'_>, cv: &Cited) -> Result<(RecordBatch, ParseSpec)> {
-    let (spec, spec_fp) = cv.spec.clone().ok_or_else(|| {
-        Error::code(
-            Code::E6001,
-            format!(
-                "{} has no parse spec (`tm table spec`)",
-                cv.file.identity.path
-            ),
-        )
-    })?;
+    let (spec, spec_fp) = cv.spec.clone().ok_or_else(|| no_spec(&cv.file.identity))?;
     let bytes = cv
         .bytes
         .as_ref()
