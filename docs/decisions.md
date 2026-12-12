@@ -2593,3 +2593,11 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review m3 (`reviews/2026-12-12-p8-cache.md`); owner ruling 4 of 2026-12-12.
 
 **Unverified in the sandbox.** Both tests are in `tm-cli`'s `error_codes` binary, which links DuckDB. The ignored diff needs a `TM_ERROR_LOG` the suites write and is CI's; the new `the_error_codes_row_names_a_parsable_exemption_list_of_gate_a_codes` runs in the workspace suite without the log, so a malformed list fails there first.
+
+## 2026-12-12 P8 (p8-cache) n4: the claim page and `tm claim check` state the reason beside a not-checkable assertion and name `tm file keep`
+
+**What.** 11.20's claim page row was edited first (dad1fa5). The page's assertion span and `tm claim check`'s text said "not checkable" with no reason, so a reader could not tell a reserved citation's `not checkable` from a bytes-gone one without the Evidence section's `E3203`. `view::pages::BYTES_UNAVAILABLE` is the clause, "the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes"; the claim page's verdict block shows it as the assertion text, where "observed ...; expected ..." stands otherwise, when the recorded assertion's outcome is `not_checkable` and its `observed` is `null` (11.16's form for a check the Checker did not run), and `verdict_text` (`tm-cli`'s `commands/mod.rs`) prints it in parentheses after the word in place of the observed and expected values. No format change: the span's class and text are unchanged, so `holds_scan` and the parity test are unaffected, and the index, report, and file pages' cells still show the word alone (11.20: one cell lists a claim's checks). The claim-page CLI test asserts the clause on the page and in the verb's text.
+
+**Why.** Review n4 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

@@ -2244,6 +2244,17 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
         "the Evidence section names the refusal (11.20); page opens: {}",
         excerpt(&page)
     );
+    let reason = "the cited table&#x27;s pinned bytes are unavailable; `tm file keep` keeps a version&#x27;s bytes";
+    assert!(
+        page.contains(reason) || page.contains(&reason.replace("&#x27;", "'")),
+        "looked for the reason beside the not-checkable assertion, naming tm file keep (11.20, review n4); page opens: {}",
+        excerpt(&page)
+    );
+    let text = p.ok(&["claim", "check", "C1"]);
+    assert!(
+        text.contains("assertion: not checkable (the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes)"),
+        "looked for tm claim check's text to state the reason beside not checkable and name tm file keep; got {text}"
+    );
     let entries = tm_data(&page);
     let show = entries
         .iter()
