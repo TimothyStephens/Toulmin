@@ -2541,3 +2541,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **What.** The row said "no verdict is recorded and no table is served unless the pinned bytes are available". A `claim.checked` with the assertion `not_checkable` is a recorded verdict (the glossary: holds, fails, not checkable, or error), and 7.2 says that is what is recorded when the bytes are unavailable. The row now says "no verdict of holds or fails is recorded". Design only.
 
 **Why.** Review n1 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
+
+## 2026-12-12 P8 (p8-cache) n2: 7.3 and item 80 state the hashes as they are
+
+**What.** 7.3 said one hash of each cited version per `claim.add`, and item 80 said the audit "already reads each file once to re-hash it". The code hashes more: `claim_add::validate` locates each `cells` citation's pinned bytes through `pinned_table` to validate its keys, and `check`'s `locate` hashes every cited version again; `claim.supersede` runs the same `validate` and `check`; `tm audit` hashes a cited file in the re-hash, in `verify_parse_caches` (`pinned_bytes`), and once per citing claim in the re-run's `locate`. 7.3's cost sentence (mirrored in `docs/spec/claims.md`) and item 80 now say so. The review's other option, passing the located bytes from `validate` to `check` and from `verify_parse_caches` to the re-run, was not taken: the tables are small in gate A, the extra hashes buy a check path with one entry (`cited_versions`) that every caller shares, and the saving would need `check` to accept bytes it did not locate. Design only.
+
+**Why.** Review n2 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
