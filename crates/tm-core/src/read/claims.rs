@@ -11,6 +11,7 @@ use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param, Row};
 
 use crate::ops::Core;
+use crate::ops::claim_check::Checker;
 use crate::read::{Flag, flags, list};
 use crate::{Code, Error, Result};
 
@@ -631,10 +632,12 @@ pub fn has_group(content: &Content) -> bool {
 /// `claims.evidence`: step 0 and every step's table capped at `limit` with
 /// its true row count and description, the emphasized rows and columns,
 /// the rows beyond the cap, and the assertion result, recomputed from the
-/// parse cache (section 10; 11.20).
+/// pinned tables (section 10; 11.20; item 48's trust model).
 ///
 /// # Errors
-/// `E6201` unknown ref; the Checker run's codes; `Error::Index`.
+/// `E6201` unknown ref; `E3203` when a cited table's pinned bytes are
+/// unavailable (the parse cache is not read for it); the Checker run's
+/// codes; `Error::Index`.
 pub fn claims_evidence(
     core: &mut Core,
     claim_ref: ClaimRef,
@@ -650,7 +653,23 @@ pub fn claims_evidence(
     };
     let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let run = if row.kind.has_assertion_check() {
-        crate::ops::claim_check::checker_run(core, &content, limit)?
+        match crate::ops::claim_check::checker_run(core, &content, limit)? {
+            Checker::Ran(r) => Some(*r),
+            Checker::NoAssertion => None,
+            Checker::Unavailable(versions) => {
+                let names: Vec<String> = versions.iter().map(ToString::to_string).collect();
+                return Err(Error::Format(
+                    crate::FormatError::new(
+                        Code::E3203,
+                        format!(
+                            "the evidence of {claim_ref} cannot be recomputed: the pinned bytes of {} are not available (not kept, and the file on disk no longer matches or is gone)",
+                            names.join(", ")
+                        ),
+                    )
+                    .with_subject(names.join(", ")),
+                ));
+            }
+        }
     } else {
         None
     };

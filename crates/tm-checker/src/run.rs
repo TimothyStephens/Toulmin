@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use tm_duckdb::EngineSettings;
 use tm_formats::Code;
-use tm_formats::assertion::{Assertion, Expected, Observed};
+use tm_formats::assertion::{Assertion, Observed};
 use tm_formats::citation::Citation;
 use tm_formats::errors::{Error, ptr};
 use tm_formats::parse_spec::ParseSpec;
@@ -676,27 +676,25 @@ fn finish(ctx: Ctx<'_>, versions: Versions, assertion: &Assertion, t: &Table) ->
     };
     let mut assertion_rows: Vec<(Role, Vec<TypedValue>)> = Vec::new();
     let mut columns: Vec<String> = Vec::new();
-    let (observed, observed_json, expected_json) = match assertion {
-        Assertion::Value {
-            cell: c, expected, ..
-        } => {
+    let expected_json = assertion.expected_json();
+    let (observed, observed_json) = match assertion {
+        Assertion::Value { cell: c, .. } => {
             assertion_rows.push((Role::Row, c.row.clone()));
             columns.push(c.column.clone());
             let v = cell(&c.row, &c.column);
             (
                 Obs::Cell(v.clone()),
                 json!({"cell": v.as_ref().map(TypedValue::to_json)}),
-                expected_value(expected),
             )
         }
-        Assertion::Rank { row, expected, .. } => {
+        Assertion::Rank { row, .. } => {
             assertion_rows.push((Role::Row, row.clone()));
             let p = position(&tuples, row).map(|p| p as u64 + 1);
-            (Obs::Position(p), json!({"position": p}), expected.to_json())
+            (Obs::Position(p), json!({"position": p}))
         }
-        Assertion::Count { expected, .. } => {
+        Assertion::Count { .. } => {
             let n = t.rows.len() as u64;
-            (Obs::Count(n), json!({"count": n}), expected_value(expected))
+            (Obs::Count(n), json!({"count": n}))
         }
         Assertion::CompareRows { left, right, .. } => {
             assertion_rows.push((Role::Left, left.row.clone()));
@@ -710,13 +708,12 @@ fn finish(ctx: Ctx<'_>, versions: Versions, assertion: &Assertion, t: &Table) ->
             (
                 Obs::Cells(l.clone(), r.clone()),
                 json!({"left": l.as_ref().map(TypedValue::to_json), "right": r.as_ref().map(TypedValue::to_json)}),
-                Value::Null,
             )
         }
         Assertion::Exists { row } => {
             assertion_rows.push((Role::Row, row.clone()));
             let p = position(&tuples, row).is_some();
-            (Obs::Present(p), json!({"present": p}), Value::Null)
+            (Obs::Present(p), json!({"present": p}))
         }
     };
     for c in ctx.req.citations {
@@ -803,13 +800,6 @@ fn finish(ctx: Ctx<'_>, versions: Versions, assertion: &Assertion, t: &Table) ->
         emphasized_columns,
         final_columns: Some(names),
         final_rows: all.then(|| t.rows.clone()),
-    }
-}
-
-fn expected_value(e: &Expected) -> Value {
-    match e {
-        Expected::One(v) => v.to_json(),
-        Expected::Range(lo, hi) => Value::Array(vec![lo.to_json(), hi.to_json()]),
     }
 }
 

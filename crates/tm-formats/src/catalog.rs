@@ -56,6 +56,7 @@ pub const CATALOG: &[(&str, char, &str)] = &[
     ("E3301", 'A', "not an image"),
     ("E3302", 'A', "not a PDF page tree"),
     ("E3401", 'A', "hash mismatch"),
+    ("E3402", 'A', "parse cache differs"),
     ("E4001", 'C', "malformed receipt"),
     ("E4101", 'C', "path outside project"),
     ("E4102", 'C', "output overlaps another analysis"),

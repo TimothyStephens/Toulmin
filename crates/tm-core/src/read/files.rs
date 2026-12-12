@@ -9,7 +9,7 @@ use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param};
 
 use crate::ops::{
-    Core, FileRow, VersionRow, file_by_handle_or_path, files, panels_of, spec_of, split, table_of,
+    Core, FileRow, VersionRow, file_by_handle_or_path, files, panels_of, pinned_table, spec_of,
     version_by_handle, version_bytes, versions_of,
 };
 use crate::read::flags::compute;
@@ -229,13 +229,15 @@ pub enum RowSelect {
     Range(u64, u64),
 }
 
-/// `files.rows`: rows from the parse cache, by key values or by range, with
-/// the listed columns (all when `None`), each row with its 0-based position
-/// so neighbors can be fetched.
+/// `files.rows`: rows from the pinned table (item 48's cache, read only
+/// while the version's pinned bytes are available), by key values or by
+/// range, with the listed columns (all when `None`), each row with its
+/// 0-based position so neighbors can be fetched.
 ///
 /// # Errors
-/// `E3007` unknown file or version; `E6001` no parse spec; `E6005` an unknown column;
-/// the parser's codes; `Error::Index`.
+/// `E3007` unknown file or version; `E6001` no parse spec; `E3203` the
+/// pinned bytes unavailable; `E6005` an unknown column; the parser's
+/// codes; `Error::Index`.
 pub fn files_rows(
     core: &mut Core,
     version: &VersionHandle,
@@ -243,12 +245,14 @@ pub fn files_rows(
     columns: Option<&[String]>,
 ) -> Result<Value> {
     let f = file_by_handle_or_path(core, &version.file.to_string())?;
-    let (env, index) = split(core);
-    let mut tx = index.begin()?;
-    let v = version_by_handle(&mut tx, version)?
-        .ok_or_else(|| Error::code(Code::E3007, format!("{version} does not exist")))?;
-    let (batch, spec, _) = table_of(env, &mut tx, &f.identity, &v)?;
-    tx.rollback()?;
+    let v = {
+        let mut tx = core.tx()?;
+        let v = version_by_handle(&mut tx, version)?
+            .ok_or_else(|| Error::code(Code::E3007, format!("{version} does not exist")))?;
+        tx.rollback()?;
+        v
+    };
+    let (batch, spec, _) = pinned_table(core, &f.identity, &v)?;
     let rows = tm_files::parse::typed_rows(&batch, &spec)?;
     let keys = tm_files::parse::key_indexes(&spec);
     let names: Vec<String> = spec.columns.iter().map(|c| c.name.clone()).collect();

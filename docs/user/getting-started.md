@@ -317,9 +317,14 @@ tm audit --out reports/
 
 A changed byte in a segment, a removed line, a changed kept file, or a
 table edited by hand is reported by name (and the command exits 4 when
-the chain's integrity failed). The report is written as `audit.json` and
-`audit.html` under the record's `audit/` directory, or under `DIR/audit/`
-with `--out`.
+the chain's integrity failed). A table edited or deleted by hand whose
+version was not kept also moves every assertion checked over it to
+`not checkable`: its pinned bytes are gone, and the audit never takes a
+verdict from the parse cache alone. With the bytes still there, the audit
+parses each cited table from them, compares the result with the parse
+cache, and reports a cache that differs under `E3402` after rewriting
+it. The report is written as `audit.json` and `audit.html` under the
+record's `audit/` directory, or under `DIR/audit/` with `--out`.
 
 ## 8. Keeping files, settings, and the lock
 

@@ -1,12 +1,16 @@
 //! The two system checks on a claim (section 7; 7.3; item 74's
 //! `claim_check.rs`): evidence exists, from Files facts the Core gathers
 //! and the Claims library's 7.3 table, and the assertion, from the Checker
-//! over the cited tables Files hands over as Arrow. The result is the
-//! `claim.checked` event (11.16). `tm claim check REF` re-checks a claim's
-//! current revision.
+//! over the cited tables' pinned bytes, which Files hands over as Arrow
+//! through item 48's cache. The cache is read only for a version whose
+//! pinned bytes are available; when a cited table's bytes are unavailable
+//! the Checker is not run and the assertion is recorded `not_checkable`
+//! (7.2; item 48's trust model). The result is the `claim.checked` event
+//! (11.16). `tm claim check REF` re-checks a claim's current revision.
 
 use std::collections::BTreeMap;
 
+use arrow::array::RecordBatch;
 use serde_json::{Map, Value, json};
 use tm_checker::{InputTable, Request, RunResult, run};
 use tm_claims::claim::{Content, Kind, against, checked_event};
@@ -16,12 +20,14 @@ use tm_claims::evidence_exists::{
 use tm_formats::citation::Citation;
 use tm_formats::events::KnownEvent;
 use tm_formats::id::{ClaimRef, EventId, VersionHandle};
+use tm_formats::parse_spec::ParseSpec;
 use tm_formats::typed_value::TypedValue;
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::{
-    Core, Env, FileRow, VersionRow, citable, file_by_handle, owner, panels_of, split, table_of,
-    version_by_handle, version_file,
+    Bytes, Core, Env, FileRow, VersionRow, bytes_file, bytes_missing, citable, file_by_handle,
+    kept_bytes, no_spec, owner, panels_of, pinned_version, spec_on_chain, table_of,
+    version_by_handle,
 };
 use crate::read::claims::{claim_row, revision_content};
 use crate::{Code, Error, Result};
@@ -32,20 +38,57 @@ pub struct Checked {
     /// The `claim.checked` event.
     pub event: KnownEvent,
     /// The Checker's result, when it ran (its per-step tables for the
-    /// claim page).
+    /// claim page); `None` for a claim with no assertion check and for one
+    /// whose cited table's pinned bytes are unavailable, whose assertion
+    /// is recorded `not_checkable` (7.2).
     pub run: Option<RunResult>,
     /// The evidence outcome.
     pub evidence: Evidence,
 }
 
-/// What the Core knows about one cited version at check time.
+/// What the Core knows about one cited version at check time: its rows,
+/// its 7.3 facts (the disk hashed once), and where its pinned bytes are,
+/// `None` when they are unavailable (item 48's trust model: the parse
+/// cache is then not read).
 struct Cited {
     file: FileRow,
     row: VersionRow,
+    facts: VersionFacts,
+    bytes: Option<Bytes>,
+    spec: Option<(ParseSpec, EventId)>,
 }
 
+/// The 7.3 column facts for a version, and where its pinned bytes are:
+/// on disk and matching now (one hash, directory versions included), else
+/// the kept object, else nowhere.
+fn locate(env: Env<'_>, file: &FileRow, row: &VersionRow) -> (VersionFacts, Option<Bytes>) {
+    let path = env.project.abs(&file.identity.path);
+    let on_disk = path.is_file() || path.is_dir();
+    let matches = on_disk
+        && super::file_register::candidate(env, &path)
+            .is_ok_and(|cand| cand.fingerprint == row.fingerprint);
+    let facts = VersionFacts {
+        on_disk,
+        matches,
+        bytes_kept: row.bytes_kept(),
+        fingerprint_only: row.fingerprint_only,
+        removable: file.identity.removable,
+    };
+    let bytes = if matches {
+        Some(Bytes::OnDisk(path))
+    } else {
+        kept_bytes(env, row)
+    };
+    (facts, bytes)
+}
+
+/// Every version the content cites, each located once. The index rows
+/// find the candidates; the fingerprint and the parse spec are read from
+/// the chain (`pinned_version`, `spec_on_chain`; section 9's
+/// resolve-by-ID rule; item 80), so the 7.3 facts, the cache key, the
+/// located bytes, and `versions.parse_specs` rest on the chain.
 fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String, Cited>> {
-    let mut out = BTreeMap::new();
+    let mut candidates: Vec<(String, FileRow, VersionRow)> = Vec::new();
     let mut tx = core.tx()?;
     for v in content
         .cited
@@ -58,34 +101,45 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
             Citation::Reserved(_) => None,
         }))
     {
-        if out.contains_key(&v.to_string()) {
+        if candidates.iter().any(|(k, _, _)| *k == v.to_string()) {
             continue;
         }
         let file = file_by_handle(&mut tx, v.file)?
             .ok_or_else(|| Error::code(Code::E6001, format!("{v}: no file {}", v.file)))?;
         let row = version_by_handle(&mut tx, v)?
             .ok_or_else(|| Error::code(Code::E6001, format!("{v} does not exist")))?;
-        out.insert(v.to_string(), Cited { file, row });
+        candidates.push((v.to_string(), file, row));
     }
     tx.rollback()?;
+    let mut out = BTreeMap::new();
+    for (key, file, row) in candidates {
+        let row = pinned_version(core, &row)?;
+        let spec = spec_on_chain(core, file.identity.file)?;
+        let (facts, bytes) = locate(core.env(), &file, &row);
+        out.insert(
+            key,
+            Cited {
+                file,
+                row,
+                facts,
+                bytes,
+                spec,
+            },
+        );
+    }
     Ok(out)
 }
 
-/// The 7.3 column facts for a version: on disk and matching now, kept,
-/// fingerprint only, removable.
-fn facts(env: Env<'_>, c: &Cited) -> VersionFacts {
-    let path = env.project.abs(&c.file.identity.path);
-    let on_disk = path.is_file() || path.is_dir();
-    let matches = on_disk
-        && super::file_register::candidate(env, &path)
-            .is_ok_and(|cand| cand.fingerprint == c.row.fingerprint);
-    VersionFacts {
-        on_disk,
-        matches,
-        bytes_kept: c.row.bytes_kept(),
-        fingerprint_only: c.row.fingerprint_only,
-        removable: c.file.identity.removable,
-    }
+/// A cited version's table from its pinned bytes ([`table_of`]): `E6001`
+/// without a parse spec, `E3203` when the bytes are unavailable.
+fn cited_table(env: Env<'_>, cv: &Cited) -> Result<(RecordBatch, ParseSpec)> {
+    let (spec, spec_fp) = cv.spec.clone().ok_or_else(|| no_spec(&cv.file.identity))?;
+    let bytes = cv
+        .bytes
+        .as_ref()
+        .ok_or_else(|| bytes_missing(&cv.file.identity, &cv.row))?;
+    let batch = table_of(env, &cv.file.identity, &cv.row, bytes, &spec, &spec_fp)?;
+    Ok((batch, spec))
 }
 
 fn tuple_json(t: &[TypedValue]) -> String {
@@ -94,14 +148,13 @@ fn tuple_json(t: &[TypedValue]) -> String {
 }
 
 /// The pinned test of one citation (7.3's first column): every cited key
-/// present, the page within the page count, the panel registered.
+/// present, the page within the page count, the panel registered. Run
+/// only in the columns where the pinned bytes are available, so the
+/// table and the page count come from them.
 fn pinned_test(core: &mut Core, c: &Citation, cv: &Cited) -> Result<bool> {
     match c {
         Citation::Cells { keys, .. } => {
-            let (env, index) = split(core);
-            let mut tx = index.begin()?;
-            let (batch, spec, _) = table_of(env, &mut tx, &cv.file.identity, &cv.row)?;
-            tx.rollback()?;
+            let (batch, spec) = cited_table(core.env(), cv)?;
             let present: Vec<String> = tm_files::parse::key_tuples(&batch, &spec)?
                 .iter()
                 .map(|t| tuple_json(t))
@@ -110,7 +163,11 @@ fn pinned_test(core: &mut Core, c: &Citation, cv: &Cited) -> Result<bool> {
         }
         Citation::Page { page, .. } => {
             let scratch = core.project.parse_cache_dir().join("scratch");
-            let path = version_file(core.env(), &cv.file.identity, &cv.row, &scratch)?;
+            let bytes = cv
+                .bytes
+                .as_ref()
+                .ok_or_else(|| bytes_missing(&cv.file.identity, &cv.row))?;
+            let path = bytes_file(core.env(), &cv.file.identity, bytes, &scratch)?;
             Ok(tm_files::pdf::page_count(&path)? >= *page)
         }
         Citation::Panel { panel, .. } => {
@@ -152,7 +209,7 @@ fn evidence(
         let Some(cv) = cited.get(&v.to_string()) else {
             continue;
         };
-        let situation = Situation::of(facts(core.env(), cv));
+        let situation = Situation::of(cv.facts);
         let retired = cv.file.identity.retired;
         let needs_test = evidence_exists::cell(t, situation, retired).base == Base::Check;
         let passed = if needs_test {
@@ -166,21 +223,22 @@ fn evidence(
     Ok(Evidence::combine(&results))
 }
 
-/// Run the Checker for a claim that has an assertion: the cited tables as
-/// Arrow by their steps name (or by handle with `steps` null), the steps,
-/// the assertion, the citations.
-///
-/// # Errors
-/// `E6001` when a cited table has no parse spec; the parser's codes;
-/// `E3203` when a table's bytes are not available.
-pub fn checker_run(core: &mut Core, content: &Content, limit: usize) -> Result<Option<RunResult>> {
-    let Some(assertion) = &content.assertion else {
-        return Ok(None);
-    };
-    let cited = cited_versions(core, content)?;
-    let mut tables: BTreeMap<String, InputTable> = BTreeMap::new();
-    let (env, index) = split(core);
-    let mut tx = index.begin()?;
+/// Whether the Checker ran for a claim (7.2; item 48's trust model).
+#[derive(Debug, Clone)]
+pub enum Checker {
+    /// The claim has no assertion: no system check beyond evidence exists.
+    NoAssertion,
+    /// The Checker was not run: the pinned bytes of these cited tables are
+    /// unavailable, so the assertion is `not_checkable`.
+    Unavailable(Vec<VersionHandle>),
+    /// The Checker ran.
+    Ran(Box<RunResult>),
+}
+
+/// The tables a check reads: by their steps name, or by handle with
+/// `steps` null (the `cells` citations' versions).
+fn table_names(content: &Content) -> Result<Vec<(String, VersionHandle)>> {
+    let mut out = Vec::new();
     match &content.steps {
         Some(steps) => {
             let entries = steps
@@ -199,39 +257,63 @@ pub fn checker_run(core: &mut Core, content: &Content, limit: usize) -> Result<O
                             format!("{handle} is not a version handle"),
                         )
                     })?;
-                let c = cited.get(&h.to_string()).ok_or_else(|| {
-                    Error::code(Code::E6001, format!("{h} is not among the cited versions"))
-                })?;
-                let (batch, spec, _) = table_of(env, &mut tx, &c.file.identity, &c.row)?;
-                tables.insert(
-                    name,
-                    InputTable {
-                        handle: h.to_string(),
-                        spec,
-                        batch,
-                    },
-                );
+                out.push((name, h));
             }
         }
         None => {
             for c in &content.citations {
                 if let Citation::Cells { version, .. } = c
-                    && let Some(cv) = cited.get(&version.to_string())
+                    && !out.iter().any(|(_, h)| h == version)
                 {
-                    let (batch, spec, _) = table_of(env, &mut tx, &cv.file.identity, &cv.row)?;
-                    tables.insert(
-                        version.to_string(),
-                        InputTable {
-                            handle: version.to_string(),
-                            spec,
-                            batch,
-                        },
-                    );
+                    out.push((version.to_string(), *version));
                 }
             }
         }
     }
-    tx.rollback()?;
+    Ok(out)
+}
+
+/// Run the Checker for a claim that has an assertion over the cited
+/// tables' pinned bytes: the tables as Arrow by their steps name (or by
+/// handle with `steps` null), the steps, the assertion, the citations.
+/// When a table's pinned bytes are unavailable the Checker is not run
+/// (7.2): the parse cache is not a substitute for the bytes (item 48).
+fn run_checker(
+    core: &mut Core,
+    content: &Content,
+    cited: &BTreeMap<String, Cited>,
+    limit: usize,
+) -> Result<Checker> {
+    let Some(assertion) = &content.assertion else {
+        return Ok(Checker::NoAssertion);
+    };
+    let names = table_names(content)?;
+    let mut unavailable = Vec::new();
+    for (_, h) in &names {
+        let c = cited.get(&h.to_string()).ok_or_else(|| {
+            Error::code(Code::E6001, format!("{h} is not among the cited versions"))
+        })?;
+        if c.bytes.is_none() {
+            unavailable.push(*h);
+        }
+    }
+    if !unavailable.is_empty() {
+        return Ok(Checker::Unavailable(unavailable));
+    }
+    let mut tables: BTreeMap<String, InputTable> = BTreeMap::new();
+    let env = core.env();
+    for (name, h) in names {
+        let c = &cited[&h.to_string()];
+        let (batch, spec) = cited_table(env, c)?;
+        tables.insert(
+            name,
+            InputTable {
+                handle: h.to_string(),
+                spec,
+                batch,
+            },
+        );
+    }
     let settings = env.engine_settings();
     let req = Request {
         tables: &tables,
@@ -241,7 +323,20 @@ pub fn checker_run(core: &mut Core, content: &Content, limit: usize) -> Result<O
         settings: &settings,
         limit,
     };
-    Ok(Some(run(&req)))
+    Ok(Checker::Ran(Box::new(run(&req))))
+}
+
+/// The Checker's run for a claim's content, for a reader that recomputes
+/// the tables (`claims.evidence`): the cited versions are located first,
+/// and the Checker runs only when every cited table's pinned bytes are
+/// available (7.2).
+///
+/// # Errors
+/// `E6001` when a cited table has no parse spec; the parser's codes;
+/// `Error::Index`.
+pub fn checker_run(core: &mut Core, content: &Content, limit: usize) -> Result<Checker> {
+    let cited = cited_versions(core, content)?;
+    run_checker(core, content, &cited, limit)
 }
 
 /// The `versions` block of a claim the Checker does not run (11.16): the
@@ -260,6 +355,28 @@ pub fn not_run_versions(core: &Core) -> Result<Value> {
         "rules": tm_checker::rules::RULES_VERSION,
         "build": facts.build,
     }))
+}
+
+/// The Checker's members of a `claim.checked` body for a claim whose
+/// assertion check the Checker did not run because a cited table's pinned
+/// bytes are unavailable (11.16; 7.2): `assertion.outcome` `not_checkable`,
+/// `observed` `null`, `expected` the revision's 11.9 `expected`, and every
+/// other member as for a claim the Checker does not run.
+///
+/// # Errors
+/// As [`not_run_versions`].
+pub fn not_checkable_members(core: &Core, content: &Content) -> Result<Map<String, Value>> {
+    let expected = content
+        .assertion
+        .as_ref()
+        .and_then(|a| tm_formats::assertion::Assertion::from_json(a).ok())
+        .map_or(Value::Null, |a| a.expected_json());
+    let mut m = not_run_members(core)?;
+    m.insert(
+        "assertion".into(),
+        json!({"outcome": "not_checkable", "observed": Value::Null, "expected": expected}),
+    );
+    Ok(m)
 }
 
 /// The Checker's members of a `claim.checked` body for a claim the Checker
@@ -312,14 +429,15 @@ pub fn check(
 ) -> Result<Checked> {
     let cited = cited_versions(core, content)?;
     let evidence = evidence(core, content, &cited)?;
-    let run = if kind.has_assertion_check() {
-        checker_run(core, content, limit)?
+    let checker = if kind.has_assertion_check() {
+        run_checker(core, content, &cited, limit)?
     } else {
-        None
+        Checker::NoAssertion
     };
-    let members = match &run {
-        Some(r) => r.verdict.body_members(),
-        None => not_run_members(core)?,
+    let (members, run) = match checker {
+        Checker::Ran(r) => (r.verdict.body_members(), Some(*r)),
+        Checker::Unavailable(_) => (not_checkable_members(core, content)?, None),
+        Checker::NoAssertion => (not_run_members(core)?, None),
     };
     let ag = against(key_map_version(content), &content.cited);
     let event = checked_event(claim_ref, revision, &ag, &evidence, &members)?;

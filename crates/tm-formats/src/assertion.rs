@@ -424,6 +424,22 @@ impl Assertion {
         Ok(a)
     }
 
+    /// The 11.16 `expected` of a `claim.checked` body's `assertion`: the
+    /// typed value, `[lo, hi]` for `between`, or `null` for `compare_rows`
+    /// and `exists`, which have none.
+    #[must_use]
+    pub fn expected_json(&self) -> Value {
+        let one = |e: &Expected| match e {
+            Expected::One(v) => v.to_json(),
+            Expected::Range(lo, hi) => Value::Array(vec![lo.to_json(), hi.to_json()]),
+        };
+        match self {
+            Assertion::Value { expected, .. } | Assertion::Count { expected, .. } => one(expected),
+            Assertion::Rank { expected, .. } => expected.to_json(),
+            Assertion::CompareRows { .. } | Assertion::Exists { .. } => Value::Null,
+        }
+    }
+
     /// Check against the final table's schema before anything runs (11.9):
     /// `row` arity and types (each of its column's type, or `missing`),
     /// `column` existence, that `expected` (or the right cell's column) is

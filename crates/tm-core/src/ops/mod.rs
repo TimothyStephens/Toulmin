@@ -749,6 +749,62 @@ pub fn read_version(core: &mut Core, row: &VersionRow) -> Result<Version> {
     Ok(v)
 }
 
+/// A version's row with its pinned fingerprint read from the chain
+/// (section 9's resolve-by-ID rule; item 80): the index's `file_versions`
+/// row finds the candidate, and the `file.version_added` it names gives
+/// the fingerprint, so a forged index fingerprint reaches no check, no
+/// cache key, and no audit result. The row's kept state stays the index's.
+///
+/// # Errors
+/// As [`read_version`].
+pub fn pinned_version(core: &mut Core, row: &VersionRow) -> Result<VersionRow> {
+    let v = read_version(core, row)?;
+    let mut out = row.clone();
+    out.fingerprint = v.fingerprint;
+    Ok(out)
+}
+
+/// A file's parse spec and its fingerprint read from the chain: the
+/// index's `parse_specs` row names the `file.parse_spec_set`, and the
+/// event's body is the spec (section 9's resolve-by-ID rule; item 80), so
+/// a forged `parse_specs` row changes no check and no cache key.
+///
+/// # Errors
+/// `E2103` when the event is not on the chain or is not a
+/// `file.parse_spec_set`; `E3105` for a spec that does not read;
+/// `Error::Index`.
+pub fn spec_on_chain(core: &mut Core, file: FileHandle) -> Result<Option<(ParseSpec, EventId)>> {
+    let mut tx = core.index.begin()?;
+    let rows = tx.query_rows(
+        "SELECT event_id FROM parse_specs WHERE file = ?",
+        &[Param::from(file.to_string())],
+    )?;
+    let Some(event_id) = rows.first().and_then(|r| r.text(0).map(str::to_owned)) else {
+        tx.rollback()?;
+        return Ok(None);
+    };
+    let stored = index::read_event(&mut tx, &core.project.record, &event_id)?;
+    tx.rollback()?;
+    let body = match &stored.line.event {
+        Event::Known(k) if k.ty() == tm_formats::events::EventType::FileParseSpecSet => k.body(),
+        _ => {
+            return Err(Error::code(
+                Code::E2103,
+                format!(
+                    "{event_id} is not a file.parse_spec_set; the index's parse_specs row of {file} names it"
+                ),
+            ));
+        }
+    };
+    let spec = ParseSpec::from_json(body.get("spec").unwrap_or(&Value::Null))?;
+    let fp = body
+        .get("spec_fingerprint")
+        .and_then(Value::as_str)
+        .and_then(EventId::parse)
+        .ok_or_else(|| Error::code(Code::E3105, "stored spec fingerprint"))?;
+    Ok(Some((spec, fp)))
+}
+
 /// Where a version's bytes are now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bytes {
@@ -758,29 +814,70 @@ pub enum Bytes {
     Kept(EventId),
 }
 
+/// Where a version's pinned bytes are now (6.3's "bytes guaranteed
+/// available"): the file on disk when its fingerprint matches (hashed
+/// now), else the kept object, else `None`.
+///
+/// # Errors
+/// `Error::Io` when the file on disk does not read.
+pub fn pinned_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Result<Option<Bytes>> {
+    let path = env.project.abs(&identity.path);
+    if path.is_file() {
+        let hashed = tm_fsfacts::hash::hash_file(&path, &env.settings.hash_settings())?;
+        if hashed.fingerprint == row.fingerprint {
+            return Ok(Some(Bytes::OnDisk(path)));
+        }
+    }
+    Ok(kept_bytes(env, row))
+}
+
+/// The kept object of a version, when its bytes are kept and the object
+/// is in the record.
+#[must_use]
+pub fn kept_bytes(env: Env<'_>, row: &VersionRow) -> Option<Bytes> {
+    (row.bytes_kept() && env.project.record.has_object(&row.fingerprint))
+        .then(|| Bytes::Kept(row.fingerprint.clone()))
+}
+
+/// The `E3203` of a version whose pinned bytes are unavailable.
+#[must_use]
+pub fn bytes_missing(identity: &Identity, row: &VersionRow) -> Error {
+    Error::Format(
+        crate::FormatError::new(
+            Code::E3203,
+            format!(
+                "the bytes of {} are not available: {} does not match {} and they are not kept",
+                row.handle, identity.path, row.fingerprint
+            ),
+        )
+        .with_subject(row.handle.to_string()),
+    )
+}
+
 /// Locate a version's bytes: the file on disk when its fingerprint matches
 /// (hashed now), else the kept object, else `E3203`.
 ///
 /// # Errors
 /// `E3203` when neither is available; `Error::Io`.
 pub fn locate_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Result<Bytes> {
-    let path = env.project.abs(&identity.path);
-    if path.is_file() {
-        let hashed = tm_fsfacts::hash::hash_file(&path, &env.settings.hash_settings())?;
-        if hashed.fingerprint == row.fingerprint {
-            return Ok(Bytes::OnDisk(path));
+    pinned_bytes(env, identity, row)?.ok_or_else(|| bytes_missing(identity, row))
+}
+
+/// The bytes at a located place.
+///
+/// # Errors
+/// `Error::Io`; `Error::Record` for a kept object that does not read.
+pub fn read_bytes(env: Env<'_>, bytes: &Bytes) -> Result<Vec<u8>> {
+    match bytes {
+        Bytes::OnDisk(p) => crate::read_file(p),
+        Bytes::Kept(fp) => {
+            let mut r = env.project.record.open_object(fp)?;
+            let mut out = Vec::new();
+            r.read_to_end(&mut out)
+                .map_err(|e| Error::io(env.project.record.object_path(fp), e))?;
+            Ok(out)
         }
     }
-    if row.bytes_kept() && env.project.record.has_object(&row.fingerprint) {
-        return Ok(Bytes::Kept(row.fingerprint.clone()));
-    }
-    Err(Error::code(
-        Code::E3203,
-        format!(
-            "the bytes of {} are not available: {} does not match {} and they are not kept",
-            row.handle, identity.path, row.fingerprint
-        ),
-    ))
 }
 
 /// Read a version's bytes (`files.bytes`).
@@ -789,71 +886,140 @@ pub fn locate_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Resu
 /// As [`locate_bytes`]; `Error::Record` for a kept object that does not
 /// read.
 pub fn version_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Result<Vec<u8>> {
-    match locate_bytes(env, identity, row)? {
-        Bytes::OnDisk(p) => crate::read_file(&p),
-        Bytes::Kept(fp) => {
-            let mut r = env.project.record.open_object(&fp)?;
-            let mut out = Vec::new();
-            r.read_to_end(&mut out)
-                .map_err(|e| Error::io(env.project.record.object_path(&fp), e))?;
-            Ok(out)
-        }
-    }
+    read_bytes(env, &locate_bytes(env, identity, row)?)
 }
 
-/// A version's bytes as a file on disk: the path itself when it matches,
-/// else the kept object inflated into `scratch` (for readers that take a
-/// path: the table parser, the page counter).
+/// Located bytes as a file on disk: the path itself when the bytes are on
+/// disk, else the kept object inflated into `scratch` (for readers that
+/// take a path: the table parser, the page counter).
 ///
 /// # Errors
-/// As [`version_bytes`].
-pub fn version_file(
+/// As [`read_bytes`]; `Error::Io`.
+pub fn bytes_file(
     env: Env<'_>,
     identity: &Identity,
-    row: &VersionRow,
+    bytes: &Bytes,
     scratch: &Path,
 ) -> Result<PathBuf> {
-    match locate_bytes(env, identity, row)? {
-        Bytes::OnDisk(p) => Ok(p),
+    match bytes {
+        Bytes::OnDisk(p) => Ok(p.clone()),
         Bytes::Kept(fp) => {
             std::fs::create_dir_all(scratch).map_err(|e| Error::io(scratch, e))?;
             let name = Path::new(&identity.path)
                 .file_name()
                 .map_or_else(|| "bytes".to_owned(), |n| n.to_string_lossy().into_owned());
             let out = scratch.join(format!("{}-{name}", &fp.as_str()[7..23]));
-            let bytes = version_bytes(env, identity, row)?;
-            std::fs::write(&out, bytes).map_err(|e| Error::io(&out, e))?;
+            let content = read_bytes(env, bytes)?;
+            std::fs::write(&out, content).map_err(|e| Error::io(&out, e))?;
             Ok(out)
         }
     }
 }
 
-/// A cited table as Arrow with its spec: from the parse cache when present
-/// (item 48), else parsed from the version's bytes and stored.
+/// A version's bytes as a file on disk (see [`bytes_file`]).
 ///
 /// # Errors
-/// `E6001` when the file has no parse spec; the parser's codes; as
-/// [`version_bytes`].
+/// As [`locate_bytes`] and [`bytes_file`].
+pub fn version_file(
+    env: Env<'_>,
+    identity: &Identity,
+    row: &VersionRow,
+    scratch: &Path,
+) -> Result<PathBuf> {
+    bytes_file(env, identity, &locate_bytes(env, identity, row)?, scratch)
+}
+
+/// The `E6001` of a table without a parse spec.
+#[must_use]
+pub fn no_spec(identity: &Identity) -> Error {
+    Error::code(
+        Code::E6001,
+        format!("{} has no parse spec (`tm table spec`)", identity.path),
+    )
+}
+
+/// A cached batch when the cache holds one that reads and matches the
+/// spec; `None` is a miss (item 48's trust model: a file that is absent,
+/// does not read as Parquet, or holds a batch of another schema).
+///
+/// # Errors
+/// `Error::Io` other than a missing file.
+pub fn cached_table(
+    env: Env<'_>,
+    row: &VersionRow,
+    spec: &ParseSpec,
+    spec_fp: &EventId,
+) -> Result<Option<RecordBatch>> {
+    match env.parse_cache().load(&row.fingerprint, spec_fp) {
+        Ok(Some(batch)) if tm_files::parse::matches_spec(&batch, spec) => Ok(Some(batch)),
+        Ok(_) | Err(tm_files::Error::Parquet(_) | tm_files::Error::Arrow(_)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Parse a version's pinned table from its located bytes and store it in
+/// the cache (item 48).
+///
+/// # Errors
+/// The parser's codes; as [`bytes_file`]; the cache's write errors.
+pub fn parse_pinned(
+    env: Env<'_>,
+    identity: &Identity,
+    row: &VersionRow,
+    bytes: &Bytes,
+    spec: &ParseSpec,
+    spec_fp: &EventId,
+) -> Result<RecordBatch> {
+    let scratch = env.project.parse_cache_dir().join("scratch");
+    let path = bytes_file(env, identity, bytes, &scratch)?;
+    let batch = tm_files::parse::parse(&path, spec, &env.engine_settings())?;
+    env.parse_cache().store(&row.fingerprint, spec_fp, &batch)?;
+    Ok(batch)
+}
+
+/// A cited table as Arrow under its spec, from its located pinned bytes
+/// (item 48's trust model): the cached batch when the cache holds one
+/// that matches the spec, else parsed from the bytes and stored, the
+/// cache file rewritten. The caller located the bytes ([`pinned_bytes`]),
+/// so the cache is never read for a version whose pinned bytes are
+/// unavailable.
+///
+/// # Errors
+/// The parser's codes; as [`parse_pinned`].
 pub fn table_of(
     env: Env<'_>,
-    tx: &mut IndexTx<'_>,
+    identity: &Identity,
+    row: &VersionRow,
+    bytes: &Bytes,
+    spec: &ParseSpec,
+    spec_fp: &EventId,
+) -> Result<RecordBatch> {
+    if let Some(batch) = cached_table(env, row, spec, spec_fp)? {
+        return Ok(batch);
+    }
+    parse_pinned(env, identity, row, bytes, spec, spec_fp)
+}
+
+/// [`table_of`] with its spec, for a reader that has not located the
+/// bytes: the fingerprint and the spec are read from the chain
+/// ([`pinned_version`], [`spec_on_chain`]), and the result is `E3203` when
+/// the version's pinned bytes are unavailable, whatever the cache holds
+/// (item 48's trust model; section 10's `files.rows`, `claims.evidence`,
+/// and `checker.preview_steps`).
+///
+/// # Errors
+/// `E6001` when the file has no parse spec; `E3203`; as [`table_of`] and
+/// [`spec_on_chain`].
+pub fn pinned_table(
+    core: &mut Core,
     identity: &Identity,
     row: &VersionRow,
 ) -> Result<(RecordBatch, ParseSpec, EventId)> {
-    let (spec, spec_fp) = spec_of(tx, identity.file)?.ok_or_else(|| {
-        Error::code(
-            Code::E6001,
-            format!("{} has no parse spec (`tm table spec`)", identity.path),
-        )
-    })?;
-    let cache = env.parse_cache();
-    if let Some(batch) = cache.load(&row.fingerprint, &spec_fp)? {
-        return Ok((batch, spec, spec_fp));
-    }
-    let scratch = env.project.parse_cache_dir().join("scratch");
-    let path = version_file(env, identity, row, &scratch)?;
-    let batch = tm_files::parse::parse(&path, &spec, &env.engine_settings())?;
-    cache.store(&row.fingerprint, &spec_fp, &batch)?;
+    let row = pinned_version(core, row)?;
+    let (spec, spec_fp) = spec_on_chain(core, identity.file)?.ok_or_else(|| no_spec(identity))?;
+    let env = core.env();
+    let bytes = locate_bytes(env, identity, &row)?;
+    let batch = table_of(env, identity, &row, &bytes, &spec, &spec_fp)?;
     Ok((batch, spec, spec_fp))
 }
 

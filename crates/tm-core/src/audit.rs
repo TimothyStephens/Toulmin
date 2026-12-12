@@ -3,10 +3,13 @@
 //! lock; on any finding but a torn tail beyond `HEAD.offset` write the
 //! report naming each finding with its code, take no lock, record no
 //! event; otherwise, under the lock, re-hash every registered version's
-//! file, re-run every claim check and compare it with the stored verdict,
-//! list the open items, write the report as `audit/<report_hash>.json`
-//! and `audit/<report_hash>.html`, and record `audit.completed`.
+//! file, parse every cited table from its pinned bytes and report a parse
+//! cache that differs (item 48's trust model), re-run every claim check
+//! and compare it with the stored verdict, list the open items, write the
+//! report as `audit/<report_hash>.json` and `audit/<report_hash>.html`,
+//! and record `audit.completed`.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -14,14 +17,17 @@ use serde_json::{Map, Value, json};
 use tm_claims::claim::{Content, Kind};
 use tm_formats::canonical;
 use tm_formats::events::{Event, EventType, KnownEvent};
-use tm_formats::id::{EventId, id_of};
+use tm_formats::id::{EventId, VersionHandle, id_of};
 use tm_index::Param;
 use tm_owner_cap::OwnerCap;
 use tm_record::{Finding, FindingKind};
 
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
-use crate::ops::{Core, Locked, files, latest_version, owner, read_version};
+use crate::ops::{
+    Core, Locked, cached_table, file_by_handle, files, latest_version, owner, parse_pinned,
+    pinned_bytes, pinned_version, read_version, spec_on_chain, version_by_handle,
+};
 use crate::read::Flag;
 use crate::read::claims::{claim_rows, current_verdict};
 use crate::read::flags::compute;
@@ -94,9 +100,13 @@ pub struct Report {
     /// What the audit reports as catalog errors (section 9's audit row:
     /// `E2101` for a torn tail the audit's own lock truncated and recorded,
     /// `E2101`, `E2102`, `E2103` for the integrity findings, `E3401` for
-    /// each hash mismatch), one error per finding and per mismatched file,
-    /// so the codes are produced where the row lists them; the report's
-    /// `integrity` and `files` lists carry the same facts.
+    /// each hash mismatch, `E3402` for each cited version whose parse
+    /// cache differed from its pinned bytes, naming the claims citing it),
+    /// one error per finding, per mismatched file, and per differing
+    /// cache, so the codes are produced where the row lists them; the
+    /// report's `integrity` and `files` lists carry the same facts as the
+    /// first two, and the cache finding is reported here alone (item 80:
+    /// the cache is derived, and the audit rewrites it from the bytes).
     pub errors: Vec<FormatError>,
     /// The `audit.completed` event; `None` when verification found a
     /// finding and the audit stopped with its report written and no lock
@@ -192,8 +202,23 @@ fn since_audit(core: &mut Core, since: &Since) -> Result<(String, String)> {
     Ok((candidate, at))
 }
 
-/// Why a re-run verdict differs from the stored one (item 80).
-fn cause(stored: &Value, observed: &Map<String, Value>) -> &'static str {
+/// Why a re-run verdict differs from the stored one (item 80): `cache
+/// differed` when the claim cites a version whose parse cache the audit
+/// found differing from its pinned bytes, else the engine or the checker
+/// when their versions moved, else the data.
+fn cause(
+    stored: &Value,
+    observed: &Map<String, Value>,
+    content: &Content,
+    cache_differed: &BTreeSet<String>,
+) -> &'static str {
+    if content
+        .cited
+        .iter()
+        .any(|v| cache_differed.contains(&v.to_string()))
+    {
+        return "cache differed";
+    }
     let sv = stored.get("versions");
     let ov = observed.get("versions");
     let field =
@@ -276,7 +301,8 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         &at,
         &mut counts,
     )?;
-    let verdicts_json = recheck_verdicts(&mut locked, &mut counts)?;
+    let (cache_errors, cache_differed) = verify_parse_caches(&mut locked)?;
+    let verdicts_json = recheck_verdicts(&mut locked, &mut counts, &cache_differed)?;
 
     // Open items.
     let flags = compute(locked.core)?;
@@ -312,7 +338,8 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
-    let errors = reported_errors(torn_tail, &[], &report["files"]);
+    let mut errors = reported_errors(torn_tail, &[], &report["files"]);
+    errors.extend(cache_errors);
     Ok(Report {
         json: report,
         report_hash,
@@ -528,6 +555,85 @@ fn rehash_files(
     Ok(files_json)
 }
 
+/// Item 48's trust model, part (c): for each cited version whose pinned
+/// bytes are available (its fingerprint and spec read from the chain),
+/// parse the table from the bytes with its spec and compare it with the
+/// parse cache. A cache that differs (in schema or in
+/// any value) or does not read is rewritten from the bytes and reported
+/// under `E3402` with the claims citing the version; an absent cache file
+/// is written without a report. The re-run that follows reads the
+/// bytes-derived cache, so the audit's verdicts come from the bytes.
+/// Returns the errors and the handles of the versions whose cache
+/// differed, for the verdicts' `cause`.
+fn verify_parse_caches(locked: &mut Locked<'_>) -> Result<(Vec<FormatError>, BTreeSet<String>)> {
+    let cited: Vec<(String, Vec<String>)> = {
+        let mut tx = locked.core.tx()?;
+        let rows = tx.query_rows(
+            "SELECT version, ref FROM claim_cites ORDER BY CAST(substr(version, 2) AS INTEGER), \
+             CAST(substr(version, instr(version, '@v') + 2) AS INTEGER), CAST(substr(ref, 2) AS INTEGER)",
+            &[],
+        )?;
+        tx.rollback()?;
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for r in &rows {
+            let (Some(version), Some(claim_ref)) = (r.text(0), r.text(1)) else {
+                continue;
+            };
+            match out.last_mut() {
+                Some((v, refs)) if v == version => refs.push(claim_ref.to_owned()),
+                _ => out.push((version.to_owned(), vec![claim_ref.to_owned()])),
+            }
+        }
+        out
+    };
+    let mut errors = Vec::new();
+    let mut differed = BTreeSet::new();
+    for (version, refs) in cited {
+        let Some(handle) = VersionHandle::parse(&version) else {
+            continue;
+        };
+        let (file, row) = {
+            let mut tx = locked.core.tx()?;
+            let file = file_by_handle(&mut tx, handle.file)?;
+            let row = version_by_handle(&mut tx, &handle)?;
+            tx.rollback()?;
+            (file, row)
+        };
+        let (Some(file), Some(row)) = (file, row) else {
+            continue;
+        };
+        // The fingerprint and the spec are the chain's (section 9's
+        // resolve-by-ID rule; item 80); the index rows found the candidate.
+        let row = pinned_version(locked.core, &row)?;
+        let Some((spec, spec_fp)) = spec_on_chain(locked.core, handle.file)? else {
+            continue;
+        };
+        let env = locked.core.env();
+        let Some(bytes) = pinned_bytes(env, &file.identity, &row)? else {
+            continue;
+        };
+        let cached = cached_table(env, &row, &spec, &spec_fp)?;
+        let cache_path = env.parse_cache().path(&row.fingerprint, &spec_fp);
+        let had_file = cache_path.is_file();
+        let fresh = parse_pinned(env, &file.identity, &row, &bytes, &spec, &spec_fp)?;
+        if had_file && cached.as_ref() != Some(&fresh) {
+            differed.insert(version.clone());
+            errors.push(
+                FormatError::new(
+                    Code::E3402,
+                    format!(
+                        "the parse cache of {version} ({}) differed from the table parsed from its pinned bytes and was rewritten; cited by {}",
+                        file.identity.path,
+                        refs.join(", ")
+                    ),
+                )
+                .with_subject(version),
+            );
+        }
+    }
+    Ok((errors, differed))
+}
+
 /// A known event read from the chain by ID through the index's `events`
 /// table (section 9's resolve-by-ID rule): the index names the candidate,
 /// the chain is the baseline.
@@ -548,7 +654,8 @@ fn chain_event(core: &mut Core, id: &str, what: &str) -> Result<KnownEvent> {
     }
 }
 
-/// Verdicts: every claim's current revision re-checked and compared with
+/// Verdicts: every claim's current revision re-checked, over the tables
+/// `verify_parse_caches` left equal to the pinned bytes, and compared with
 /// the stored verdict on `evidence`, `assertion`, `final_rows_hash`, and
 /// `key_map_hash`. The index finds the candidates (the `claims` row and
 /// the `verdicts` row of its current revision); the baseline is read from
@@ -558,7 +665,11 @@ fn chain_event(core: &mut Core, id: &str, what: &str) -> Result<KnownEvent> {
 /// `claim.revised`, and the kind from the claim's `claim.added`. Returns
 /// the `verdicts` entries of the report (one per change) and counts the
 /// rest.
-fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<Value>> {
+fn recheck_verdicts(
+    locked: &mut Locked<'_>,
+    counts: &mut Counts,
+    cache_differed: &BTreeSet<String>,
+) -> Result<Vec<Value>> {
     let claims = {
         let mut tx = locked.core.tx()?;
         let c = claim_rows(&mut tx)?;
@@ -621,7 +732,7 @@ fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<
                 "revision": row.current_revision,
                 "stored": stored_summary,
                 "observed": observed_summary,
-                "cause": cause(&stored_body, observed),
+                "cause": cause(&stored_body, observed, &content, cache_differed),
             }));
         }
     }
