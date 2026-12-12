@@ -726,11 +726,14 @@ pub fn report_by_handle_or_path(core: &mut Core, text: &str) -> Result<ReportRow
 // ------------------------------------------------------- version contents
 
 /// Rebuild a version from its `file.version_added` event, resolved by ID
-/// through the index (section 9's resolve-by-ID rule).
+/// through the index (section 9's resolve-by-ID rule). The event is bound
+/// to the row that names it: its `version` must be the row's handle, so a
+/// `file_versions.event_id` pointing at another version's real event is
+/// refused rather than read as this version's fingerprint (item 80).
 ///
 /// # Errors
-/// `E2103` when the event is not on the chain; `E1002` for a body that
-/// does not read; `Error::Index`.
+/// `E2103` when the event is not on the chain or is another version's;
+/// `E1002` for a body that does not read; `Error::Index`.
 pub fn read_version(core: &mut Core, row: &VersionRow) -> Result<Version> {
     let mut tx = core.index.begin()?;
     let stored = index::read_event(&mut tx, &core.project.record, &row.event_id)?;
@@ -745,6 +748,15 @@ pub fn read_version(core: &mut Core, row: &VersionRow) -> Result<Version> {
         }
     };
     let mut v = Version::from_added(&body)?;
+    if v.handle != row.handle {
+        return Err(Error::code(
+            Code::E2103,
+            format!(
+                "{} is the file.version_added of {}, but the index's file_versions row of {} names it",
+                row.event_id, v.handle, row.handle
+            ),
+        ));
+    }
     v.kept = row.kept();
     Ok(v)
 }
@@ -767,12 +779,15 @@ pub fn pinned_version(core: &mut Core, row: &VersionRow) -> Result<VersionRow> {
 /// A file's parse spec and its fingerprint read from the chain: the
 /// index's `parse_specs` row names the `file.parse_spec_set`, and the
 /// event's body is the spec (section 9's resolve-by-ID rule; item 80), so
-/// a forged `parse_specs` row changes no check and no cache key.
+/// a forged `parse_specs` spec changes no check and no cache key. The
+/// event is bound to the file asked for: its `file` must be `file`, so a
+/// `parse_specs.event_id` pointing at another file's real event is refused
+/// rather than read as this file's spec.
 ///
 /// # Errors
-/// `E2103` when the event is not on the chain or is not a
-/// `file.parse_spec_set`; `E3105` for a spec that does not read;
-/// `Error::Index`.
+/// `E2103` when the event is not on the chain, is not a
+/// `file.parse_spec_set`, or is another file's; `E3105` for a spec that
+/// does not read; `Error::Index`.
 pub fn spec_on_chain(core: &mut Core, file: FileHandle) -> Result<Option<(ParseSpec, EventId)>> {
     let mut tx = core.index.begin()?;
     let rows = tx.query_rows(
@@ -796,6 +811,17 @@ pub fn spec_on_chain(core: &mut Core, file: FileHandle) -> Result<Option<(ParseS
             ));
         }
     };
+    if body.get("file").and_then(Value::as_str) != Some(file.to_string().as_str()) {
+        return Err(Error::code(
+            Code::E2103,
+            format!(
+                "{event_id} is the file.parse_spec_set of {}, but the index's parse_specs row of {file} names it",
+                body.get("file")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no file")
+            ),
+        ));
+    }
     let spec = ParseSpec::from_json(body.get("spec").unwrap_or(&Value::Null))?;
     let fp = body
         .get("spec_fingerprint")

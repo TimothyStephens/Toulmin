@@ -795,6 +795,73 @@ fn forged_cited_fingerprint_and_spec_rows_do_not_change_the_audit_result() {
     let _ = real_spec;
 }
 
+/// Item 80's binding of each chain event to the row that names it (review
+/// m1, 2026-12-12): a `parse_specs.event_id` or `file_versions.event_id`
+/// pointing at another file's real event is `E2103`, from the audit and
+/// from a claim check, rather than read as this file's spec or
+/// fingerprint. Two halves on fresh fixtures: F1's `parse_specs` row made
+/// to name F2's `file.parse_spec_set`, and F1@v1's `file_versions` row
+/// made to name F2@v1's `file.version_added`.
+#[test]
+fn a_file_versions_or_parse_specs_event_id_naming_another_files_event_is_e2103() {
+    fn rebind(fx: &mut Fx, update: &str, what: &str) {
+        let mut tx = fx.core.tx().unwrap();
+        let n = tx.execute(update, &[]).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(n, 1, "looked for one {what} row rebound; got {n}");
+    }
+    fn expect_e2103(fx: &mut Fx, what: &str) {
+        match audit::audit(&mut fx.core, &fx.cap, &Args::default()) {
+            Ok(r) => panic!(
+                "{what}: looked for E2103 from the audit; got a report with {} changed verdicts, {} mismatches, and errors {:?}",
+                r.counts.verdicts_changed, r.counts.mismatches, r.errors
+            ),
+            Err(e) => assert_eq!(
+                e.catalog_code(),
+                Some(Code::E2103),
+                "{what}: looked for E2103 from the audit, the event being another file's; got {e}"
+            ),
+        }
+        match tm_core::ops::claim_check::recheck(
+            &mut fx.core,
+            &fx.cap,
+            ClaimRef::parse("C1").unwrap(),
+        ) {
+            Ok(r) => panic!(
+                "{what}: looked for E2103 from the re-check of C1 (it cites F1@v1); got a verdict {:?}",
+                r.checked.event.body()
+            ),
+            Err(e) => assert_eq!(
+                e.catalog_code(),
+                Some(Code::E2103),
+                "{what}: looked for E2103 from the re-check of C1, the event being another file's; got {e}"
+            ),
+        }
+    }
+
+    let mut fx = Fx::with_claims();
+    rebind(
+        &mut fx,
+        "UPDATE parse_specs SET event_id = (SELECT event_id FROM parse_specs WHERE file = 'F2') WHERE file = 'F1'",
+        "parse_specs",
+    );
+    expect_e2103(
+        &mut fx,
+        "F1's parse_specs row naming F2's file.parse_spec_set",
+    );
+
+    let mut fx = Fx::with_claims();
+    rebind(
+        &mut fx,
+        "UPDATE file_versions SET event_id = (SELECT event_id FROM file_versions WHERE version = 'F2@v1') WHERE version = 'F1@v1'",
+        "file_versions",
+    );
+    expect_e2103(
+        &mut fx,
+        "F1@v1's file_versions row naming F2@v1's file.version_added",
+    );
+}
+
 /// Item 80's `--since` confirmation (re-audit r1; owner ruling,
 /// 2026-12-09): the index finds the candidate and the chain confirms it.
 /// An `audits` row forged for an ID that is on no chain is refused with
