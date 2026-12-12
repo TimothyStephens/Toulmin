@@ -2601,3 +2601,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review n4 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-12 P8 (p8-cache) n6: a conformance envelope case holds a `claim.checked` with `observed` `null`
+
+**What.** No case under `conformance/formats/envelope/` held the valid 11.16 form part 2 added, an assertion `{"outcome":"not_checkable","observed":null,"expected":...}`; the only `observed` case was `bare_observed.invalid`. `claim.checked.observed_null.valid.json` is the `claim.checked.valid` line with that assertion, `steps` `[]`, `final_rows_hash`, `key_map`, and `key_map_hash` `null`, `sql` `""`, `error` `null`, and `versions.parse_specs` `{}`, the body `not_checkable_members` writes; its line and ID were produced by the Python reference (`ids.line_of`) and it is accepted by `tm-formats`' conformance test and by `reference/formats/test_formats.py`. New case only; no existing case changed, and `conformance/checker/` is untouched.
+
+**Why.** Review n6 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
