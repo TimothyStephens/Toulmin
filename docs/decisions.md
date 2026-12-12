@@ -2577,3 +2577,11 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review n3 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
 
 **Unverified in the sandbox.** The scenario links DuckDB.
+
+## 2026-12-12 P8 (p8-cache) m2: the audit's cache check takes its cited versions from the claims' content on the chain, not from `claim_cites`
+
+**What.** Item 80 and section 9's audit row were edited first (218625b). `verify_parse_caches` took its version set and the citing refs from the index's `claim_cites`, while the re-run's tables came from each claim's content read from the chain, so a `claim_cites` row deleted, or absent after a fold that skipped it, left that version's cache unverified and `check` then read it as it was. `audit.rs` now resolves the re-run's candidates once (`rerun_candidates`: the `claims` row and the `verdicts` row of its current revision find the candidate; the stored verdict, the revision's content, and the kind are read from the chain, with the `E2103` revision check as before) and hands the list to both `verify_parse_caches`, whose set is the union of each claim's `content.cited` with the refs collected per version, and `recheck_verdicts`, so the two passes see one set and item 80's "the audit's verdicts come from the bytes" rests on no index row. The chain reads for the claims now happen before the cache check rather than during the re-run, so an `E2103` from a forged `verdicts` row surfaces before any cache is compared. `rehash_files`' `dependents` list still comes from `claim_cites`; the design says so (item 80: a deleted row under-reports `files[].dependents`). The scenario `a_claim_cites_row_removed_from_the_index_removes_no_version_from_the_audits_cache_check` deletes the six `claim_cites` rows of F1@v1, alters its cache at the right schema, and asserts the audit's `E3402` naming F1@v1 and C1 to C6, no verdict change, and the cache rewritten from the bytes.
+
+**Why.** Review m2 (`reviews/2026-12-12-p8-cache.md`); owner ruling 3 of 2026-12-12.
+
+**Unverified in the sandbox.** The scenario links DuckDB.

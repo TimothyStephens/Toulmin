@@ -862,6 +862,82 @@ fn a_file_versions_or_parse_specs_event_id_naming_another_files_event_is_e2103()
     );
 }
 
+/// Item 80 (review m2, 2026-12-12): the audit's parse-cache check takes
+/// its set of cited versions from each claim's content on the chain, as
+/// the re-run reads it, not from `claim_cites`. With every `claim_cites`
+/// row of `F1@v1` deleted and its cache altered at the right schema, the
+/// audit still reports `E3402` naming the version and the six citing
+/// claims, rewrites the cache from the bytes, and changes no verdict (the
+/// stored verdicts came from the bytes, and so do the audit's).
+#[test]
+fn a_claim_cites_row_removed_from_the_index_removes_no_version_from_the_audits_cache_check() {
+    let mut fx = Fx::with_claims();
+    {
+        let mut tx = fx.core.tx().unwrap();
+        let n = tx
+            .execute("DELETE FROM claim_cites WHERE version = 'F1@v1'", &[])
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            n, 6,
+            "looked for the six claim_cites rows of F1@v1 deleted; got {n}"
+        );
+    }
+    let (row, spec_fp, path) = parse_cache_of(&mut fx, "F1@v1");
+    let cache = fx.core.parse_cache();
+    let true_batch = cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap();
+    cache
+        .store(
+            &row.fingerprint,
+            &spec_fp,
+            &with_g10_fold_change(&true_batch, -250),
+        )
+        .unwrap();
+    let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+        panic!("looked for the audit to complete with F1@v1's claim_cites rows gone; got {e}")
+    });
+    let found: Vec<&tm_core::FormatError> = report
+        .errors
+        .iter()
+        .filter(|e| e.code == Code::E3402)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "looked for one E3402 on F1@v1 with no claim_cites row naming it (the set comes from the claims' content on the chain); got {:?}",
+        report.errors
+    );
+    assert_eq!(
+        found[0].subject.as_deref(),
+        Some("F1@v1"),
+        "the E3402 names the version; got {:?}",
+        found[0]
+    );
+    for r in ["C1", "C2", "C3", "C4", "C5", "C6"] {
+        assert!(
+            found[0].message.contains(r),
+            "the E3402 names the citing claims from the chain's content ({r} among them), not from claim_cites; got {}",
+            found[0].message
+        );
+    }
+    assert_eq!(
+        (
+            report.counts.verdicts_rerun,
+            report.counts.verdicts_changed,
+            &report.json["verdicts"]
+        ),
+        (10, 0, &json!([])),
+        "looked for every claim re-run over the bytes and no verdict change; got {}",
+        report.json["verdicts"]
+    );
+    assert_eq!(
+        g10_fold_change(&cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap()),
+        -240,
+        "looked for the cache at {} rewritten from the pinned bytes",
+        path.display()
+    );
+}
+
 /// Item 80's `--since` confirmation (re-audit r1; owner ruling,
 /// 2026-12-09): the index finds the candidate and the chain confirms it.
 /// An `audits` row forged for an ID that is on no chain is refused with
