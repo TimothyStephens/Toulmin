@@ -3,9 +3,10 @@
 //! edit as `changed outside a run` (6.2, CUJ 7), rescan the spans, and
 //! list the open flags with their next commands.
 
+use arrow::array::RecordBatch;
 use serde_json::{Value, json};
 use tm_files::{Origin, Version};
-use tm_formats::id::{EventId, FileHandle, VersionHandle};
+use tm_formats::id::{EventId, VersionHandle};
 use tm_fsfacts::needs_rehash::{Context, Decision, decide};
 use tm_fsfacts::racy::{Marker, is_racy};
 use tm_fsfacts::snapshot::Snapshot;
@@ -14,10 +15,13 @@ use tm_owner_cap::OwnerCap;
 use crate::ops::file_register::candidate;
 use crate::ops::read_in::ReadIn;
 use crate::ops::report_check::rescan;
-use crate::ops::{Core, FileRow, Locked, files, latest_version, owner, read_version, spec_of};
+use crate::ops::{
+    Core, FileRow, Locked, files, kept_bytes, latest_version, owner, read_version, spec_on_chain,
+    table_of,
+};
 use crate::read::Flag;
 use crate::read::flags::compute;
-use crate::{Result, stat_cache};
+use crate::{Error, Result, stat_cache};
 
 /// What the disk scan found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -117,34 +121,56 @@ fn look(
     )
 }
 
+/// A table for the second equivalence: `None` when it does not parse under
+/// the spec (the equivalence then does not hold, as before); any other
+/// failure propagates.
+fn parsed(table: Result<RecordBatch>) -> Result<Option<RecordBatch>> {
+    match table {
+        Ok(batch) => Ok(Some(batch)),
+        Err(Error::Files(_) | Error::Format(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The `changed outside a run` version for a candidate that differs from
-/// the latest version, with the three equivalences (item 45).
+/// the latest version, with the three equivalences (item 45). The second,
+/// same table by key, is decided only from the previous version's pinned
+/// bytes (item 48 (d); owner ruling B, 2026-12-12): the disk holds the
+/// candidate, which differs, so those bytes are the kept object or
+/// nowhere, and the cached table is checked against the spec at load like
+/// every other reader (`table_of`). Without them the version is
+/// `content_changed` and 5.6's `evidence moved` flag follows.
 fn hand_edit(
     locked: &mut Locked<'_>,
-    file: FileHandle,
+    f: &FileRow,
     previous: &super::VersionRow,
     cand: &tm_files::Candidate,
     abs: &std::path::Path,
 ) -> Result<Option<(Version, tm_formats::events::KnownEvent)>> {
+    let file = f.identity.file;
     let prev = read_version(locked.core, previous)?;
     if prev.fingerprint == cand.fingerprint {
         return Ok(None);
     }
-    // The second equivalence needs both tables parsed under the spec.
     let mut tables = None;
-    if cand.manifest.is_none() {
-        let mut tx = locked.core.tx()?;
-        let spec = spec_of(&mut tx, file)?;
-        tx.rollback()?;
-        if let Some((spec, spec_fp)) = spec {
-            let cache = locked.core.parse_cache();
-            if let Some(prev_batch) = cache.load(&previous.fingerprint, &spec_fp)?
-                && let Ok(new_batch) =
-                    tm_files::parse::parse(abs, &spec, &locked.core.engine_settings())
-            {
-                cache.store(&cand.fingerprint, &spec_fp, &new_batch)?;
-                tables = Some((prev_batch, new_batch, spec));
-            }
+    if cand.manifest.is_none()
+        && let Some((spec, spec_fp)) = spec_on_chain(locked.core, file)?
+    {
+        let pinned = super::VersionRow {
+            fingerprint: prev.fingerprint.clone(),
+            ..previous.clone()
+        };
+        let env = locked.core.env();
+        if let Some(bytes) = kept_bytes(env, &pinned)
+            && let Some(prev_batch) =
+                parsed(table_of(env, &f.identity, &pinned, &bytes, &spec, &spec_fp))?
+            && let Some(new_batch) = parsed(
+                tm_files::parse::parse(abs, &spec, &env.engine_settings()).map_err(Error::from),
+            )?
+        {
+            env.parse_cache()
+                .store(&cand.fingerprint, &spec_fp, &new_batch)?;
+            tables = Some((prev_batch, new_batch, spec));
         }
     }
     let eq =
@@ -210,7 +236,7 @@ pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Res
             Found::Hashed(cand) => {
                 scan.hashed += 1;
                 let abs = locked.core.project.abs(&f.identity.path);
-                match hand_edit(&mut locked, f.identity.file, &latest, &cand, &abs)? {
+                match hand_edit(&mut locked, f, &latest, &cand, &abs)? {
                     Some((v, ev)) => {
                         scan.new_versions.push(v.handle);
                         cache_writes.push((

@@ -481,6 +481,142 @@ fn status_reads_in_scans_and_lists_flags() {
     );
 }
 
+/// The data rows of a TSV in reverse order under the same header: the
+/// same table by key with different bytes (item 45's second equivalence).
+fn re_sorted(text: &str) -> String {
+    let mut lines = text.lines();
+    let header = lines.next().unwrap();
+    let mut rows: Vec<&str> = lines.collect();
+    rows.reverse();
+    let mut out = format!("{header}\n");
+    for r in rows {
+        out.push_str(r);
+        out.push('\n');
+    }
+    assert_ne!(out, text, "the re-sort changed the bytes");
+    out
+}
+
+/// `file show`'s entry for one version.
+fn version_entry(p: &Project, file: &str, version: &str) -> Value {
+    let show = p.json(&["file", "show", file]);
+    show["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["version"] == version)
+        .cloned()
+        .unwrap_or_else(|| panic!("looked for {version} among {file}'s versions; got {show}"))
+}
+
+/// The `evidence moved` flags `status --flags` lists, by subject.
+fn evidence_moved_subjects(p: &Project) -> Vec<String> {
+    let flags = p.json(&["status", "--flags", "--name", "evidence moved"]);
+    flags
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["subject"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Item 48 (d) and 5.6's `evidence moved` row (owner ruling B,
+/// 2026-12-12): a kept table re-sorted in place is the same table by key,
+/// decided from its kept bytes, so the new version is `metadata_only` and
+/// no citing claim is flagged.
+#[test]
+fn a_re_sorted_kept_table_is_versioned_metadata_only_and_flags_no_citing_claim() {
+    let p = Project::fixture();
+    p.ok(&["file", "keep", "F1@v1"]);
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&text)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "looked for de.tsv's re-sort versioned as F1@v2 changed outside a run; got {v}"
+    );
+    let v2 = version_entry(&p, "F1", "F1@v2");
+    assert_eq!(
+        v2["content_label"], "metadata_only",
+        "looked for F1@v2 labeled metadata_only (the same table by key, decided from F1@v1's kept bytes); got {v2}"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        moved.is_empty(),
+        "looked for no evidence moved flag: a metadata_only version is the version it equals (5.6); got {moved:?}"
+    );
+}
+
+/// The same edit of a table that was never kept: the previous version's
+/// pinned bytes are gone (the disk holds the new bytes), so the second
+/// equivalence is not decided, the parse cache alone never decides it, the
+/// version is `content_changed`, and every citing claim is flagged
+/// `evidence moved` (item 48 (d); 5.6).
+#[test]
+fn a_re_sorted_unkept_table_is_content_changed_and_flags_the_citing_claims() {
+    let p = Project::fixture();
+    let cache = cache_file(&p, "de.tsv");
+    let cache_bytes = std::fs::read(&cache).unwrap();
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&text)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "looked for de.tsv's re-sort versioned as F1@v2; got {v}"
+    );
+    let v2 = version_entry(&p, "F1", "F1@v2");
+    assert_eq!(
+        v2["content_label"], "content_changed",
+        "looked for F1@v2 labeled content_changed: F1@v1's bytes are not kept, so the cache alone may not decide the equivalence; got {v2}"
+    );
+    let mut moved = evidence_moved_subjects(&p);
+    moved.sort();
+    moved.dedup();
+    assert_eq!(
+        moved,
+        vec!["C1", "C2", "C3", "C4", "C5", "C6"],
+        "looked for evidence moved on every claim citing F1@v1 (a newer version exists); got {moved:?}"
+    );
+    assert_eq!(
+        std::fs::read(&cache).unwrap(),
+        cache_bytes,
+        "looked for F1@v1's cache file untouched: nothing read it while its pinned bytes are unavailable"
+    );
+}
+
+/// Item 48 (a) on the hand-edit path: a cache file of another schema under
+/// the previous version is a miss, re-parsed from the kept bytes and
+/// rewritten, never an `E3102` or a Parquet error out of `tm status`; the
+/// label is the one the bytes give.
+#[test]
+fn a_parse_cache_of_another_schema_on_the_hand_edit_path_is_a_miss_reparsed_from_the_kept_bytes() {
+    let p = Project::fixture();
+    p.ok(&["file", "keep", "F1@v1"]);
+    let de = cache_file(&p, "de.tsv");
+    let samples_bytes = std::fs::read(cache_file(&p, "samples.tsv")).unwrap();
+    std::fs::write(&de, &samples_bytes).unwrap();
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&text)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "looked for tm status to version the re-sort (no E3102, no Parquet error) with F1@v1's cache holding samples.tsv's table; got {v}"
+    );
+    let v2 = version_entry(&p, "F1", "F1@v2");
+    assert_eq!(
+        v2["content_label"], "metadata_only",
+        "looked for the label decided from F1@v1's kept bytes after its cache was a miss; got {v2}"
+    );
+    assert_ne!(
+        std::fs::read(&de).unwrap(),
+        samples_bytes,
+        "looked for F1@v1's cache file rewritten from the kept bytes; it still holds samples.tsv's table"
+    );
+}
+
 // ------------------------------------------------------------------ file
 
 #[test]
