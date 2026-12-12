@@ -25,7 +25,7 @@ use tm_record::{Finding, FindingKind};
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
 use crate::ops::{
-    Core, Locked, cached_table, file_by_handle, files, latest_version, owner, parse_pinned,
+    Core, Locked, cached_table, file_by_handle, files, latest_version, owner, parse_pinned_table,
     pinned_bytes, pinned_version, read_version, spec_on_chain, version_by_handle,
 };
 use crate::read::Flag;
@@ -561,7 +561,8 @@ fn rehash_files(
 /// parse cache. A cache that differs (in schema or in
 /// any value) or does not read is rewritten from the bytes and reported
 /// under `E3402` with the claims citing the version; an absent cache file
-/// is written without a report. The re-run that follows reads the
+/// is written without a report; a cache equal to the bytes is left as it
+/// is. The re-run that follows reads the
 /// bytes-derived cache, so the audit's verdicts come from the bytes.
 /// Returns the errors and the handles of the versions whose cache
 /// differed, for the verdicts' `cause`.
@@ -615,8 +616,13 @@ fn verify_parse_caches(locked: &mut Locked<'_>) -> Result<(Vec<FormatError>, BTr
         let cached = cached_table(env, &row, &spec, &spec_fp)?;
         let cache_path = env.parse_cache().path(&row.fingerprint, &spec_fp);
         let had_file = cache_path.is_file();
-        let fresh = parse_pinned(env, &file.identity, &row, &bytes, &spec, &spec_fp)?;
-        if had_file && cached.as_ref() != Some(&fresh) {
+        let fresh = parse_pinned_table(env, &file.identity, &bytes, &spec)?;
+        let equal = cached.as_ref() == Some(&fresh);
+        if !equal {
+            env.parse_cache()
+                .store(&row.fingerprint, &spec_fp, &fresh)?;
+        }
+        if had_file && !equal {
             differed.insert(version.clone());
             errors.push(
                 FormatError::new(

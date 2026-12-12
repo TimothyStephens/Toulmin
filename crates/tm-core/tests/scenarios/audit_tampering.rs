@@ -1195,12 +1195,19 @@ fn a_parse_cache_with_an_altered_value_is_reported_under_e3402_and_the_verdicts_
         -240,
         "looked for the cache file rewritten from the pinned bytes after the audit"
     );
+    let written_at = std::fs::metadata(&path).unwrap().modified().unwrap();
     let again = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert!(
         e3402(&again).is_empty() && again.counts.verdicts_changed == 0,
         "looked for a clean second audit once the cache equals the bytes; got {:?} and {:?}",
         again.errors,
         again.counts
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        written_at,
+        "looked for the cache file at {} left as it was by an audit that found it equal to the bytes (item 80: rewritten only when it differs); its modification time moved",
+        path.display()
     );
 
     // Second half: the cache altered before the claims are added, so the

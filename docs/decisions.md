@@ -2569,3 +2569,11 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review m1 (`reviews/2026-12-12-p8-cache.md`); owner ruling 2 of 2026-12-12: narrow the sentence to what is true and add the binding checks.
 
 **Unverified in the sandbox.** The scenario links DuckDB.
+
+## 2026-12-12 P8 (p8-cache) n3: `tm audit` rewrites a cache file only when it differs
+
+**What.** `verify_parse_caches` called `parse_pinned`, which stores the batch unconditionally, so every cache file was rewritten on every audit while item 80 says a cache "that differs ... is rewritten" and "a cache file that is absent is written". `parse_pinned_table` (`ops/mod.rs`) now parses without storing; `parse_pinned` is that plus the store, for `table_of`'s miss; and the audit stores only when the file was absent or the batch differs. The altered-value scenario asserts that the second audit, which finds the cache equal to the bytes, leaves the file's modification time where the first audit's rewrite put it.
+
+**Why.** Review n3 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
+
+**Unverified in the sandbox.** The scenario links DuckDB.

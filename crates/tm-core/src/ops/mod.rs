@@ -983,11 +983,27 @@ pub fn cached_table(
     }
 }
 
+/// Parse a version's pinned table from its located bytes (item 48),
+/// without touching the cache.
+///
+/// # Errors
+/// The parser's codes; as [`bytes_file`].
+pub fn parse_pinned_table(
+    env: Env<'_>,
+    identity: &Identity,
+    bytes: &Bytes,
+    spec: &ParseSpec,
+) -> Result<RecordBatch> {
+    let scratch = env.project.parse_cache_dir().join("scratch");
+    let path = bytes_file(env, identity, bytes, &scratch)?;
+    Ok(tm_files::parse::parse(&path, spec, &env.engine_settings())?)
+}
+
 /// Parse a version's pinned table from its located bytes and store it in
 /// the cache (item 48).
 ///
 /// # Errors
-/// The parser's codes; as [`bytes_file`]; the cache's write errors.
+/// As [`parse_pinned_table`]; the cache's write errors.
 pub fn parse_pinned(
     env: Env<'_>,
     identity: &Identity,
@@ -996,9 +1012,7 @@ pub fn parse_pinned(
     spec: &ParseSpec,
     spec_fp: &EventId,
 ) -> Result<RecordBatch> {
-    let scratch = env.project.parse_cache_dir().join("scratch");
-    let path = bytes_file(env, identity, bytes, &scratch)?;
-    let batch = tm_files::parse::parse(&path, spec, &env.engine_settings())?;
+    let batch = parse_pinned_table(env, identity, bytes, spec)?;
     env.parse_cache().store(&row.fingerprint, spec_fp, &batch)?;
     Ok(batch)
 }
