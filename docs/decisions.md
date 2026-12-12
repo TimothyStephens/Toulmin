@@ -2585,3 +2585,11 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Review m2 (`reviews/2026-12-12-p8-cache.md`); owner ruling 3 of 2026-12-12.
 
 **Unverified in the sandbox.** The scenario links DuckDB.
+
+## 2026-12-12 P8 (p8-cache) m3: the Error codes row's exemptions are one bracketed list, parsed exactly, and a stale exemption fails the test
+
+**What.** The Error codes row was edited first (1c58812). `error_codes.rs` read the exempt codes from the row "up to the end of that sentence" by `split('.')`, and the sentence's first period was inside "7.3", so the parser took "`E5001`, which 7" and exempted `E5001` alone, the intended result by accident; a rewording that moved the "7.3" would have exempted the `E3102` and `E3402` the same sentence names, silently. The row now reads "Not produced by any test: [`E5001`]." followed by prose it says is never parsed, and the test parses exactly the bracketed list after that marker: it fails when the marker or the closing bracket is missing (an empty `[]` is how the row exempts nothing), when an entry is not a backticked `E<nnnn>` code, when a named code is not a gate A catalog code (as before), and now when a named code is in the log, since a test produces it and the exemption is stale. What the test refuses that it accepted before: a row with no exemption list at all (before, an empty set), an unclosed or malformed list, and an exemption for a code the suites produced.
+
+**Why.** Review m3 (`reviews/2026-12-12-p8-cache.md`); owner ruling 4 of 2026-12-12.
+
+**Unverified in the sandbox.** Both tests are in `tm-cli`'s `error_codes` binary, which links DuckDB. The ignored diff needs a `TM_ERROR_LOG` the suites write and is CI's; the new `the_error_codes_row_names_a_parsable_exemption_list_of_gate_a_codes` runs in the workspace suite without the log, so a malformed list fails there first.

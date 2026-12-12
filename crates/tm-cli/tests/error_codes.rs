@@ -4,8 +4,9 @@
 //! codes unproduced), every gate A code of the catalog appears in that
 //! file; a code never produced fails the test. This file holds no list of
 //! its own: the codes the Error codes row names as not produced by any
-//! test, each with its reason, are read from that row of the design text,
-//! and a named code that is not a gate A catalog code fails the test.
+//! test are read from that row's bracketed list, which must be present;
+//! a named code that is not a gate A catalog code, or that a test did
+//! produce, fails the test.
 //!
 //! The diff is not part of the workspace run (owner ruling, 2026-12-04):
 //! `cargo test --workspace` runs the test binaries in package order and
@@ -23,8 +24,12 @@ use std::path::Path;
 
 use tm_core::Code;
 
-/// The codes the Verification Plan's Error codes row names after
-/// "Not produced by any test:", up to the end of that sentence.
+/// The codes the Verification Plan's Error codes row names in the
+/// bracketed list after "Not produced by any test:", parsed exactly: the
+/// list is required (an empty `[]` exempts nothing), it is closed by `]`,
+/// and every entry is a backticked `E<nnnn>` code; anything else fails
+/// the test, so a rewording of the row's prose can neither widen nor
+/// silently drop the exemptions.
 fn named_as_not_produced() -> BTreeSet<String> {
     let design =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/toulmin_v1_design.md");
@@ -34,18 +39,53 @@ fn named_as_not_produced() -> BTreeSet<String> {
         .lines()
         .find(|l| l.starts_with("| Error codes |"))
         .expect("the Verification Plan's Error codes row");
-    let marker = "Not produced by any test:";
-    let Some(at) = row.find(marker) else {
+    let marker = "Not produced by any test: [";
+    let at = row.find(marker).unwrap_or_else(|| {
+        panic!(
+            "looked for the exemption list `{marker}...]` in the Error codes row; the row has none (an empty list `[]` is how the row exempts nothing)"
+        )
+    });
+    let rest = &row[at + marker.len()..];
+    let end = rest.find(']').unwrap_or_else(|| {
+        panic!("looked for the `]` closing the Error codes row's exemption list; got {rest:?}")
+    });
+    let list = rest[..end].trim();
+    if list.is_empty() {
         return BTreeSet::new();
-    };
-    let sentence = row[at + marker.len()..].split('.').next().unwrap_or("");
-    sentence
-        .split('`')
-        .filter(|t| {
-            t.len() == 5 && t.starts_with('E') && t[1..].bytes().all(|b| b.is_ascii_digit())
+    }
+    list.split(',')
+        .map(|entry| {
+            let code = entry.trim().trim_matches('`');
+            assert!(
+                code.len() == 5
+                    && code.starts_with('E')
+                    && code[1..].bytes().all(|b| b.is_ascii_digit())
+                    && entry.trim().starts_with('`')
+                    && entry.trim().ends_with('`'),
+                "looked for a backticked `E<nnnn>` code in the Error codes row's exemption list; got {entry:?} in [{list}]"
+            );
+            code.to_owned()
         })
-        .map(str::to_owned)
         .collect()
+}
+
+/// The row's exemption list parses on its own, without the log: every
+/// named code is a gate A catalog code. Runs in the workspace suite, so a
+/// malformed list fails before CI's ignored diff does.
+#[test]
+fn the_error_codes_row_names_a_parsable_exemption_list_of_gate_a_codes() {
+    let named = named_as_not_produced();
+    let gate_a: Vec<&str> = Code::ALL
+        .iter()
+        .filter(|c| c.gate() == tm_core::Gate::A)
+        .map(|c| c.as_str())
+        .collect();
+    for n in &named {
+        assert!(
+            gate_a.contains(&n.as_str()),
+            "the Error codes row names {n} as not produced by any test, but it is not a gate A catalog code; named {named:?}"
+        );
+    }
 }
 
 #[test]
@@ -82,6 +122,11 @@ fn every_gate_a_code_was_produced() {
         assert!(
             gate_a.contains(&n.as_str()),
             "the Error codes row names {n} as not produced by any test, but it is not a gate A catalog code; named {named:?}"
+        );
+        assert!(
+            !produced.contains(n.as_str()),
+            "the Error codes row names {n} as not produced by any test, but the log at {} holds it: a test produces it now, so the exemption is stale and comes out of the row's list; named {named:?}",
+            path.to_string_lossy()
         );
     }
     let missing: Vec<&str> = gate_a
