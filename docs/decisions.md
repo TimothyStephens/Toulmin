@@ -2535,3 +2535,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 - **B. The second equivalence is decided only from pinned bytes.** `tm status`'s hand-edit path (review M1) decides whether a new version is the same table by key, and so `metadata_only`, only when the previous version's pinned bytes are available (kept, or on disk and matching the chain's fingerprint), parsed from those bytes under the parse spec and checked against it like every other reader (item 48 (a)); the parse cache alone never decides it. When the bytes are unavailable no label is written (the version is `content_changed`) and 5.6's `evidence moved` flag is raised as for any other new version. Built on this branch as M1 (the entry below).
 
 **Why.** Owner rulings of 2026-12-12 on the two questions the review left to the owner (its verdict and item 4; M1's second half). For A, D4 via 7.1 is the design's own answer and the acceptance exercise is the reason to decide now. For B, 5.6's `evidence moved` row and section 8 rule 2 suppress the flag for a `metadata_only` version, so a label resting on the cache alone would let a cache with altered values hide a content change from the citing claims (the review's M1), the one thing item 48 (b) says the cache may never do.
+
+## 2026-12-12 P8 (p8-cache) n1: 5.3's parse-cache row says "no verdict of holds or fails is recorded"
+
+**What.** The row said "no verdict is recorded and no table is served unless the pinned bytes are available". A `claim.checked` with the assertion `not_checkable` is a recorded verdict (the glossary: holds, fails, not checkable, or error), and 7.2 says that is what is recorded when the bytes are unavailable. The row now says "no verdict of holds or fails is recorded". Design only.
+
+**Why.** Review n1 (`reviews/2026-12-12-p8-cache.md`); owner ruling of 2026-12-12 on the six Nits.
