@@ -320,7 +320,11 @@ table edited by hand is reported by name (and the command exits 4 when
 the chain's integrity failed). A table edited or deleted by hand whose
 version was not kept also moves every assertion checked over it to
 `not checkable`: its pinned bytes are gone, and the audit never takes a
-verdict from the parse cache alone. With the bytes still there, the audit
+verdict from the parse cache alone. `tm file keep F1@v1` before the edit
+prevents that: a kept version's bytes stay in the record, every check
+runs over them, and an edit that changes only the bytes (a re-sort in
+place) is labeled `metadata only` and flags no claim. With the bytes
+still there, the audit
 parses each cited table from them, compares the result with the parse
 cache, and reports a cache that differs under `E3402` after rewriting
 it. The report is written as `audit.json` and `audit.html` under the
@@ -338,6 +342,14 @@ tm file removable F3
 tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
+
+Until a version is kept, its bytes live only in your working copy. Edit
+or delete the file and every claim citing that version loses its
+assertion check (`not checkable`, since nothing holds the table the
+check ran over) and carries the `evidence moved` flag until you restore
+the bytes or supersede the claim with one citing the new version; a
+`cells` citation's evidence check goes `not checkable` too. A kept version keeps
+both checks running whatever happens to the file.
 
 Settings are recorded as events, so every reader sees them:
 

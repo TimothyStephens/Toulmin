@@ -159,7 +159,12 @@ fixture so the view has something to show.
   does not hold is listed first wherever the two are summarized. The
   assertion is `not checkable` when the cited table's pinned bytes are
   gone: the file was edited or deleted and the version was not kept, so
-  nothing can run the check (`tm file keep` keeps a version's bytes).
+  nothing can run the check; the page says so beside the word and names
+  `tm file keep`, which keeps a version's bytes. Such a claim also
+  carries the `evidence moved` flag, and a `cells` citation's evidence
+  check is `not checkable` as well; restoring the bytes, or superseding
+  the claim with one citing the new version, clears the flag, and
+  keeping the version before the edit prevents all of it.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's
