@@ -2244,10 +2244,11 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
         "the Evidence section names the refusal (11.20); page opens: {}",
         excerpt(&page)
     );
-    let reason = "the cited table&#x27;s pinned bytes are unavailable; `tm file keep` keeps a version&#x27;s bytes";
+    // The reason stands beside the word, in the template's escaped form.
+    let beside = "<span class=\"verdict assertion not-checkable\">not checkable</span> <span class=\"muted\">the cited table&#39;s pinned bytes are unavailable; `tm file keep` keeps a version&#39;s bytes</span>";
     assert!(
-        page.contains(reason) || page.contains(&reason.replace("&#x27;", "'")),
-        "looked for the reason beside the not-checkable assertion, naming tm file keep (11.20, review n4); page opens: {}",
+        page.contains(beside),
+        "looked for the reason beside the not-checkable assertion, naming tm file keep (11.20, review n4): {beside}; page opens: {}",
         excerpt(&page)
     );
     let text = p.ok(&["claim", "check", "C1"]);
