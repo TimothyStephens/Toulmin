@@ -2627,3 +2627,11 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **What.** Item 80 and section 9's `audit` row said "a forgery there moves a result to `not_checkable`, `E3203`, or `E2103`, never to clean" and then gave two examples that contradict it: a `verdicts` row deleted skips the claim (`rerun_candidates` continues past a claim with no current verdict, so it is counted in neither `verdicts_rerun` nor `verdicts_changed`), and a `claim_cites` row deleted under-reports `files[].dependents`; for that item the report reads as clean. Both now say that a forged value moves a result to `not_checkable`, `E3203`, or `E2103`, never to clean, and that a deleted candidate row drops its item from the audit silently, with the two examples and the counts, the p8-cli re-audit's standing observation. Design only; the m1 entry of 2026-12-12 above carries the old sentence.
 
 **Why.** Re-audit n8 (`reviews/2026-12-12-p8-cache-reaudit.md`).
+
+## 2026-12-14 P8 (p8-cache) n9: on the hand-edit path only a table that does not parse under the spec gives no second equivalence; every other error propagates out of `tm status`
+
+**What.** `ops/status.rs`'s `parsed` treated `Error::Files(_) | Error::Format(_)` as "does not parse under the spec", and `Error::Files` wraps every `tm_files::Error` (`Io`, `Format`, `Engine`, `Arrow`, `Parquet`, `Index`), so a cache write failure, an engine fault, or an unreadable scratch file on this path became `content_changed` and the flag, while the M1 entry said other errors propagate. It now matches `Error::Files(tm_files::Error::Format(_))` alone, the parser's `E3101` to `E3103` (a text table DuckDB cannot read is `E3102`, a `Format`, so a malformed table still gives no second equivalence and no refusal); everything else propagates out of `tm status`, which writes no version for that file on that run. After m4 this covers a failed cache write inside `parse_pinned` too.
+
+**Why.** Re-audit n9 (`reviews/2026-12-12-p8-cache-reaudit.md`). A label is permanent, so a transient fault must not write `content_changed`; the owner's run of `tm status` is refused with the fault and can be repeated. The review's other option, every `tm-files` error giving no second equivalence as the conservative side, was not taken for that reason.
+
+**Unverified in the sandbox.** No test produces these faults; the path is read.

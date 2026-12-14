@@ -122,12 +122,14 @@ fn look(
 }
 
 /// A table for the second equivalence: `None` when it does not parse under
-/// the spec (the equivalence then does not hold, as before); any other
-/// failure propagates.
+/// the spec (the parser's `E3101` to `E3103`; the equivalence then does not
+/// hold, as before). Any other failure propagates, a cache write failure,
+/// an engine fault, or an unreadable scratch file among them: the label is
+/// permanent, so a transient fault must not write `content_changed`.
 fn parsed(table: Result<RecordBatch>) -> Result<Option<RecordBatch>> {
     match table {
         Ok(batch) => Ok(Some(batch)),
-        Err(Error::Files(_) | Error::Format(_)) => Ok(None),
+        Err(Error::Files(tm_files::Error::Format(_))) => Ok(None),
         Err(e) => Err(e),
     }
 }
