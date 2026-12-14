@@ -2621,3 +2621,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **What.** 5.6's `evidence moved` row and section 9's `status` row said that with the previous version's bytes unavailable the new version is `content changed` and the flag is raised as for any other new version; `docs/user/getting-started.md` section 8's paragraph said every edit without a keep flags. Item 45's third equivalence still holds there: a `.gz` or `.bgz` whose decompressed fingerprint, carried on the chain by `file.version_added`, equals the candidate's is `metadata_only`, decided from the chain and the disk, with no bytes and no cache, as item 45 and the M1 entry say. The two rows now carry the exception, and the guide's paragraph carries it in a parenthesis. Design and guide only.
 
 **Why.** Re-audit n7 (`reviews/2026-12-12-p8-cache-reaudit.md`).
+
+## 2026-12-14 P8 (p8-cache) n8: item 80 and the audit row separate a forged value from a deleted candidate row
+
+**What.** Item 80 and section 9's `audit` row said "a forgery there moves a result to `not_checkable`, `E3203`, or `E2103`, never to clean" and then gave two examples that contradict it: a `verdicts` row deleted skips the claim (`rerun_candidates` continues past a claim with no current verdict, so it is counted in neither `verdicts_rerun` nor `verdicts_changed`), and a `claim_cites` row deleted under-reports `files[].dependents`; for that item the report reads as clean. Both now say that a forged value moves a result to `not_checkable`, `E3203`, or `E2103`, never to clean, and that a deleted candidate row drops its item from the audit silently, with the two examples and the counts, the p8-cli re-audit's standing observation. Design only; the m1 entry of 2026-12-12 above carries the old sentence.
+
+**Why.** Re-audit n8 (`reviews/2026-12-12-p8-cache-reaudit.md`).
