@@ -306,6 +306,52 @@ fn shared() -> &'static Project {
 }
 
 /// A page's `tm-data` block.
+/// The page with its HTML character references decoded, so a test looks for
+/// text rather than for the template engine's spelling of an escape.
+fn html_decoded(html: &str) -> String {
+    html.replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&lt;", "<")
+        .replace("&#60;", "<")
+        .replace("&gt;", ">")
+        .replace("&#62;", ">")
+        .replace("&amp;", "&")
+        .replace("&#38;", "&")
+}
+
+/// `html` past any leading whitespace and tags: the first text after the
+/// markup.
+fn text_after_markup(html: &str) -> &str {
+    let mut rest = html.trim_start();
+    while let Some(tag) = rest.strip_prefix('<') {
+        let Some(end) = tag.find('>') else {
+            break;
+        };
+        rest = tag[end + 1..].trim_start();
+    }
+    rest
+}
+
+/// Up to `radius` characters of `text` on each side of the first `needle`,
+/// or the opening of `text` when it is absent.
+fn around(text: &str, needle: &str, radius: usize) -> String {
+    let Some(i) = text.find(needle) else {
+        return format!("(no {needle:?} on the page) {}", excerpt(text));
+    };
+    let start = text[..i]
+        .char_indices()
+        .rev()
+        .nth(radius.saturating_sub(1))
+        .map_or(0, |(j, _)| j);
+    let end = text[i..]
+        .char_indices()
+        .nth(radius + needle.len())
+        .map_or(text.len(), |(j, _)| i + j);
+    text[start..end].to_owned()
+}
+
 fn tm_data(html: &str) -> Vec<Value> {
     let marker = "id=\"tm-data\">";
     let start = html.find(marker).unwrap() + marker.len();
@@ -2226,6 +2272,14 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
         (&json!("not_checkable"), &json!("not_checkable")),
         "a deleted, unkept version is not checkable on both checks (7.3, 7.2); got {c}"
     );
+    // The verb's text, checked before the export: each check records a
+    // claim.checked, and the parity test below compares the page's
+    // claims.show entry with the CLI's after it.
+    let text = p.ok(&["claim", "check", "C1"]);
+    assert!(
+        text.contains("assertion: not checkable (the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes)"),
+        "looked for tm claim check's text to state the reason beside not checkable and name tm file keep; got {text}"
+    );
     let out = p.tmp.path().join("gone");
     p.ok(&["view", "--out", out.to_str().unwrap()]);
     let page = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
@@ -2244,17 +2298,27 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
         "the Evidence section names the refusal (11.20); page opens: {}",
         excerpt(&page)
     );
-    // The reason stands beside the word, in the template's escaped form.
-    let beside = "<span class=\"verdict assertion not-checkable\">not checkable</span> <span class=\"muted\">the cited table&#39;s pinned bytes are unavailable; `tm file keep` keeps a version&#39;s bytes</span>";
+    // The reason stands beside the word (11.20, review n4): after the
+    // assertion's span, nothing but markup, then the reason, read with the
+    // page's entities decoded so the test does not depend on how the
+    // template engine spells them.
+    let span = "<span class=\"verdict assertion not-checkable\">not checkable</span>";
+    let reason =
+        "the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes";
+    let decoded = html_decoded(&page);
+    let after_span = decoded.find(span).map(|i| &decoded[i + span.len()..]);
+    let following = after_span.map(text_after_markup);
     assert!(
-        page.contains(beside),
-        "looked for the reason beside the not-checkable assertion, naming tm file keep (11.20, review n4): {beside}; page opens: {}",
-        excerpt(&page)
+        following.is_some_and(|f| f.starts_with(reason)),
+        "looked for the reason {reason:?} right after the not-checkable assertion span with only markup between; the page around \"not checkable\": {}",
+        around(&decoded, "not checkable", 400)
     );
-    let text = p.ok(&["claim", "check", "C1"]);
     assert!(
-        text.contains("assertion: not checkable (the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes)"),
-        "looked for tm claim check's text to state the reason beside not checkable and name tm file keep; got {text}"
+        following.is_some_and(|f| f
+            .get(..reason.len())
+            .is_some_and(|r| r.contains("tm file keep"))),
+        "looked for tm file keep named in the reason beside the assertion; the page around \"not checkable\": {}",
+        around(&decoded, "not checkable", 400)
     );
     let entries = tm_data(&page);
     let show = entries
