@@ -2615,3 +2615,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Re-audit m4 (`reviews/2026-12-12-p8-cache-reaudit.md`); the owner's decision of 2026-12-12 that the second equivalence is decided only from pinned bytes. The kept bytes are in the record, a hand edit is an owner action, and the candidate is parsed from disk anyway, so the cache read bought one parse and cost the design's sentence. The review's other option, making the five sentences say the cached batch decides the label when it matches the spec and that a label written in the window is outside the audit's correction, was rejected by the ruling.
 
 **Unverified in the sandbox.** The scenario and the three CLI tests link DuckDB.
+
+## 2026-12-14 P8 (p8-cache) n7: with the bytes unavailable the version is `content changed` unless the decompressed content is the same
+
+**What.** 5.6's `evidence moved` row and section 9's `status` row said that with the previous version's bytes unavailable the new version is `content changed` and the flag is raised as for any other new version; `docs/user/getting-started.md` section 8's paragraph said every edit without a keep flags. Item 45's third equivalence still holds there: a `.gz` or `.bgz` whose decompressed fingerprint, carried on the chain by `file.version_added`, equals the candidate's is `metadata_only`, decided from the chain and the disk, with no bytes and no cache, as item 45 and the M1 entry say. The two rows now carry the exception, and the guide's paragraph carries it in a parenthesis. Design and guide only.
+
+**Why.** Re-audit n7 (`reviews/2026-12-12-p8-cache-reaudit.md`).
