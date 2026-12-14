@@ -16,8 +16,8 @@ use crate::ops::file_register::candidate;
 use crate::ops::read_in::ReadIn;
 use crate::ops::report_check::rescan;
 use crate::ops::{
-    Core, FileRow, Locked, files, kept_bytes, latest_version, owner, read_version, spec_on_chain,
-    table_of,
+    Core, FileRow, Locked, files, kept_bytes, latest_version, owner, parse_pinned, read_version,
+    spec_on_chain,
 };
 use crate::read::Flag;
 use crate::read::flags::compute;
@@ -137,9 +137,10 @@ fn parsed(table: Result<RecordBatch>) -> Result<Option<RecordBatch>> {
 /// same table by key, is decided only from the previous version's pinned
 /// bytes (item 48 (d); owner ruling B, 2026-12-12): the disk holds the
 /// candidate, which differs, so those bytes are the kept object or
-/// nowhere, and the cached table is checked against the spec at load like
-/// every other reader (`table_of`). Without them the version is
-/// `content_changed` and 5.6's `evidence moved` flag follows.
+/// nowhere, and they are parsed, never the cached table, which
+/// `parse_pinned` rewrites from them under the lock without a comparison
+/// or a report (`E3402` is the audit's alone). Without them the version
+/// is `content_changed` and 5.6's `evidence moved` flag follows.
 fn hand_edit(
     locked: &mut Locked<'_>,
     f: &FileRow,
@@ -162,8 +163,14 @@ fn hand_edit(
         };
         let env = locked.core.env();
         if let Some(bytes) = kept_bytes(env, &pinned)
-            && let Some(prev_batch) =
-                parsed(table_of(env, &f.identity, &pinned, &bytes, &spec, &spec_fp))?
+            && let Some(prev_batch) = parsed(parse_pinned(
+                env,
+                &f.identity,
+                &pinned,
+                &bytes,
+                &spec,
+                &spec_fp,
+            ))?
             && let Some(new_batch) = parsed(
                 tm_files::parse::parse(abs, &spec, &env.engine_settings()).map_err(Error::from),
             )?

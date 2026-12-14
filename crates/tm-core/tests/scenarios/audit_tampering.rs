@@ -18,7 +18,7 @@ use serde_json::json;
 use tm_core::Code;
 use tm_core::api::{ClaimRef, VersionHandle};
 use tm_core::audit::{self, Args};
-use tm_core::ops::{claim_add, file_attrs, settings_set};
+use tm_core::ops::{claim_add, file_attrs, settings_set, status};
 use tm_core::read::claims::{ListFilter, claims_list_json};
 use tm_formats::envelope::{Actor, ActorKind, Source, SourceKind};
 use tm_formats::events::{EventType, KnownEvent};
@@ -934,6 +934,91 @@ fn a_claim_cites_row_removed_from_the_index_removes_no_version_from_the_audits_c
         g10_fold_change(&cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap()),
         -240,
         "looked for the cache at {} rewritten from the pinned bytes",
+        path.display()
+    );
+}
+
+/// Item 48 (d) and 5.6's `evidence moved` row (re-audit m4, 2026-12-12;
+/// owner ruling B): `tm status` decides the second equivalence from the
+/// previous version's kept bytes and never from its cache. With `F1@v1`
+/// kept, `de.tsv` edited so G10's fold change is -2.50, and `F1@v1`'s
+/// cache replaced by a right-schema batch equal to that edited table, a
+/// read of the cache would find the two tables the same by key and label
+/// `F1@v2` `metadata_only`, hiding the edit from the citing claims. The
+/// label is `content_changed`, C1 to C6 are flagged `evidence moved`, and
+/// the cache holds -2.40 afterwards, rewritten from the kept bytes.
+#[test]
+fn tm_status_decides_the_second_equivalence_from_the_kept_bytes_not_from_a_cache_equal_to_the_edit()
+{
+    let mut fx = Fx::with_claims();
+    file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", false, true).unwrap();
+    let (row, spec_fp, path) = parse_cache_of(&mut fx, "F1@v1");
+    let cache = fx.core.parse_cache();
+    let true_batch = cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap();
+    assert_eq!(
+        g10_fold_change(&true_batch),
+        -240,
+        "the fixture's G10 fold change at scale 2"
+    );
+    cache
+        .store(
+            &row.fingerprint,
+            &spec_fp,
+            &with_g10_fold_change(&true_batch, -250),
+        )
+        .unwrap();
+    let de = fx.repo.join("de.tsv");
+    let text = std::fs::read_to_string(&de).unwrap();
+    assert!(
+        text.contains("G10\t-2.40\t"),
+        "the fixture holds G10's row with -2.40; got {text}"
+    );
+    std::fs::write(&de, text.replacen("G10\t-2.40\t", "G10\t-2.50\t", 1)).unwrap();
+    let st = status::status(&mut fx.core, &fx.cap, false, false)
+        .unwrap_or_else(|e| panic!("looked for tm status to version the edit of de.tsv; got {e}"));
+    let new_versions: Vec<String> = st
+        .scan
+        .new_versions
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        new_versions,
+        vec!["F1@v2"],
+        "looked for de.tsv's edit versioned as F1@v2 changed outside a run; got {:?}",
+        st.scan
+    );
+    let v2 = {
+        let mut tx = fx.core.tx().unwrap();
+        let v = tm_core::ops::version_by_handle(&mut tx, &VersionHandle::parse("F1@v2").unwrap())
+            .unwrap()
+            .expect("F1@v2's file_versions row");
+        tx.rollback().unwrap();
+        v
+    };
+    assert_eq!(
+        v2.content_label.as_deref(),
+        Some("content_changed"),
+        "looked for F1@v2 labeled content_changed, decided from F1@v1's kept bytes (-2.40) against the disk (-2.50), the cache equal to the edit never read; got {:?}",
+        v2.content_label
+    );
+    let mut moved: Vec<&str> = st
+        .flags
+        .iter()
+        .filter(|f| f.name == "evidence moved")
+        .map(|f| f.subject.as_str())
+        .collect();
+    moved.sort_unstable();
+    moved.dedup();
+    assert_eq!(
+        moved,
+        ["C1", "C2", "C3", "C4", "C5", "C6"],
+        "looked for evidence moved on every claim citing F1@v1 (a newer version exists); got {moved:?}"
+    );
+    assert_eq!(
+        g10_fold_change(&cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap()),
+        -240,
+        "looked for F1@v1's cache at {} rewritten from the kept bytes by tm status; it still holds the edited value",
         path.display()
     );
 }
