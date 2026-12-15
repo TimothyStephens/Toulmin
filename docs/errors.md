@@ -43,6 +43,7 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E3301` | files | A | not an image |
 | `E3302` | files | A | not a PDF page tree |
 | `E3401` | files | A | hash mismatch |
+| `E3402` | files | A | parse cache differs |
 | `E4001` | runs | C | malformed receipt |
 | `E4101` | runs | C | path outside project |
 | `E4102` | runs | C | output overlaps another analysis |

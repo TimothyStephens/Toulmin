@@ -88,13 +88,14 @@ else
 fi
 rm -rf "$negative"
 
-# Check 3. Binary crates: a crates/<name>/src/main.rs or a [[bin]] table.
+# Check 3. Binary crates: a crates/<name>/src/main.rs, a [[bin]] table, or
+# a src/bin/ directory (Cargo's autobins; review f9-f12 addendum, f10).
 bins=()
 for manifest in crates/*/Cargo.toml; do
   dir=$(dirname "$manifest")
   name=$(basename "$dir")
   [ "$name" = tm-cli ] && continue
-  if [ -f "$dir/src/main.rs" ] || grep -q '^\[\[bin\]\]' "$manifest"; then
+  if [ -f "$dir/src/main.rs" ] || [ -d "$dir/src/bin" ] || grep -q '^\[\[bin\]\]' "$manifest"; then
     bins+=("$name")
   fi
 done

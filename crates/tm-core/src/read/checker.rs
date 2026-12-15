@@ -11,7 +11,7 @@ use tm_formats::id::VersionHandle;
 use tm_formats::steps::{Op, Steps, TableSchema};
 use tm_formats::typed_value::TypedValue;
 
-use crate::ops::{Core, citable, spec_of, split, table_of};
+use crate::ops::{Core, citable, pinned_table, spec_of};
 use crate::{Code, Error, Result};
 
 /// The versions a steps object names, by table name.
@@ -41,18 +41,25 @@ fn named_versions(steps: &Value) -> Result<BTreeMap<String, VersionHandle>> {
 /// its result is neither returned nor stored, and no verdict is returned.
 ///
 /// # Errors
-/// `E6001` a version not citable or without a spec; the parser's codes;
-/// `Error::Index`.
+/// `E6001` a version not citable or without a spec; `E3203` a version
+/// whose pinned bytes are unavailable (item 48: the parse cache is not
+/// read for it); the parser's codes; `Error::Index`.
 pub fn preview_steps(core: &mut Core, steps: &Value, limit: Option<usize>) -> Result<Value> {
     let versions = named_versions(steps)?;
     let mut tables = BTreeMap::new();
-    let (env, index) = split(core);
-    let mut tx = index.begin()?;
-    for (name, v) in &versions {
-        let (file, row) = citable(&mut tx, v)?;
-        let (batch, spec, _) = table_of(env, &mut tx, &file.identity, &row)?;
+    let rows = {
+        let mut tx = core.tx()?;
+        let mut rows = Vec::new();
+        for (name, v) in &versions {
+            rows.push((name.clone(), *v, citable(&mut tx, v)?));
+        }
+        tx.rollback()?;
+        rows
+    };
+    for (name, v, (file, row)) in rows {
+        let (batch, spec, _) = pinned_table(core, &file.identity, &row)?;
         tables.insert(
-            name.clone(),
+            name,
             InputTable {
                 handle: v.to_string(),
                 spec,
@@ -60,7 +67,6 @@ pub fn preview_steps(core: &mut Core, steps: &Value, limit: Option<usize>) -> Re
             },
         );
     }
-    tx.rollback()?;
     let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let assertion =
         json!({"assert": 1, "kind": "count", "op": "ge", "expected": {"t": "int", "v": "0"}});

@@ -1,0 +1,9 @@
+{
+  "description": "a valid claim.checked line for an assertion check the Checker did not run because a cited table's pinned bytes were unavailable: outcome not_checkable, observed null, expected kept, no steps, no result hashes, sql empty (11.16; 7.2)",
+  "line": "{\"actor\":{\"id\":\"tim\",\"kind\":\"owner\"},\"at\":\"2026-11-09T14:02:11Z\",\"batch\":3,\"body\":{\"against\":[\"F7@v2\"],\"assertion\":{\"expected\":{\"t\":\"dec\",\"v\":\"0.01\"},\"observed\":null,\"outcome\":\"not_checkable\"},\"error\":null,\"evidence\":{\"detail\":null,\"outcome\":\"holds\"},\"final_rows_hash\":null,\"key_map\":null,\"key_map_hash\":null,\"ref\":\"C31\",\"revision\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"sql\":\"\",\"steps\":[],\"versions\":{\"build\":\"musl\",\"duckdb\":\"2.0.0\",\"extensions\":[],\"parse_specs\":{},\"rules\":\"1\",\"translator\":\"1\"}},\"chain\":\"main\",\"env\":1,\"epoch\":1,\"prev\":\"sha256:7428199f97d2ea659e53f22c9cae947604d822dc0cdcf91b56d16a9280fe74fe\",\"seq\":7,\"src\":{\"harness_env\":false,\"source\":\"cli\",\"tty\":true},\"tv\":1,\"type\":\"claim.checked\",\"id\":\"sha256:a90937cf86f6b98a6db5aa12a758a2aea088d57f814c230078b9d129dae8afc4\"}",
+  "expect": {
+    "id": "sha256:a90937cf86f6b98a6db5aa12a758a2aea088d57f814c230078b9d129dae8afc4",
+    "type": "claim.checked",
+    "event": "known"
+  }
+}

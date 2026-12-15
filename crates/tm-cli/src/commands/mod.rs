@@ -208,7 +208,13 @@ pub fn verdict_text(body: &Map<String, Value>) -> String {
     match body.get("assertion") {
         Some(Value::Object(a)) => {
             let _ = write!(out, "assertion: {}", outcome_word(a.get("outcome")));
-            if let Some(obs) = a.get("observed") {
+            if a.get("outcome") == Some(&Value::String("not_checkable".into()))
+                && a.get("observed").is_some_and(Value::is_null)
+            {
+                // The Checker did not run (7.2; 11.20): the reason, as the
+                // claim page states it.
+                let _ = write!(out, " ({})", tm_core::view::pages::BYTES_UNAVAILABLE);
+            } else if let Some(obs) = a.get("observed") {
                 let _ = write!(out, " (observed {obs}");
                 if let Some(exp) = a.get("expected").filter(|e| !e.is_null()) {
                     let _ = write!(out, ", expected {exp}");

@@ -482,16 +482,45 @@ fn check_keys(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<Vec<Vec<Type
     Ok(keys)
 }
 
+/// The Arrow schema a parsed table has under `spec` (item 47): one
+/// nullable field per spec column, in spec order, of item 47's type.
+#[must_use]
+pub fn spec_schema(spec: &ParseSpec) -> Schema {
+    Schema::new(
+        spec.columns
+            .iter()
+            .map(|c| Field::new(c.name.clone(), arrow_type(c.ty, c.scale.unwrap_or(0)), true))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Whether `batch` is a table parsed under `spec`: the same column names
+/// in spec order and item 47's Arrow types (item 48's trust model: a parse
+/// cache batch is checked against the spec at every load, and one that
+/// does not match is a miss). Field metadata is not compared.
+#[must_use]
+pub fn matches_spec(batch: &RecordBatch, spec: &ParseSpec) -> bool {
+    let expected = spec_schema(spec);
+    let got = batch.schema();
+    got.fields().len() == expected.fields().len()
+        && got
+            .fields()
+            .iter()
+            .zip(expected.fields().iter())
+            .all(|(g, e)| {
+                g.name() == e.name()
+                    && g.data_type() == e.data_type()
+                    && g.is_nullable() == e.is_nullable()
+            })
+}
+
 fn batch_of(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<RecordBatch> {
-    let mut fields = Vec::with_capacity(spec.columns.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(spec.columns.len());
     for (ci, c) in spec.columns.iter().enumerate() {
-        let scale = c.scale.unwrap_or(0);
         let values: Vec<TypedValue> = rows.iter().map(|r| r[ci].clone()).collect();
-        arrays.push(to_arrow(&values, c.ty, scale)?);
-        fields.push(Field::new(c.name.clone(), arrow_type(c.ty, scale), true));
+        arrays.push(to_arrow(&values, c.ty, c.scale.unwrap_or(0))?);
     }
-    Ok(RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)?)
+    Ok(RecordBatch::try_new(Arc::new(spec_schema(spec)), arrays)?)
 }
 
 /// Parse `path` under `spec`: the table as item 47's Arrow types, columns

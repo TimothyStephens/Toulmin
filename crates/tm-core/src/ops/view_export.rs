@@ -35,7 +35,9 @@ pub struct Written {
     pub pages: Vec<String>,
     /// The last audit's report files the export brought into
     /// `dir/audit/`, if any: its page, rendered from the record's JSON by
-    /// this binary, and that JSON, copied.
+    /// this binary, and that JSON, written as the canonical text of the
+    /// verified object (what `audit::write_report` wrote), never read a
+    /// second time from the record (review f9).
     pub audit_copied: Vec<String>,
     /// The last audit's report files not written because the record's
     /// `audit/<hash>.json` is absent or does not hash to its name, so the
@@ -127,14 +129,18 @@ fn listed<'a>(index: &'a Page, query: &str) -> impl Iterator<Item = &'a serde_js
 
 /// Bring the last audit's report into `DIR/audit/` when its two files are
 /// not there yet (a `tm audit --out DIR` leaves them): the record's
-/// `audit/<hash>.json` is copied when it hashes to its name, and
-/// `audit/<hash>.html` is rendered from it by this binary's `audit::html`,
-/// never copied from the record, so an edited stored page changes nothing
-/// and a page an earlier `tm` rendered differently is replaced (section
-/// 9's `view.export` row; 11.20). When the JSON is absent (after `tm audit
-/// --out OTHER` the record holds none) or does not hash to its name,
-/// neither file is written, each missing one is recorded as skipped, and
-/// the pages show the hash without a link.
+/// `audit/<hash>.json` is brought over when it hashes to its name, written
+/// as the canonical text of the verified object plus a newline (the bytes
+/// `audit::write_report` wrote), so the export never reads the record's
+/// file a second time and a write between the two reads, or an edit that
+/// keeps the canonical object (whitespace, member order), cannot reach the
+/// export (review f9); `audit/<hash>.html` is rendered from the same object
+/// by this binary's `audit::html`, never copied from the record, so an
+/// edited stored page changes nothing and a page an earlier `tm` rendered
+/// differently is replaced (section 9's `view.export` row; 11.20). When the
+/// JSON is absent (after `tm audit --out OTHER` the record holds none) or
+/// does not hash to its name, neither file is written, each missing one is
+/// recorded as skipped, and the pages show the hash without a link.
 fn bring_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Written) -> Result<()> {
     let Some(last) = index
         .calls
@@ -174,7 +180,9 @@ fn bring_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Writt
         written.audit_copied.push(html_rel.to_owned());
     }
     if !json_target.is_file() {
-        std::fs::copy(&source, &json_target).map_err(|e| Error::io(&json_target, e))?;
+        let mut text = tm_formats::canonical::canonical(&report)?;
+        text.push('\n');
+        std::fs::write(&json_target, text).map_err(|e| Error::io(&json_target, e))?;
         written.audit_copied.push(json_rel);
     }
     Ok(())
@@ -1224,6 +1232,40 @@ mod tests {
             std::fs::read(record_root.join(&json_rel)).unwrap(),
             "looked for the exported {json_rel} to be a copy of the record's"
         );
+
+        // Review f9: the record's JSON reformatted with whitespace still
+        // hashes to its name (the canonical object is unchanged), and the
+        // export writes the verified object's canonical text, not the
+        // record's bytes read a second time.
+        let json_file = record_root.join(&json_rel);
+        let canonical_text = std::fs::read_to_string(&json_file).unwrap();
+        let value: Value = serde_json::from_str(&canonical_text).unwrap();
+        let pretty = serde_json::to_string_pretty(&value).unwrap();
+        assert_ne!(
+            pretty, canonical_text,
+            "looked for a reformatted text that differs from the canonical one"
+        );
+        std::fs::write(&json_file, &pretty).unwrap();
+        let out = fx.tmp.path().join("review-with-reformatted-json");
+        let written = export(&mut fx.core, &fx.cap, &out).unwrap();
+        assert_eq!(
+            (&written.audit_copied, &written.audit_skipped),
+            (&vec![rel.clone(), json_rel.clone()], &Vec::<String>::new()),
+            "looked for the report in the export after the record's JSON was reformatted (it still hashes to its name); got copied {:?} skipped {:?}",
+            written.audit_copied,
+            written.audit_skipped
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join(&json_rel)).unwrap(),
+            canonical_text,
+            "looked for the exported {json_rel} to be the verified object's canonical text plus a newline, not the reformatted record file"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join(&rel)).unwrap(),
+            rendered_from(&out.join(&json_rel)),
+            "looked for the exported {rel} to equal audit::html of the exported {json_rel}"
+        );
+        std::fs::write(&json_file, &canonical_text).unwrap();
 
         // Follow-up f3: the record's page edited outside its tm-data block
         // (a rendered heading) is not what the export serves; the export

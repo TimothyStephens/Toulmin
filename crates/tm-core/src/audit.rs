@@ -3,10 +3,13 @@
 //! lock; on any finding but a torn tail beyond `HEAD.offset` write the
 //! report naming each finding with its code, take no lock, record no
 //! event; otherwise, under the lock, re-hash every registered version's
-//! file, re-run every claim check and compare it with the stored verdict,
-//! list the open items, write the report as `audit/<report_hash>.json`
-//! and `audit/<report_hash>.html`, and record `audit.completed`.
+//! file, parse every cited table from its pinned bytes and report a parse
+//! cache that differs (item 48's trust model), re-run every claim check
+//! and compare it with the stored verdict, list the open items, write the
+//! report as `audit/<report_hash>.json` and `audit/<report_hash>.html`,
+//! and record `audit.completed`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -14,16 +17,19 @@ use serde_json::{Map, Value, json};
 use tm_claims::claim::{Content, Kind};
 use tm_formats::canonical;
 use tm_formats::events::{Event, EventType, KnownEvent};
-use tm_formats::id::{EventId, id_of};
+use tm_formats::id::{EventId, VersionHandle, id_of};
 use tm_index::Param;
 use tm_owner_cap::OwnerCap;
 use tm_record::{Finding, FindingKind};
 
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
-use crate::ops::{Core, Locked, files, latest_version, owner, read_version};
+use crate::ops::{
+    Core, Locked, cached_table, file_by_handle, files, latest_version, owner, parse_pinned_table,
+    pinned_bytes, pinned_version, read_version, spec_on_chain, version_by_handle,
+};
 use crate::read::Flag;
-use crate::read::claims::{claim_rows, current_verdict};
+use crate::read::claims::{ClaimRow, claim_rows, current_verdict};
 use crate::read::flags::compute;
 use crate::{Code, Error, FormatError, Result, index, stat_cache};
 
@@ -94,9 +100,13 @@ pub struct Report {
     /// What the audit reports as catalog errors (section 9's audit row:
     /// `E2101` for a torn tail the audit's own lock truncated and recorded,
     /// `E2101`, `E2102`, `E2103` for the integrity findings, `E3401` for
-    /// each hash mismatch), one error per finding and per mismatched file,
-    /// so the codes are produced where the row lists them; the report's
-    /// `integrity` and `files` lists carry the same facts.
+    /// each hash mismatch, `E3402` for each cited version whose parse
+    /// cache differed from its pinned bytes, naming the claims citing it),
+    /// one error per finding, per mismatched file, and per differing
+    /// cache, so the codes are produced where the row lists them; the
+    /// report's `integrity` and `files` lists carry the same facts as the
+    /// first two, and the cache finding is reported here alone (item 80:
+    /// the cache is derived, and the audit rewrites it from the bytes).
     pub errors: Vec<FormatError>,
     /// The `audit.completed` event; `None` when verification found a
     /// finding and the audit stopped with its report written and no lock
@@ -192,8 +202,23 @@ fn since_audit(core: &mut Core, since: &Since) -> Result<(String, String)> {
     Ok((candidate, at))
 }
 
-/// Why a re-run verdict differs from the stored one (item 80).
-fn cause(stored: &Value, observed: &Map<String, Value>) -> &'static str {
+/// Why a re-run verdict differs from the stored one (item 80): `cache
+/// differed` when the claim cites a version whose parse cache the audit
+/// found differing from its pinned bytes, else the engine or the checker
+/// when their versions moved, else the data.
+fn cause(
+    stored: &Value,
+    observed: &Map<String, Value>,
+    content: &Content,
+    cache_differed: &BTreeSet<String>,
+) -> &'static str {
+    if content
+        .cited
+        .iter()
+        .any(|v| cache_differed.contains(&v.to_string()))
+    {
+        return "cache differed";
+    }
     let sv = stored.get("versions");
     let ov = observed.get("versions");
     let field =
@@ -276,7 +301,9 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         &at,
         &mut counts,
     )?;
-    let verdicts_json = recheck_verdicts(&mut locked, &mut counts)?;
+    let reruns = rerun_candidates(&mut locked)?;
+    let (cache_errors, cache_differed) = verify_parse_caches(&mut locked, &reruns)?;
+    let verdicts_json = recheck_verdicts(&mut locked, &mut counts, &cache_differed, &reruns)?;
 
     // Open items.
     let flags = compute(locked.core)?;
@@ -312,7 +339,8 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
-    let errors = reported_errors(torn_tail, &[], &report["files"]);
+    let mut errors = reported_errors(torn_tail, &[], &report["files"]);
+    errors.extend(cache_errors);
     Ok(Report {
         json: report,
         report_hash,
@@ -528,49 +556,36 @@ fn rehash_files(
     Ok(files_json)
 }
 
-/// A known event read from the chain by ID through the index's `events`
-/// table (section 9's resolve-by-ID rule): the index names the candidate,
-/// the chain is the baseline.
-///
-/// # Errors
-/// `E2103` when the ID is not on the chain, the position does not hold
-/// it, or the event is opaque; `Error::Index`.
-fn chain_event(core: &mut Core, id: &str, what: &str) -> Result<KnownEvent> {
-    let mut tx = core.index.begin()?;
-    let stored = index::read_event(&mut tx, &core.project.record, id)?;
-    tx.rollback()?;
-    match stored.line.event {
-        Event::Known(k) => Ok(k),
-        Event::Opaque(_) => Err(Error::code(
-            Code::E2103,
-            format!("{id} is opaque; it is not a {what}"),
-        )),
-    }
+/// A claim the re-run checks, resolved from the chain by event ID (item
+/// 80; section 9's resolve-by-ID rule): the index's `claims` row and the
+/// `verdicts` row of its current revision find the candidate; the stored
+/// verdict, the revision's content, and the kind are read from the
+/// `claim.checked`, the `claim.added` or `claim.revised`, and the
+/// `claim.added` they name. The parse-cache check takes its cited versions
+/// from `content`, so it rests on no `claim_cites` row.
+struct Rerun {
+    row: ClaimRow,
+    stored_body: Value,
+    content: Content,
+    kind: Kind,
+    revision: EventId,
 }
 
-/// Verdicts: every claim's current revision re-checked and compared with
-/// the stored verdict on `evidence`, `assertion`, `final_rows_hash`, and
-/// `key_map_hash`. The index finds the candidates (the `claims` row and
-/// the `verdicts` row of its current revision); the baseline is read from
-/// the chain by event ID (item 80; 5.3's index row: a forged index row
-/// changes no audit result): the stored verdict from the `claim.checked`
-/// the index names, the revision's content from its `claim.added` or
-/// `claim.revised`, and the kind from the claim's `claim.added`. Returns
-/// the `verdicts` entries of the report (one per change) and counts the
-/// rest.
-fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<Value>> {
+/// Every claim with a stored verdict for its current revision, read from
+/// the chain. A `claim.checked` whose `revision` is not the row's current
+/// revision is `E2103`: the index names a verdict of another revision.
+fn rerun_candidates(locked: &mut Locked<'_>) -> Result<Vec<Rerun>> {
     let claims = {
         let mut tx = locked.core.tx()?;
         let c = claim_rows(&mut tx)?;
         tx.rollback()?;
         c
     };
-    let limit = locked.core.settings.rows_per_page();
-    let mut verdicts_json = Vec::new();
-    for row in &claims {
+    let mut out = Vec::new();
+    for row in claims {
         let stored = {
             let mut tx = locked.core.tx()?;
-            let v = current_verdict(&mut tx, row)?;
+            let v = current_verdict(&mut tx, &row)?;
             tx.rollback()?;
             v
         };
@@ -609,19 +624,154 @@ fn recheck_verdicts(locked: &mut Locked<'_>, counts: &mut Counts) -> Result<Vec<
                     format!("{} carries no claim kind; it is not a claim.added", row.id),
                 )
             })?;
-        let checked = check(locked.core, row.claim_ref, &revision, kind, &content, limit)?;
+        out.push(Rerun {
+            row,
+            stored_body,
+            content,
+            kind,
+            revision,
+        });
+    }
+    Ok(out)
+}
+
+/// Item 48's trust model, part (c): for each version cited by a claim the
+/// re-run checks (the set from each claim's content on the chain, not from
+/// `claim_cites`, so a `claim_cites` row removed from the index removes no
+/// version from this check) whose pinned bytes are available (its
+/// fingerprint and spec read from the chain), parse the table from the
+/// bytes with its spec and compare it with the parse cache. A cache that
+/// differs (in schema or in any value) or does not read is rewritten from
+/// the bytes and reported under `E3402` with the claims citing the
+/// version; an absent cache file is written without a report; a cache
+/// equal to the bytes is left as it is. The re-run that follows reads the
+/// bytes-derived cache, so the audit's verdicts come from the bytes.
+/// Returns the errors and the handles of the versions whose cache
+/// differed, for the verdicts' `cause`.
+fn verify_parse_caches(
+    locked: &mut Locked<'_>,
+    reruns: &[Rerun],
+) -> Result<(Vec<FormatError>, BTreeSet<String>)> {
+    let mut cited: BTreeMap<VersionHandle, Vec<String>> = BTreeMap::new();
+    for r in reruns {
+        for v in &r.content.cited {
+            let refs = cited.entry(*v).or_default();
+            let claim_ref = r.row.claim_ref.to_string();
+            if !refs.contains(&claim_ref) {
+                refs.push(claim_ref);
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    let mut differed = BTreeSet::new();
+    for (handle, refs) in cited {
+        let version = handle.to_string();
+        let (file, row) = {
+            let mut tx = locked.core.tx()?;
+            let file = file_by_handle(&mut tx, handle.file)?;
+            let row = version_by_handle(&mut tx, &handle)?;
+            tx.rollback()?;
+            (file, row)
+        };
+        let (Some(file), Some(row)) = (file, row) else {
+            continue;
+        };
+        // The fingerprint and the spec are the chain's (section 9's
+        // resolve-by-ID rule; item 80); the index rows found the candidate.
+        let row = pinned_version(locked.core, &row)?;
+        let Some((spec, spec_fp)) = spec_on_chain(locked.core, handle.file)? else {
+            continue;
+        };
+        let env = locked.core.env();
+        let Some(bytes) = pinned_bytes(env, &file.identity, &row)? else {
+            continue;
+        };
+        let cached = cached_table(env, &row, &spec, &spec_fp)?;
+        let cache_path = env.parse_cache().path(&row.fingerprint, &spec_fp);
+        let had_file = cache_path.is_file();
+        let fresh = parse_pinned_table(env, &file.identity, &bytes, &spec)?;
+        let equal = cached.as_ref() == Some(&fresh);
+        if !equal {
+            env.parse_cache()
+                .store(&row.fingerprint, &spec_fp, &fresh)?;
+        }
+        if had_file && !equal {
+            differed.insert(version.clone());
+            errors.push(
+                FormatError::new(
+                    Code::E3402,
+                    format!(
+                        "the parse cache of {version} ({}) differed from the table parsed from its pinned bytes and was rewritten; cited by {}",
+                        file.identity.path,
+                        refs.join(", ")
+                    ),
+                )
+                .with_subject(version),
+            );
+        }
+    }
+    Ok((errors, differed))
+}
+
+/// A known event read from the chain by ID through the index's `events`
+/// table (section 9's resolve-by-ID rule): the index names the candidate,
+/// the chain is the baseline.
+///
+/// # Errors
+/// `E2103` when the ID is not on the chain, the position does not hold
+/// it, or the event is opaque; `Error::Index`.
+fn chain_event(core: &mut Core, id: &str, what: &str) -> Result<KnownEvent> {
+    let mut tx = core.index.begin()?;
+    let stored = index::read_event(&mut tx, &core.project.record, id)?;
+    tx.rollback()?;
+    match stored.line.event {
+        Event::Known(k) => Ok(k),
+        Event::Opaque(_) => Err(Error::code(
+            Code::E2103,
+            format!("{id} is opaque; it is not a {what}"),
+        )),
+    }
+}
+
+/// Verdicts: every claim's current revision re-checked, over the tables
+/// `verify_parse_caches` left equal to the pinned bytes, and compared with
+/// the stored verdict on `evidence`, `assertion`, `final_rows_hash`, and
+/// `key_map_hash` ([`rerun_candidates`] read the baseline from the chain;
+/// item 80; 5.3's index row: a forged index row changes no audit result).
+/// Returns the `verdicts` entries of the report (one per change) and
+/// counts the rest.
+fn recheck_verdicts(
+    locked: &mut Locked<'_>,
+    counts: &mut Counts,
+    cache_differed: &BTreeSet<String>,
+    reruns: &[Rerun],
+) -> Result<Vec<Value>> {
+    let limit = locked.core.settings.rows_per_page();
+    let mut verdicts_json = Vec::new();
+    for r in reruns {
+        let checked = check(
+            locked.core,
+            r.row.claim_ref,
+            &r.revision,
+            r.kind,
+            &r.content,
+            limit,
+        )?;
         counts.verdicts_rerun += 1;
         let observed = checked.event.body();
-        let stored_summary = stored_body.as_object().map_or(Value::Null, outcome_summary);
+        let stored_summary = r
+            .stored_body
+            .as_object()
+            .map_or(Value::Null, outcome_summary);
         let observed_summary = outcome_summary(observed);
         if stored_summary != observed_summary {
             counts.verdicts_changed += 1;
             verdicts_json.push(json!({
-                "ref": row.claim_ref.to_string(),
-                "revision": row.current_revision,
+                "ref": r.row.claim_ref.to_string(),
+                "revision": r.row.current_revision,
                 "stored": stored_summary,
                 "observed": observed_summary,
-                "cause": cause(&stored_body, observed),
+                "cause": cause(&r.stored_body, observed, &r.content, cache_differed),
             }));
         }
     }

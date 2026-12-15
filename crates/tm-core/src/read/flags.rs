@@ -410,7 +410,7 @@ mod tests {
     use tm_files::Registration;
 
     use super::*;
-    use crate::ops::{claim_add, file_register, report_add, status, table_spec};
+    use crate::ops::{claim_add, file_attrs, file_register, report_add, status, table_spec};
     use crate::testutil::Fixture;
 
     const ROWS: &str =
@@ -436,8 +436,10 @@ mod tests {
     }
 
     /// M2 of the P7 core review: `tm status` on a re-sorted registered
-    /// table versions it `metadata_only` and raises no `evidence moved` on
-    /// a citing claim; a content change does.
+    /// table whose previous version is kept versions it `metadata_only`
+    /// (the second equivalence is decided from the kept bytes: item 48 (d),
+    /// owner ruling B of 2026-12-12) and raises no `evidence moved` on a
+    /// citing claim; a content change does.
     #[test]
     fn a_metadata_only_version_is_the_version_it_equals() {
         let mut fx = Fixture::init();
@@ -487,11 +489,24 @@ mod tests {
         .unwrap();
         assert_eq!(evidence_moved_flags(&mut fx), Vec::<Flag>::new());
 
+        // The second equivalence is decided only from F1@v1's pinned bytes,
+        // which the re-sort takes off disk, so v1 is kept first.
+        let kept = file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", false, false).unwrap();
+        assert!(
+            matches!(kept, file_attrs::Keep::Kept { .. }),
+            "looked for F1@v1 kept before the re-sort; found {kept:?}"
+        );
+
         // Re-sorted: the same table by key (item 45's second equivalence).
         fx.write("samples.tsv", RESORTED);
         let st = status::status(&mut fx.core, &fx.cap, false, false).unwrap();
         assert_eq!(st.scan.new_versions.len(), 1, "{:?}", st.scan);
-        assert_eq!(version_label(&mut fx, 2).as_deref(), Some("metadata_only"));
+        assert_eq!(
+            version_label(&mut fx, 2).as_deref(),
+            Some("metadata_only"),
+            "looked for F1@v2 labeled metadata_only, the same table by key decided from F1@v1's kept bytes; found {:?}",
+            version_label(&mut fx, 2)
+        );
         assert!(
             evidence_moved_flags(&mut fx).is_empty(),
             "a metadata_only version is the version it equals: {:?}",

@@ -822,6 +822,12 @@ fn assertion_words(a: &Value) -> String {
     }
 }
 
+/// The reason shown beside an assertion check recorded `not_checkable`
+/// with `observed` `null`, the Checker not run because a cited table's
+/// pinned bytes were unavailable (7.2; 11.20; item 48).
+pub const BYTES_UNAVAILABLE: &str =
+    "the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes";
+
 /// The `claim.checked` body's `assertion.observed` in words.
 fn observed_text(o: &Value) -> String {
     if let Some(c) = o.get("cell") {
@@ -901,6 +907,9 @@ fn verdict_view(v: &Value) -> VerdictView {
         evidence_detail: opt_text(&evidence["detail"]),
         assertion_html: outcome_html("assertion", assertion["outcome"].as_str(), error_code),
         assertion_text: (!assertion.is_null()).then(|| {
+            if assertion["outcome"] == "not_checkable" && assertion["observed"].is_null() {
+                return BYTES_UNAVAILABLE.to_owned();
+            }
             let expected = if assertion["expected"].is_null() {
                 "nothing".to_owned()
             } else {
