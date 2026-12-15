@@ -784,9 +784,14 @@ fn head_position(p: &Project) -> Value {
     json!({"seq": head["seq"], "batch": head["batch"], "last_id": head["last_id"]})
 }
 
-/// Copy de.tsv to `name` and register it (a file no claim cites yet).
+/// Register `name`, de.tsv's table with one row more (a file no claim
+/// cites yet, whose bytes differ from every fixture file's: the object
+/// store is content-addressed, 11.21, so a byte-identical copy would share
+/// F1@v1's object).
 fn register_copy(p: &Project, name: &str) -> String {
-    std::fs::copy(p.repo.join("de.tsv"), p.repo.join(name)).unwrap();
+    let mut text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    text.push_str("G99\t0.10\t0.90\t1.0\n");
+    std::fs::write(p.repo.join(name), text).unwrap();
     let r = p.json(&[
         "file",
         "register",
@@ -1022,7 +1027,9 @@ fn an_add_whose_keep_passes_the_budget_is_refused_with_e3202_and_writes_nothing(
 /// Section 9's `claim.add` row, R4: a cited version whose file differs
 /// from its pinned fingerprint at add time is not kept and the add is not
 /// refused; the claim is recorded with 7.3's outcome (whole file, disk
-/// differs: holds, flag `evidence moved`).
+/// differs: holds). The `evidence moved` flag is scan-derived (7.3, item
+/// 66: computed from the stat cache), so it appears after `tm status`
+/// scans the edit, not in the add's own flags.
 #[test]
 fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_and_is_recorded() {
     let p = Project::fixture();
