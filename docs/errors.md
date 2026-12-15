@@ -33,7 +33,7 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E3006` | files | A | checksum list unreadable |
 | `E3007` | files | A | unknown file or version |
 | `E3101` | files | A | duplicate key |
-| `E3102` | files | A | type parse failure |
+| `E3102` | files | A | table does not parse under its spec: a cell not of its column's type, or bytes not of the spec's format (text or Parquet) |
 | `E3103` | files | A | unknown column |
 | `E3104` | files | A | unsupported encoding |
 | `E3105` | files | A | invalid parse spec |

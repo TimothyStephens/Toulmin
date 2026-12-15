@@ -2683,3 +2683,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Owner ruling D1 of 2026-12-15. A decline that exits 0 looked like success to a script and recorded nothing; the catalog gains the one condition.
 
 **Unverified in the sandbox.** The CLI test links DuckDB; the error-code diff sees `E3204` only when that test runs.
+
+## 2026-12-15 P8 (p8-keep) D2: `E3102`'s row states the condition the code is used for, text and Parquet
+
+**What.** The catalog row of `E3102` read "type parse failure"; the code is used for every way a table fails to parse under its spec (item 47): a cell that does not read as its column's type, a text table DuckDB cannot read as the described table, and bytes that are not Parquet. The row now reads "table does not parse under its spec: a cell not of its column's type, or bytes not of the spec's format (text or Parquet)", and `docs/errors.md` was regenerated from `build.rs`. It overlaps neither neighbour: `E3101` "duplicate key" is a table that parses and repeats a key tuple; `E3103` "unknown column" is a spec column the file's header or schema lacks. No conformance case or reference file pins the row's text (`conformance/`, `reference/`, and `docs/spec/` name the code only). Messages may change; codes never do (11.12).
+
+**Why.** Owner ruling D2 of 2026-12-15, after the part 2 entry above used `E3102` for the Parquet case under the n9 entry's reading of the row.
