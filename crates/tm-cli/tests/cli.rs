@@ -1055,17 +1055,15 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
         added["verdict"]["evidence"]["outcome"], "holds",
         "7.3's whole-file row, disk differs; got {added}"
     );
-    assert!(
-        added["flags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["name"] == "evidence moved"),
-        "{added}"
-    );
     let v6 = version_entry(&p, "F6", "F6@v1");
     assert_eq!(v6["kept"], "no", "{v6}");
     assert_eq!(kept_objects(&p), 5);
+    p.ok(&["status"]);
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        moved.contains(&"C11".to_owned()),
+        "looked for evidence moved on C11 after tm status scanned the edit (7.3; item 66); got {moved:?}"
+    );
 }
 
 /// Section 9's `claim.supersede` row: the replacement's add keeps a cited
