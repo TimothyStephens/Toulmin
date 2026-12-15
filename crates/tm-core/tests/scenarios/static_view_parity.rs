@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 use tm_core::api::{ClaimRef, Kind, Level, ReportHandle, State, VersionHandle};
-use tm_core::ops::settings_set;
+use tm_core::ops::{file_attrs, settings_set};
 use tm_core::read::Flag;
 use tm_core::read::audit::audit_last;
 use tm_core::read::claims::{
@@ -99,7 +99,11 @@ fn call(core: &mut Core, query: &str, p: &Value) -> Result<Value> {
 
 #[test]
 fn every_tm_data_entry_equals_the_read_interface_result() {
-    let mut fx = Fx::with_claims();
+    // F1@v1 is kept as its fingerprint only before the claims, so the
+    // refused-entry half below finds its bytes gone once the file is.
+    let mut fx = Fx::with_claims_after(|fx| {
+        file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", true, false).unwrap();
+    });
     settings_set::set(&mut fx.core, &fx.cap, "view.rows_per_page", &["3".into()]).unwrap();
     tm_core::audit::audit(&mut fx.core, &fx.cap, &tm_core::audit::Args::default()).unwrap();
     let out = fx.export("parity");
@@ -165,8 +169,10 @@ fn every_tm_data_entry_equals_the_read_interface_result() {
         compared >= 60,
         "looked for every page's calls; compared only {compared}"
     );
-    // A refused entry: the table's bytes made unavailable, claims.evidence
-    // is E3203 on the page and from the function alike (11.20).
+    // A refused entry: the table's bytes made unavailable (F1@v1 was kept
+    // as its fingerprint only before the claims, so no add kept its bytes),
+    // claims.evidence is E3203 on the page and from the function alike
+    // (11.20).
     std::fs::remove_file(fx.repo.join("de.tsv")).unwrap();
     let cache = fx.core.project.parse_cache_dir();
     if cache.exists() {

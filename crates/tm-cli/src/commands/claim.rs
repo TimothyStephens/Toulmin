@@ -14,9 +14,10 @@ use tm_core::read::Flag;
 use tm_core::read::claims::{
     ListFilter, claims_citing_rows, claims_evidence, claims_history, claims_list_json, claims_show,
 };
+use tm_core::view::pages::bytes_unavailable_reason;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, flags_text, open, owner_done, query, verdict_json, verdict_text};
+use super::{Run, confirmed, flags_text, open, owner_done, query, verdict_json, verdict_text};
 use crate::{ClaimAddArgs, ClaimCmd, KindArg, OutcomeArg};
 
 fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
@@ -33,12 +34,55 @@ fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
             KindArg::Mixed => Kind::Mixed,
         },
         qualifiers: a.qualifiers.clone(),
+        keep_confirmed: false,
+    }
+}
+
+/// Run an add or a supersede, asking the confirmation `tm file keep` asks
+/// when a cited version is above `keep.warn_mib` (section 9's `claim.add`
+/// row): a decline adds nothing and exits 0, as `tm file keep`'s decline
+/// keeps nothing.
+fn add_confirming(
+    core: &mut tm_core::Core,
+    mut args: claim_add::Args,
+    run: impl Fn(&mut tm_core::Core, &claim_add::Args) -> tm_core::Result<claim_add::Outcome>,
+) -> Run {
+    let mut outcome = run(core, &args)?;
+    if let claim_add::Outcome::NeedsConfirmation {
+        version,
+        size,
+        warn_mib,
+    } = &outcome
+    {
+        let ok = confirmed(&format!(
+            "{version} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?"
+        ));
+        if !ok {
+            return owner_done(
+                core,
+                json!({"added": false, "version": version.to_string(), "size": size, "warn_mib": warn_mib}),
+                format!(
+                    "not confirmed; nothing added (keep {version} as its fingerprint only first, `tm file keep {version} --fingerprint-only`, or confirm)"
+                ),
+            );
+        }
+        args.keep_confirmed = true;
+        outcome = run(core, &args)?;
+    }
+    match outcome {
+        claim_add::Outcome::Added(a) => {
+            let unavailable = bytes_unavailable_reason(core, a.check.event.body())?;
+            added(core, &a, unavailable.as_deref())
+        }
+        claim_add::Outcome::NeedsConfirmation { .. } => {
+            owner_done(core, json!({"added": false}), "not added")
+        }
     }
 }
 
 /// What an add or a supersede prints: the ref, the two events, the
-/// verdict, the flags, the spans found.
-fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
+/// versions kept, the verdict, the flags, the spans found.
+fn added(core: &tm_core::Core, added: &claim_add::Added, unavailable: Option<&str>) -> Run {
     let body = added.check.event.body();
     let flags: Vec<Value> = added.flags.iter().map(Flag::to_json).collect();
     let mut text = String::new();
@@ -47,7 +91,14 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
         "{} added ({} spans in the report)",
         added.claim_ref, added.spans
     );
-    text.push_str(&verdict_text(body));
+    for k in &added.kept {
+        let _ = writeln!(
+            text,
+            "kept {} ({} bytes compressed): the first claim citing it",
+            k.version, k.compressed_size
+        );
+    }
+    text.push_str(&verdict_text(body, unavailable));
     text.push_str(&flags_text(&flags));
     owner_done(
         core,
@@ -55,6 +106,11 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
             "ref": added.claim_ref.to_string(),
             "event": added.event.as_str(),
             "checked_event": added.checked_event.as_str(),
+            "kept": added.kept.iter().map(|k| json!({
+                "version": k.version.to_string(),
+                "compressed_size": k.compressed_size,
+                "event": k.event.as_str(),
+            })).collect::<Vec<_>>(),
             "verdict": verdict_json(body),
             "flags": flags,
             "spans": added.spans,
@@ -67,13 +123,13 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
 pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
     let mut core = open()?;
     match cmd {
-        ClaimCmd::Add(a) => {
-            let r = claim_add::add(&mut core, cap, &add_args(&a))?;
-            added(&core, &r)
-        }
+        ClaimCmd::Add(a) => add_confirming(&mut core, add_args(&a), |core, args| {
+            claim_add::add(core, cap, args)
+        }),
         ClaimCmd::Supersede { old, add } => {
-            let r = claim_supersede::supersede(&mut core, cap, old, &add_args(&add))?;
-            added(&core, &r)
+            add_confirming(&mut core, add_args(&add), |core, args| {
+                claim_supersede::supersede(core, cap, old, args)
+            })
         }
         ClaimCmd::Show {
             r#ref: claim_ref,
@@ -109,8 +165,9 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::Check { r#ref: claim_ref } => {
             let r = claim_check::recheck(&mut core, cap, claim_ref)?;
             let body = r.checked.event.body();
+            let unavailable = bytes_unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} checked again ({})\n", r.event);
-            text.push_str(&verdict_text(body));
+            text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
                 &core,
                 json!({"ref": claim_ref.to_string(), "checked_event": r.event.as_str(), "verdict": verdict_json(body)}),
@@ -137,8 +194,9 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::UpdateText { r#ref: claim_ref } => {
             let u = claim_update_text::update_text(&mut core, cap, claim_ref)?;
             let body = u.check.event.body();
+            let unavailable = bytes_unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
-            text.push_str(&verdict_text(body));
+            text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
                 &core,
                 json!({

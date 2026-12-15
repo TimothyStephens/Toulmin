@@ -135,7 +135,10 @@ fn supersede_creates_a_new_ref_that_points_back() {
     let mut args = fx.claim_args(6);
     args.expected_ref = Some(r("C11"));
     args.sentence = "Exactly three genes pass padj below 0.01".into();
-    let added = claim_supersede::supersede(&mut fx.core, &fx.cap, r("C6"), &args).unwrap();
+    let added = claim_supersede::supersede(&mut fx.core, &fx.cap, r("C6"), &args)
+        .unwrap()
+        .into_added()
+        .expect("no keep asked for confirmation");
     assert_eq!(added.claim_ref, r("C11"), "the next C<n>");
     assert_eq!(added.check.event.body()["assertion"]["outcome"], "holds");
     let old = claims_show(&mut fx.core, r("C6"), None).unwrap();

@@ -21,7 +21,10 @@ fn a_human_writer_adds_a_quantitative_claim_and_sees_the_verdict() {
     let mut fx = Fx::registered();
     let args = fx.claim_args(1);
     assert_eq!(args.expected_ref, Some(ClaimRef::parse("C1").unwrap()));
-    let added = claim_add::add(&mut fx.core, &fx.cap, &args).expect("tm claim add");
+    let added = claim_add::add(&mut fx.core, &fx.cap, &args)
+        .expect("tm claim add")
+        .into_added()
+        .expect("no keep asked for confirmation");
     assert_eq!(
         added.claim_ref.to_string(),
         "C1",
@@ -103,6 +106,7 @@ fn a_human_writer_adds_a_quantitative_claim_and_sees_the_verdict() {
             assert_file: Some(fx.repo.join("claims/1/assert.json")),
             kind: Kind::Quantitative,
             qualifiers: None,
+            keep_confirmed: false,
         },
     )
     .unwrap_err();
@@ -130,9 +134,12 @@ fn a_human_writer_adds_a_quantitative_claim_and_sees_the_verdict() {
             assert_file: None,
             kind: Kind::Qualitative,
             qualifiers: None,
+            keep_confirmed: false,
         },
     )
-    .unwrap();
+    .unwrap()
+    .into_added()
+    .expect("no keep asked for confirmation");
     let body = added.check.event.body();
     assert_eq!(body["evidence"]["outcome"], "holds", "{body:?}");
     assert!(

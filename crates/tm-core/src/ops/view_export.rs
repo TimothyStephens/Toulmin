@@ -268,7 +268,7 @@ mod tests {
 
     use super::*;
     use crate::ops::{
-        claim_add, claim_review, file_register, report_add, settings_set, table_spec,
+        claim_add, claim_review, file_attrs, file_register, report_add, settings_set, table_spec,
     };
     use crate::read::claims;
     use crate::testutil::Fixture;
@@ -292,6 +292,13 @@ mod tests {
     /// every page sanitized (11.20's rule for every owner- or agent-written
     /// string).
     fn project() -> Fixture {
+        project_after(|_| {})
+    }
+
+    /// [`project`] with `setup` run after the registration and before the
+    /// claims: each add keeps the versions it cites (7.1), so a test that
+    /// needs `F1@v1` without kept bytes keeps its fingerprint only here.
+    fn project_after(setup: impl FnOnce(&mut Fixture)) -> Fixture {
         let mut fx = Fixture::init();
         fx.write("de.tsv", TABLE);
         fx.write(
@@ -325,6 +332,7 @@ mod tests {
         });
         table_spec::set(&mut fx.core, &fx.cap, "F1", &draft).unwrap();
         report_add::add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
+        setup(&mut fx);
         claim_add::add(
             &mut fx.core,
             &fx.cap,
@@ -337,6 +345,7 @@ mod tests {
                 assert_file: None,
                 kind: Kind::Qualitative,
                 qualifiers: Some("in this dataset <script>alert(2)</script>".into()),
+                keep_confirmed: false,
             },
         )
         .unwrap();
@@ -382,6 +391,7 @@ mod tests {
                 assert_file: Some(assert),
                 kind: Kind::Quantitative,
                 qualifiers: None,
+                keep_confirmed: false,
             },
         )
         .unwrap();
@@ -709,6 +719,7 @@ mod tests {
                 assert_file: Some(assert),
                 kind: Kind::Quantitative,
                 qualifiers: None,
+                keep_confirmed: false,
             },
         )
         .unwrap();
@@ -1059,11 +1070,14 @@ mod tests {
     /// 11.20: a page query refused with a catalog error is a
     /// `{query, params, error}` entry, and the section that needed it says
     /// it is not available with the code; the export goes on. The table's
-    /// bytes are made unavailable (`E3203`): the file is deleted and the
-    /// parse cache emptied, and the version was never kept.
+    /// bytes are made unavailable (`E3203`): the owner kept `F1@v1` as its
+    /// fingerprint only before the claims (so no add kept its bytes), then
+    /// the file is deleted and the parse cache emptied.
     #[test]
     fn a_refused_query_is_an_error_entry_and_an_unavailable_section() {
-        let mut fx = project();
+        let mut fx = project_after(|fx| {
+            file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", true, false).unwrap();
+        });
         std::fs::remove_file(fx.repo.join("de.tsv")).unwrap();
         let cache = fx.core.project.parse_cache_dir();
         if cache.exists() {

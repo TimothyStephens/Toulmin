@@ -676,7 +676,9 @@ fn forged_latest_fingerprint_changes_no_audit_result() {
     args.cited = vec!["F1@v1".to_owned()];
     args.sentence = "Differential expression was measured per gene".to_owned();
     let added = claim_add::add(&mut fx.core, &fx.cap, &args)
-        .unwrap_or_else(|e| panic!("looked for a qualitative claim citing F1@v1 added; got {e}"));
+        .unwrap_or_else(|e| panic!("looked for a qualitative claim citing F1@v1 added; got {e}"))
+        .into_added()
+        .expect("no keep asked for confirmation");
     assert_eq!(
         added
             .check
@@ -951,8 +953,11 @@ fn a_claim_cites_row_removed_from_the_index_removes_no_version_from_the_audits_c
 fn tm_status_decides_the_second_equivalence_from_the_kept_bytes_not_from_a_cache_equal_to_the_edit()
 {
     let mut fx = Fx::with_claims();
-    file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", false, true).unwrap();
     let (row, spec_fp, path) = parse_cache_of(&mut fx, "F1@v1");
+    assert!(
+        row.bytes_kept(),
+        "looked for F1@v1 kept by the first claim citing it (7.1; an owner claim's add is its first promotion); got {row:?}"
+    );
     let cache = fx.core.parse_cache();
     let true_batch = cache.load(&row.fingerprint, &spec_fp).unwrap().unwrap();
     assert_eq!(
@@ -1090,7 +1095,14 @@ fn since_names_an_audit_the_index_alone_holds_is_e7201() {
 
 #[test]
 fn verdict_data_changed() {
-    let mut fx = Fx::with_claims();
+    // The owner kept F1@v1 and F2@v1 as their fingerprints only before the
+    // claims, so the adds kept no bytes for them (5.6: no upgrade) and the
+    // two tables are the 7.3 columns without pinned bytes.
+    let mut fx = Fx::with_claims_after(|fx| {
+        for v in ["F1@v1", "F2@v1"] {
+            file_attrs::keep(&mut fx.core, &fx.cap, v, true, false).unwrap();
+        }
+    });
     let clean = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert_eq!(clean.counts.verdicts_changed, 0, "{:?}", clean.counts);
     // Two tables edited by hand, neither version's bytes kept.
@@ -1388,7 +1400,10 @@ fn a_parse_cache_with_an_altered_value_is_reported_under_e3402_and_the_verdicts_
         .unwrap();
     for n in 1..=10 {
         let args = fx.claim_args(n);
-        claim_add::add(&mut fx.core, &fx.cap, &args).unwrap_or_else(|e| panic!("claim {n}: {e}"));
+        claim_add::add(&mut fx.core, &fx.cap, &args)
+            .unwrap_or_else(|e| panic!("claim {n}: {e}"))
+            .into_added()
+            .unwrap_or_else(|| panic!("claim {n}: a keep asked for confirmation"));
     }
     let list = claims_list_json(&mut fx.core, &ListFilter::default()).unwrap();
     let c2 = list

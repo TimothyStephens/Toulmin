@@ -131,13 +131,27 @@ impl Fx {
         fx
     }
 
-    /// The fixture with its ten claims added.
+    /// The fixture with its ten claims added. Each add keeps the versions
+    /// it cites (7.1: an owner claim's add is its first promotion), so
+    /// after this every version the ten claims cite, `F1@v1` to `F5@v1`,
+    /// is kept.
     pub fn with_claims() -> Fx {
+        Fx::with_claims_after(|_| {})
+    }
+
+    /// [`Fx::with_claims`] with `setup` run between the registrations and
+    /// the ten adds: where a scenario needs a cited version without kept
+    /// bytes, the owner keeps its fingerprint only here, the one choice
+    /// an add does not override (5.6).
+    pub fn with_claims_after(setup: impl FnOnce(&mut Fx)) -> Fx {
         let mut fx = Fx::registered();
+        setup(&mut fx);
         for n in 1..=10 {
             let args = fx.claim_args(n);
             claim_add::add(&mut fx.core, &fx.cap, &args)
-                .unwrap_or_else(|e| panic!("claim {n}: {e}"));
+                .unwrap_or_else(|e| panic!("claim {n}: {e}"))
+                .into_added()
+                .unwrap_or_else(|| panic!("claim {n}: a keep asked for confirmation"));
         }
         fx
     }
@@ -156,6 +170,7 @@ impl Fx {
             assert_file: None,
             kind: Kind::Qualitative,
             qualifiers: None,
+            keep_confirmed: false,
         };
         let mut i = 0;
         while i + 1 < lines.len() {

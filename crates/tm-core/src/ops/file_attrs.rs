@@ -1,14 +1,20 @@
 //! `file.keep`, `file.removable`, `file.restore`, `file.rename` (section 9;
-//! section 6; item 74), each a 6.3 transition Files checks.
+//! section 6; item 74), each a 6.3 transition Files checks. The keep is
+//! one path for `tm file keep` and for `claim.add`'s keep of its cited
+//! versions (7.1: an owner claim's add is its first promotion; D4): the
+//! size rules of 11.19 in [`size_rules`], the copy in [`copy_and_mark`].
+
+use std::path::{Path, PathBuf};
 
 use tm_files::version::KeepReason;
-use tm_files::{Identity, Version};
+use tm_files::{Identity, State, Version};
+use tm_formats::events::KnownEvent;
 use tm_formats::id::{EventId, VersionHandle};
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::{
-    Bytes, Core, file_by_handle_or_path, latest_version, locate_bytes, owner, read_version,
-    version_by_handle,
+    Bytes, Core, Locked, VersionRow, file_by_handle_or_path, latest_version, locate_bytes, owner,
+    pinned_bytes, read_version, version_by_handle,
 };
 use crate::{Code, Error, Result, stat_cache};
 
@@ -34,6 +40,119 @@ pub enum Keep {
     },
 }
 
+/// The 6.3 transition of a keep, checked before any bytes move: the
+/// identity's state with `row` as its latest version, after `keep`.
+///
+/// # Errors
+/// `E3201` when 6.3 does not allow it (not registered, already kept, a
+/// directory version).
+fn keep_transition(
+    identity: &Identity,
+    row: &VersionRow,
+    v: &Version,
+    fingerprint_only: bool,
+) -> Result<State> {
+    if v.manifest.is_some() {
+        return Err(Error::code(
+            Code::E3201,
+            format!(
+                "cannot keep this file: {} is a directory version; a manifest has no raw bytes to keep",
+                row.handle
+            ),
+        ));
+    }
+    let mut state = identity.state();
+    state.latest = Some(row.kept());
+    state.apply(tm_files::Action::Keep { fingerprint_only })?;
+    Ok(state)
+}
+
+/// 11.19's size rules of keeping `size` bytes as `handle`, shared by
+/// `tm file keep` and `claim.add`'s keep (section 9's rows): above
+/// `keep.warn_mib` without `confirm_large` the keep needs the owner's
+/// confirmation (nothing is written; the CLI asks); over `keep.budget_mib`,
+/// counted over the index's kept bytes plus `pending` (the bytes an
+/// operation has already decided to keep), it is `E3202`, the message
+/// naming the two ways on. A fingerprint-only keep has no size.
+///
+/// # Errors
+/// `E3202`; `Error::Index`.
+fn size_rules(
+    core: &mut Core,
+    handle: VersionHandle,
+    size: u64,
+    fingerprint_only: bool,
+    confirm_large: bool,
+    pending: u64,
+) -> Result<Option<Keep>> {
+    if fingerprint_only {
+        return Ok(None);
+    }
+    let warn_mib = core.settings.u64_of("keep.warn_mib");
+    if !confirm_large && size > warn_mib.saturating_mul(1_048_576) {
+        return Ok(Some(Keep::NeedsConfirmation { size, warn_mib }));
+    }
+    if let Some(budget) = core.settings.int("keep.budget_mib") {
+        let kept: u64 = {
+            let mut tx = core.tx()?;
+            let rows = tx.query_rows(
+                "SELECT size FROM file_versions WHERE kept_object IS NOT NULL AND fingerprint_only = 0",
+                &[],
+            )?;
+            tx.rollback()?;
+            rows.iter().filter_map(|r| r.get(0).as_u64()).sum()
+        };
+        let budget_bytes = u64::try_from(budget).unwrap_or(0).saturating_mul(1_048_576);
+        let total = kept.saturating_add(pending).saturating_add(size);
+        if total > budget_bytes {
+            return Err(Error::code(
+                Code::E3202,
+                format!(
+                    "keeping {handle} ({size} bytes) would put the kept bytes at {total} over the budget of {budget} MiB: keep the version as its fingerprint only (`tm file keep {handle} --fingerprint-only`), or raise the budget (`tm settings set keep.budget_mib N`)"
+                ),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+/// Copy a version's bytes from `path` into the object store (11.21: hashed
+/// as they stream, `E3203` when they no longer hash to the pinned
+/// fingerprint) and build its `file.kept`; `compressed_size` 0 and no copy
+/// for a fingerprint-only keep.
+///
+/// # Errors
+/// `E3203`; `E2008`; `Error::Io`; `E3201` from the transition.
+fn copy_and_mark(
+    locked: &mut Locked<'_>,
+    row: &VersionRow,
+    v: &Version,
+    state: State,
+    path: Option<&Path>,
+    reason: KeepReason,
+) -> Result<(Version, KnownEvent, u64)> {
+    let compressed_size = match path {
+        None => 0,
+        Some(path) => {
+            let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+            locked
+                .core
+                .project
+                .record
+                .keep(&mut f, &row.fingerprint)?
+                .compressed_size
+        }
+    };
+    let (after, ev) = v.kept(
+        state,
+        &row.fingerprint,
+        compressed_size,
+        reason,
+        path.is_none(),
+    )?;
+    Ok((after, ev, compressed_size))
+}
+
 /// `tm file keep HANDLE [--fingerprint-only]` (D4; 5.5; 11.21 Objects).
 /// `version` is `F<n>@v<m>` or `F<n>` (its latest version).
 ///
@@ -50,65 +169,17 @@ pub fn keep(
 ) -> Result<Keep> {
     let (identity, row) = resolve_version(core, version)?;
     let v = read_version(core, &row)?;
-    if v.manifest.is_some() {
-        return Err(Error::code(
-            Code::E3201,
-            format!(
-                "cannot keep this file: {} is a directory version; a manifest has no raw bytes to keep",
-                row.handle
-            ),
-        ));
-    }
-    let mut state = identity.state();
-    state.latest = Some(row.kept());
-    // The transition is checked before any bytes move.
-    state.apply(tm_files::Action::Keep { fingerprint_only })?;
-    let warn_mib = core.settings.u64_of("keep.warn_mib");
-    if !fingerprint_only && !confirm_large && v.size > warn_mib.saturating_mul(1_048_576) {
-        return Ok(Keep::NeedsConfirmation {
-            size: v.size,
-            warn_mib,
-        });
-    }
-    if let Some(budget) = core.settings.int("keep.budget_mib")
-        && !fingerprint_only
-    {
-        let kept: u64 = {
-            let mut tx = core.tx()?;
-            let rows = tx.query_rows(
-                "SELECT size FROM file_versions WHERE kept_object IS NOT NULL AND fingerprint_only = 0",
-                &[],
-            )?;
-            tx.rollback()?;
-            rows.iter().filter_map(|r| r.get(0).as_u64()).sum()
-        };
-        let budget_bytes = u64::try_from(budget).unwrap_or(0).saturating_mul(1_048_576);
-        if kept.saturating_add(v.size) > budget_bytes {
-            return Err(Error::code(
-                Code::E3202,
-                format!(
-                    "keeping {} ({} bytes) would put the kept bytes at {} over the budget of {budget} MiB",
-                    row.handle,
-                    v.size,
-                    kept.saturating_add(v.size)
-                ),
-            ));
-        }
+    // The transition and the size rules are checked before any bytes move.
+    let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
+    if let Some(needs) = size_rules(core, row.handle, v.size, fingerprint_only, confirm_large, 0)? {
+        return Ok(needs);
     }
     let mut locked = core.lock(cap, |_, _| {})?;
-    let compressed_size = if fingerprint_only {
-        0
+    let path = if fingerprint_only {
+        None
     } else {
         match locate_bytes(locked.core.env(), &identity, &row)? {
-            Bytes::OnDisk(path) => {
-                let mut f = std::fs::File::open(&path).map_err(|e| Error::io(&path, e))?;
-                locked
-                    .core
-                    .project
-                    .record
-                    .keep(&mut f, &row.fingerprint)?
-                    .compressed_size
-            }
+            Bytes::OnDisk(path) => Some(path),
             Bytes::Kept(_) => {
                 return Err(Error::code(
                     Code::E3201,
@@ -117,12 +188,13 @@ pub fn keep(
             }
         }
     };
-    let (after, ev) = v.kept(
+    let (after, ev, compressed_size) = copy_and_mark(
+        &mut locked,
+        &row,
+        &v,
         state,
-        &row.fingerprint,
-        compressed_size,
+        path.as_deref(),
         KeepReason::Owner,
-        fingerprint_only,
     )?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
@@ -131,6 +203,145 @@ pub fn keep(
         compressed_size,
         event: committed.own()[0].clone(),
     })
+}
+
+/// One cited version `claim.add` will keep: decided before the lock by
+/// [`plan_cited_keeps`], copied under it by [`keep_planned`].
+#[derive(Debug, Clone)]
+pub struct PlannedKeep {
+    row: VersionRow,
+    version: Version,
+    state: State,
+    path: PathBuf,
+}
+
+/// What [`plan_cited_keeps`] decided.
+#[derive(Debug, Clone)]
+pub enum KeepPlan {
+    /// A cited version is above `keep.warn_mib` and the owner has not
+    /// confirmed: nothing is written; the CLI asks and calls again.
+    NeedsConfirmation {
+        /// The version.
+        version: VersionHandle,
+        /// Its size in bytes.
+        size: u64,
+        /// The threshold in MiB.
+        warn_mib: u64,
+    },
+    /// The versions to keep, in `cited` order; empty when every cited
+    /// version is kept already or cannot be kept.
+    Ready(Vec<PlannedKeep>),
+}
+
+/// A kept cited version, as `claim.add` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptCited {
+    /// The version.
+    pub version: VersionHandle,
+    /// Bytes in the object store.
+    pub compressed_size: u64,
+    /// The `file.kept` event.
+    pub event: EventId,
+}
+
+/// Decide which of an add's cited versions it keeps (section 9's
+/// `claim.add` row; 7.1; D4), before the lock, as `tm file keep` decides
+/// its confirmation: each version in `cited` whose bytes are not kept
+/// and are on disk matching the pinned fingerprint (hashed now) is
+/// planned, under the 6.3 transition and 11.19's size rules with the
+/// budget counted over the versions planned together. A version already
+/// kept, or kept as its fingerprint only (5.6: no upgrade), a version
+/// whose pinned bytes are unavailable (missing, or differing from the
+/// pinned fingerprint: the claim is recorded with 7.3's outcome), and a
+/// directory version (item 74: no raw bytes) are not kept and refuse
+/// nothing.
+///
+/// # Errors
+/// `E3202` over `keep.budget_mib`; `E6001` for a version that is not
+/// registered; `Error::Io`; `Error::Index`.
+pub fn plan_cited_keeps(
+    core: &mut Core,
+    cited: &[VersionHandle],
+    confirm_large: bool,
+) -> Result<KeepPlan> {
+    let mut planned = Vec::new();
+    let mut pending = 0u64;
+    for handle in cited {
+        let (file, row) = {
+            let mut tx = core.tx()?;
+            let r = super::citable(&mut tx, handle)?;
+            tx.rollback()?;
+            r
+        };
+        if row.kept() != tm_files::Kept::No {
+            continue;
+        }
+        let v = read_version(core, &row)?;
+        if v.manifest.is_some() {
+            continue;
+        }
+        let pinned = VersionRow {
+            fingerprint: v.fingerprint.clone(),
+            ..row.clone()
+        };
+        let Some(Bytes::OnDisk(path)) = pinned_bytes(core.env(), &file.identity, &pinned)? else {
+            continue;
+        };
+        let state = keep_transition(&file.identity, &pinned, &v, false)?;
+        if let Some(Keep::NeedsConfirmation { size, warn_mib }) =
+            size_rules(core, pinned.handle, v.size, false, confirm_large, pending)?
+        {
+            return Ok(KeepPlan::NeedsConfirmation {
+                version: pinned.handle,
+                size,
+                warn_mib,
+            });
+        }
+        pending = pending.saturating_add(v.size);
+        planned.push(PlannedKeep {
+            row: pinned,
+            version: v,
+            state,
+            path,
+        });
+    }
+    Ok(KeepPlan::Ready(planned))
+}
+
+/// Copy each planned version into the object store under the lock and
+/// build its `file.kept` (reason `promotion`), for the caller's batch. A
+/// version another writer kept since the plan is skipped; a file that
+/// changed since the plan fails the copy's own hash with `E3203`, and the
+/// caller writes nothing.
+///
+/// # Errors
+/// `E3203`; `E2008`; `Error::Io`; `Error::Index`.
+pub fn keep_planned(
+    locked: &mut Locked<'_>,
+    planned: Vec<PlannedKeep>,
+) -> Result<Vec<(VersionHandle, u64, KnownEvent)>> {
+    let mut out = Vec::with_capacity(planned.len());
+    for k in planned {
+        let now = {
+            let mut tx = locked.core.tx()?;
+            let r = version_by_handle(&mut tx, &k.row.handle)?;
+            tx.rollback()?;
+            r
+        };
+        if now.is_none_or(|r| r.kept() != tm_files::Kept::No) {
+            continue;
+        }
+        let (_, ev, compressed_size) = copy_and_mark(
+            locked,
+            &k.row,
+            &k.version,
+            k.state,
+            Some(k.path.as_path()),
+            KeepReason::Promotion,
+        )?;
+        out.push((k.row.handle, compressed_size, ev));
+    }
+    Ok(out)
 }
 
 fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::VersionRow)> {

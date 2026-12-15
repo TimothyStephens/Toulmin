@@ -18,6 +18,7 @@
     reason = "a test harness: panics report what was looked for"
 )]
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -72,8 +73,18 @@ impl Project {
 
     /// The fixture project (item 82a): the five files registered in order,
     /// the three parse specs, the panels, the report, and the ten claims,
-    /// each through the command the user docs show.
+    /// each through the command the user docs show. Each add keeps the
+    /// versions it cites (7.1: an owner claim's add is its first
+    /// promotion), so `F1@v1` to `F5@v1` are kept afterwards.
     fn fixture() -> Project {
+        Project::fixture_after(|_| {})
+    }
+
+    /// [`Project::fixture`] with `setup` run between the report's
+    /// registration and the ten adds: a test that needs a cited version
+    /// without kept bytes keeps its fingerprint only there, the owner's
+    /// choice an add does not override (5.6).
+    fn fixture_after(setup: impl FnOnce(&Project)) -> Project {
         let p = Project::initialized();
         p.ok(&[
             "file",
@@ -153,6 +164,7 @@ impl Project {
         ]);
         p.ok(&["file", "panels", "F5", "A", "B"]);
         p.ok(&["report", "add", "report.md"]);
+        setup(&p);
         for n in 1..=10 {
             let args = p.claim_args(n);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -569,11 +581,16 @@ fn evidence_moved_subjects(p: &Project) -> Vec<String> {
 /// Item 48 (d) and 5.6's `evidence moved` row (owner ruling B,
 /// 2026-12-12): a kept table re-sorted in place is the same table by key,
 /// decided from its kept bytes, so the new version is `metadata_only` and
-/// no citing claim is flagged.
+/// no citing claim is flagged. The bytes were kept by the first claim
+/// citing F1@v1 (7.1; p8-keep): no `tm file keep` runs here.
 #[test]
 fn a_re_sorted_kept_table_is_versioned_metadata_only_and_flags_no_citing_claim() {
     let p = Project::fixture();
-    p.ok(&["file", "keep", "F1@v1"]);
+    let v1 = version_entry(&p, "F1", "F1@v1");
+    assert_eq!(
+        v1["kept"], "bytes",
+        "looked for F1@v1 kept by C1's add, the first claim citing it; got {v1}"
+    );
     let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
     std::fs::write(p.repo.join("de.tsv"), re_sorted(&text)).unwrap();
     let v = p.json(&["status"]);
@@ -594,14 +611,17 @@ fn a_re_sorted_kept_table_is_versioned_metadata_only_and_flags_no_citing_claim()
     );
 }
 
-/// The same edit of a table that was never kept: the previous version's
-/// pinned bytes are gone (the disk holds the new bytes), so the second
-/// equivalence is not decided, the parse cache alone never decides it, the
-/// version is `content_changed`, and every citing claim is flagged
-/// `evidence moved` (item 48 (d); 5.6).
+/// The same edit of a table whose bytes were not kept: the owner kept
+/// F1@v1 as its fingerprint only before the claims, which the adds do not
+/// upgrade (5.6), so the previous version's pinned bytes are gone (the
+/// disk holds the new bytes), the second equivalence is not decided, the
+/// parse cache alone never decides it, the version is `content_changed`,
+/// and every citing claim is flagged `evidence moved` (item 48 (d); 5.6).
 #[test]
-fn a_re_sorted_unkept_table_is_content_changed_and_flags_the_citing_claims() {
-    let p = Project::fixture();
+fn a_re_sorted_fingerprint_only_table_is_content_changed_and_flags_the_citing_claims() {
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+    });
     let cache = cache_file(&p, "de.tsv");
     let cache_bytes = std::fs::read(&cache).unwrap();
     let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
@@ -615,7 +635,7 @@ fn a_re_sorted_unkept_table_is_content_changed_and_flags_the_citing_claims() {
     let v2 = version_entry(&p, "F1", "F1@v2");
     assert_eq!(
         v2["content_label"], "content_changed",
-        "looked for F1@v2 labeled content_changed: F1@v1's bytes are not kept, so the cache alone may not decide the equivalence; got {v2}"
+        "looked for F1@v2 labeled content_changed: F1@v1's bytes are not kept (fingerprint only), so the cache alone may not decide the equivalence; got {v2}"
     );
     let mut moved = evidence_moved_subjects(&p);
     moved.sort();
@@ -638,8 +658,8 @@ fn a_re_sorted_unkept_table_is_content_changed_and_flags_the_citing_claims() {
 /// label is the one the bytes give.
 #[test]
 fn a_parse_cache_of_another_schema_on_the_hand_edit_path_is_a_miss_reparsed_from_the_kept_bytes() {
+    // F1@v1's bytes were kept by C1's add (7.1).
     let p = Project::fixture();
-    p.ok(&["file", "keep", "F1@v1"]);
     let de = cache_file(&p, "de.tsv");
     let samples_bytes = std::fs::read(cache_file(&p, "samples.tsv")).unwrap();
     std::fs::write(&de, &samples_bytes).unwrap();
@@ -744,6 +764,334 @@ fn a_parquet_table_replaced_by_non_parquet_bytes_is_content_changed_and_flags_th
         vec!["C11"],
         "looked for evidence moved on the claim citing F6@v1 (a newer version exists); got {moved:?}"
     );
+}
+
+// ------------------------------------------------------- claim add keeps
+
+/// The kept objects in the record's store.
+fn kept_objects(p: &Project) -> usize {
+    let dir = p.tmp.path().join("record/objects/sha256");
+    if dir.is_dir() { walk(&dir).len() } else { 0 }
+}
+
+/// The chain head's `seq`, `batch`, and `last_id` (`main/HEAD`; 11.3),
+/// the fields a refused operation leaves unchanged (the epoch moves with
+/// every lock).
+fn head_position(p: &Project) -> Value {
+    let head: Value =
+        serde_json::from_slice(&std::fs::read(p.tmp.path().join("record/main/HEAD")).unwrap())
+            .unwrap();
+    json!({"seq": head["seq"], "batch": head["batch"], "last_id": head["last_id"]})
+}
+
+/// Copy de.tsv to `name` and register it (a file no claim cites yet).
+fn register_copy(p: &Project, name: &str) -> String {
+    std::fs::copy(p.repo.join("de.tsv"), p.repo.join(name)).unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        name,
+        "--title",
+        "A copy of de.tsv",
+        "--description",
+        "Registered after the fixture's claims",
+    ]);
+    r["version"]["version"].as_str().unwrap().to_owned()
+}
+
+/// Section 9's `claim.add` row (owner ruling A, 2026-12-12; 7.1; D4): the
+/// fixture's adds kept the five cited versions (`file show` reports each
+/// kept, with reason `promotion` on its `file.kept`); a further claim
+/// citing a kept version keeps nothing and adds no object; a claim citing
+/// a version no claim cited yet keeps it, in the add's own output; and
+/// after `de.tsv` is deleted `tm claim check C1` still holds, from the
+/// kept bytes.
+#[test]
+fn claim_add_keeps_each_cited_version_once_and_a_check_holds_from_the_kept_bytes() {
+    let p = Project::fixture();
+    for (file, handle) in [
+        ("F1", "F1@v1"),
+        ("F2", "F2@v1"),
+        ("F3", "F3@v1"),
+        ("F4", "F4@v1"),
+        ("F5", "F5@v1"),
+    ] {
+        let v = version_entry(&p, file, handle);
+        assert_eq!(
+            v["kept"], "bytes",
+            "looked for {handle} kept by the first claim citing it; got {v}"
+        );
+    }
+    assert_eq!(kept_objects(&p), 5, "one object per cited version");
+    let again = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Differential expression was measured per gene",
+        "--cited",
+        "F1@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(again["ref"], "C11", "{again}");
+    assert_eq!(
+        again["kept"],
+        json!([]),
+        "a second claim citing F1@v1 keeps nothing (the version is kept already); got {again}"
+    );
+    assert_eq!(kept_objects(&p), 5, "no second object for F1@v1");
+    let extra = register_copy(&p, "extra.tsv");
+    assert_eq!(extra, "F6@v1");
+    let first = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured too",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(first["ref"], "C12", "{first}");
+    assert_eq!(
+        first["kept"][0]["version"], "F6@v1",
+        "the first claim citing F6@v1 keeps it; got {first}"
+    );
+    assert!(
+        first["kept"][0]["event"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("sha256:")),
+        "{first}"
+    );
+    assert_eq!(kept_objects(&p), 6, "{first}");
+    let text = p.ok(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured twice",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert!(
+        !text.contains("kept F6@v1"),
+        "a second claim citing F6@v1 prints no keep; got {text}"
+    );
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(v6["kept"], "bytes", "{v6}");
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"]["outcome"]
+        ),
+        (&json!("holds"), &json!("holds")),
+        "with de.tsv gone C1 is checked over F1@v1's kept bytes (7.3's first column); got {c}"
+    );
+}
+
+/// 5.6 and 5.5: a version the owner kept as its fingerprint only stays so
+/// through the adds (no upgrade), the claims citing it carry `evidence
+/// not kept`, and with the file gone the outcome is 7.3's fingerprint-only
+/// column on both checks, the reason naming the owner's choice.
+#[test]
+fn a_fingerprint_only_version_is_not_kept_by_the_adds_and_its_claims_carry_evidence_not_kept() {
+    let p = Project::fixture_after(|p| {
+        let fp = p.json(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+        assert_eq!(fp["fingerprint_only"], true, "{fp}");
+    });
+    let v1 = version_entry(&p, "F1", "F1@v1");
+    assert_eq!(
+        v1["kept"], "fingerprint_only",
+        "no add upgraded it (5.6); got {v1}"
+    );
+    assert_eq!(
+        kept_objects(&p),
+        4,
+        "F2@v1 to F5@v1 kept, F1@v1 not; the fingerprint-only keep stores no object"
+    );
+    let flags = p.json(&["status", "--flags", "--name", "evidence not kept"]);
+    let mut subjects: Vec<&str> = flags
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["subject"].as_str().unwrap())
+        .collect();
+    subjects.sort_unstable();
+    subjects.dedup();
+    assert_eq!(subjects, ["C1", "C2", "C3", "C4", "C5", "C6"], "{flags}");
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C2"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"]["outcome"],
+            &c["verdict"]["assertion"]["observed"]
+        ),
+        (
+            &json!("not_checkable"),
+            &json!("not_checkable"),
+            &Value::Null
+        ),
+        "7.3's fingerprint-only-and-missing column for a whole-file citation, the assertion not run (7.2); got {c}"
+    );
+    assert!(
+        c["verdict"]["evidence"]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("fingerprint only and missing")),
+        "{c}"
+    );
+}
+
+/// Section 9's `claim.add` row: a keep over `keep.budget_mib` refuses the
+/// add with the keep's code, `E3202`, before any event or ref: the chain
+/// head, the claim list, the next ref, and the object store are as before,
+/// and the message names the two ways on.
+#[test]
+fn an_add_whose_keep_passes_the_budget_is_refused_with_e3202_and_writes_nothing() {
+    let p = Project::fixture();
+    let mut big = String::from("gene_id\tvalue\n");
+    let mut i = 0u64;
+    while big.len() <= 1_100_000 {
+        let _ = writeln!(big, "G{i:08}\t{}", i % 97);
+        i += 1;
+    }
+    std::fs::write(p.repo.join("big.tsv"), big).unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "big.tsv",
+        "--title",
+        "A table above one MiB",
+        "--description",
+        "Registered after the fixture's claims",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    p.ok(&["settings", "set", "keep.budget_mib", "1"]);
+    let before = head_position(&p);
+    let objects = kept_objects(&p);
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The big table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3202")), "{obj}");
+    let message = obj["message"].as_str().unwrap();
+    assert!(
+        message.contains("tm file keep F6@v1 --fingerprint-only")
+            && message.contains("keep.budget_mib"),
+        "the message names the two ways on; got {message}"
+    );
+    assert_eq!(head_position(&p), before, "nothing was appended");
+    assert_eq!(kept_objects(&p), objects, "nothing was copied");
+    assert_eq!(p.json(&["claim", "list"]).as_array().unwrap().len(), 10);
+    p.ok(&["settings", "unset", "keep.budget_mib"]);
+    let next = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Six samples were sequenced, again",
+        "--cited",
+        "F2@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(
+        next["ref"], "C11",
+        "the refused add allocated no ref; got {next}"
+    );
+}
+
+/// Section 9's `claim.add` row, R4: a cited version whose file differs
+/// from its pinned fingerprint at add time is not kept and the add is not
+/// refused; the claim is recorded with 7.3's outcome (whole file, disk
+/// differs: holds, flag `evidence moved`).
+#[test]
+fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_and_is_recorded() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(
+        added["kept"],
+        json!([]),
+        "a version whose bytes differ is not kept; got {added}"
+    );
+    assert_eq!(
+        added["verdict"]["evidence"]["outcome"], "holds",
+        "7.3's whole-file row, disk differs; got {added}"
+    );
+    assert!(
+        added["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "evidence moved"),
+        "{added}"
+    );
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(v6["kept"], "no", "{v6}");
+    assert_eq!(kept_objects(&p), 5);
+}
+
+/// Section 9's `claim.supersede` row: the replacement's add keeps a cited
+/// version no claim cited before, as `claim.add` does.
+#[test]
+fn claim_supersede_keeps_the_versions_its_replacement_cites() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let s = p.json(&[
+        "claim",
+        "supersede",
+        "C7",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Six samples were sequenced, per the extra table",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(s["ref"], "C11", "{s}");
+    assert_eq!(s["kept"][0]["version"], "F6@v1", "{s}");
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(v6["kept"], "bytes", "{v6}");
+    assert_eq!(kept_objects(&p), 6);
 }
 
 // ------------------------------------------------------------------ file
@@ -946,14 +1294,38 @@ fn file_rows_lineage_keep_removable_rename_panels_and_restore() {
     assert_eq!(lin["nodes"].as_array().unwrap().len(), 1, "{lin}");
     assert_eq!(lin["nodes"][0]["kind"], "registered_input", "{lin}");
     assert_eq!(lin["depth"], 3, "{lin}");
-    // Keep the bytes, then the fingerprint only is refused as a transition.
-    let kept = p.json(&["file", "keep", "F2@v1"]);
-    assert_eq!(kept["kept"], true, "{kept}");
-    assert_eq!(p.code(&["file", "keep", "F2@v1"]), "E3201");
-    let fp = p.json(&["file", "keep", "F3", "--fingerprint-only"]);
-    assert_eq!(fp["fingerprint_only"], true, "{fp}");
+    // Every version the ten claims cite was kept by its first citing
+    // claim's add (7.1), so an owner keep of F2@v1 is refused as a
+    // transition; a file registered afterwards is kept by hand, and a
+    // second one as its fingerprint only (the docs' section 8).
     let shown = p.json(&["file", "show", "F2"]);
+    assert_eq!(
+        shown["versions"][0]["kept"], "bytes",
+        "F2@v1 was kept by C7's add; {shown}"
+    );
+    assert_eq!(p.code(&["file", "keep", "F2@v1"]), "E3201");
+    for (name, handle) in [("extra.tsv", "F6"), ("extra2.tsv", "F7")] {
+        std::fs::copy(p.repo.join("de.tsv"), p.repo.join(name)).unwrap();
+        let r = p.json(&[
+            "file",
+            "register",
+            name,
+            "--title",
+            "Extra copy",
+            "--description",
+            "A copy of de.tsv registered after the claims",
+        ]);
+        assert_eq!(r["file"], handle, "{r}");
+    }
+    let kept = p.json(&["file", "keep", "F6@v1"]);
+    assert_eq!(kept["kept"], true, "{kept}");
+    assert_eq!(p.code(&["file", "keep", "F6@v1"]), "E3201");
+    let fp = p.json(&["file", "keep", "F7", "--fingerprint-only"]);
+    assert_eq!(fp["fingerprint_only"], true, "{fp}");
+    let shown = p.json(&["file", "show", "F6"]);
     assert_eq!(shown["versions"][0]["kept"], "bytes", "{shown}");
+    let shown = p.json(&["file", "show", "F7"]);
+    assert_eq!(shown["versions"][0]["kept"], "fingerprint_only", "{shown}");
     // Removable, twice is a transition refusal; restore is E3201 in gate A
     // (nothing retires a file before gate C).
     let r = p.json(&["file", "removable", "F3"]);
@@ -1999,7 +2371,13 @@ fn apply_commits_a_review_from_an_action_file_after_confirmation() {
 
 #[test]
 fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
-    let p = Project::fixture();
+    // F1@v1 and F2@v1 are kept as their fingerprints only before the
+    // claims (the owner's choice, 5.6), so the adds keep no bytes for them
+    // and the hand edits below leave their pinned bytes unavailable.
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+        p.ok(&["file", "keep", "F2@v1", "--fingerprint-only"]);
+    });
     assert_eq!(
         p.code(&["audit", "--since", "LAST"]),
         "E7201",
@@ -2034,9 +2412,8 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
     );
     let text = p.ok(&["audit"]);
     assert!(text.contains("verdicts re-run 10, changed 0"), "{text}");
-    // Two tables edited by hand, neither version's bytes kept: the fixture
-    // runs no `tm file keep`, and `tm claim add` keeps nothing (keeping is
-    // the first promotion's or `tm file keep`'s, 6.2).
+    // Two tables edited by hand, neither version's bytes kept: the owner
+    // kept both as their fingerprints only, which no add upgrades (5.6).
     //
     // de.tsv (F1@v1) is cited whole by C1 to C6, with steps: 7.3's
     // whole-file row holds against the pinned version whatever disk holds,
@@ -2253,7 +2630,12 @@ fn a_parse_cache_file_of_another_schema_is_a_miss_reparsed_from_the_pinned_bytes
 /// rewrote it.
 #[test]
 fn with_the_pinned_bytes_unavailable_the_assertion_is_not_checkable_and_the_cache_is_not_read() {
-    let p = Project::fixture();
+    // F1@v1 and F2@v1 are kept as their fingerprints only before the
+    // claims, so no add kept their bytes (5.6).
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+        p.ok(&["file", "keep", "F2@v1", "--fingerprint-only"]);
+    });
     let de = cache_file(&p, "de.tsv");
     let samples = cache_file(&p, "samples.tsv");
     let de_bytes = std::fs::read(&de).unwrap();
@@ -2344,7 +2726,11 @@ fn with_the_pinned_bytes_unavailable_the_assertion_is_not_checkable_and_the_cach
 /// (G9).
 #[test]
 fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_checkable() {
-    let p = Project::fixture();
+    // F1@v1 is kept as its fingerprint only before the claims (5.6), the
+    // one way a cited version has no kept bytes after its add (7.1).
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+    });
     std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
     let c = p.json(&["claim", "check", "C1"]);
     assert_eq!(
@@ -2353,15 +2739,22 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
             &c["verdict"]["assertion"]["outcome"]
         ),
         (&json!("not_checkable"), &json!("not_checkable")),
-        "a deleted, unkept version is not checkable on both checks (7.3, 7.2); got {c}"
+        "a deleted version kept as its fingerprint only is not checkable on both checks (7.3's fingerprint-only column, 7.2); got {c}"
     );
     // The verb's text, checked before the export: each check records a
     // claim.checked, and the parity test below compares the page's
-    // claims.show entry with the CLI's after it.
+    // claims.show entry with the CLI's after it. The reason names the way
+    // back for a fingerprint-only version and not `tm file keep`, which is
+    // refused for it (11.20; 5.6).
+    let reason = "the cited table's pinned bytes are unavailable; F1@v1 is kept as its fingerprint only (the owner's choice): put its bytes back at de.tsv";
     let text = p.ok(&["claim", "check", "C1"]);
     assert!(
-        text.contains("assertion: not checkable (the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes)"),
-        "looked for tm claim check's text to state the reason beside not checkable and name tm file keep; got {text}"
+        text.contains(&format!("assertion: not checkable ({reason})")),
+        "looked for tm claim check's text to state the reason beside not checkable; got {text}"
+    );
+    assert!(
+        !text.contains("tm file keep"),
+        "looked for no tm file keep in the reason for a fingerprint-only version (it is refused for one, 5.6); got {text}"
     );
     let out = p.tmp.path().join("gone");
     p.ok(&["view", "--out", out.to_str().unwrap()]);
@@ -2386,8 +2779,6 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
     // page's entities decoded so the test does not depend on how the
     // template engine spells them.
     let span = "<span class=\"verdict assertion not-checkable\">not checkable</span>";
-    let reason =
-        "the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes";
     let decoded = html_decoded(&page);
     let after_span = decoded.find(span).map(|i| &decoded[i + span.len()..]);
     let following = after_span.map(text_after_markup);
@@ -2397,10 +2788,11 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
         around(&decoded, "not checkable", 400)
     );
     assert!(
-        following.is_some_and(|f| f
-            .get(..reason.len())
-            .is_some_and(|r| r.contains("tm file keep"))),
-        "looked for tm file keep named in the reason beside the assertion; the page around \"not checkable\": {}",
+        following.is_some_and(|f| !f
+            .get(..reason.len() + 40)
+            .unwrap_or(f)
+            .contains("tm file keep")),
+        "looked for no tm file keep in the reason beside the assertion of a fingerprint-only version; the page around \"not checkable\": {}",
         around(&decoded, "not checkable", 400)
     );
     let entries = tm_data(&page);
@@ -3125,7 +3517,11 @@ fn args_for(query: &str, params: &Value) -> Vec<String> {
 /// and from the verb, so the refused branch runs.
 #[test]
 fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
-    let p = Project::fixture();
+    // F1@v1 is kept as its fingerprint only before the claims, so the
+    // second export below finds its bytes gone once the file is (5.6).
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+    });
     p.ok(&["settings", "set", "view.rows_per_page", "3"]);
     p.ok(&[
         "claim",
