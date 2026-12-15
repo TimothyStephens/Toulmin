@@ -886,6 +886,60 @@ fn a_declined_or_unanswerable_size_confirmation_refuses_the_add_with_e3204_and_y
     assert_eq!(v6["kept"], "bytes", "{v6}");
 }
 
+/// Owner ruling D3 (2026-12-15; 6.3): a cited directory version is skipped
+/// by the keep, not refused: the claim is added, no `file.kept` is
+/// written, `tm file keep` refuses the version with `E3201` as before, and
+/// the evidence state is `holds` while the directory matches its manifest
+/// (7.3's first column for a whole-file citation).
+#[test]
+fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
+    let p = Project::fixture();
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    std::fs::write(p.repo.join("raw/b.txt"), "beta\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of two files",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    let objects = kept_objects(&p);
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The raw reads were deposited",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(
+        added["kept"],
+        json!([]),
+        "a directory version is skipped by the keep; got {added}"
+    );
+    assert_eq!(added["verdict"]["evidence"]["outcome"], "holds", "{added}");
+    assert_eq!(kept_objects(&p), objects, "no object for a manifest");
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(v6["kept"], "no", "{v6}");
+    assert_eq!(
+        p.code(&["file", "keep", "F6@v1"]),
+        "E3201",
+        "tm file keep refuses a directory version (item 74)"
+    );
+    let show = p.json(&["claim", "show", "C11"]);
+    let last = show["verdicts"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["body"]["evidence"]["outcome"], "holds", "{show}");
+}
+
 /// Register `name`, de.tsv's table with one row more (a file no claim
 /// cites yet, whose bytes differ from every fixture file's: the object
 /// store is content-addressed, 11.21, so a byte-identical copy would share
