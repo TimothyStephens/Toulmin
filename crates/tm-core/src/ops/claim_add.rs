@@ -75,8 +75,9 @@ pub enum Outcome {
     Added(Box<Added>),
     /// A cited version is above `keep.warn_mib` and `keep_confirmed` was
     /// not given: nothing written, no ref allocated; the CLI asks the
-    /// confirmation `tm file keep` asks and calls again, and a decline adds
-    /// nothing (section 9's `claim.add` row).
+    /// confirmation `tm file keep` asks and calls again, and a decline or
+    /// a question that cannot be asked is [`size_confirmation_refused`]
+    /// (section 9's `claim.add` row).
     NeedsConfirmation {
         /// The version.
         version: VersionHandle,
@@ -85,6 +86,20 @@ pub enum Outcome {
         /// The threshold in MiB.
         warn_mib: u64,
     },
+}
+
+/// The `E3204` of a size confirmation at a claim's first keep of `version`
+/// that was declined or could not be asked (section 9's `claim.add` row;
+/// owner ruling D1, 2026-12-15): nothing was recorded, and the message
+/// names the ways on.
+#[must_use]
+pub fn size_confirmation_refused(version: VersionHandle, size: u64, warn_mib: u64) -> Error {
+    Error::code(
+        Code::E3204,
+        format!(
+            "keeping {version} ({size} bytes, above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y at a terminal, keep the version as its fingerprint only first (`tm file keep {version} --fingerprint-only`), or raise the threshold (`tm settings set keep.warn_mib N`)"
+        ),
+    )
 }
 
 impl Outcome {

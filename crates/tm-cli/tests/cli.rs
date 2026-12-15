@@ -784,6 +784,108 @@ fn head_position(p: &Project) -> Value {
     json!({"seq": head["seq"], "batch": head["batch"], "last_id": head["last_id"]})
 }
 
+/// Write and register `big.tsv`, a table above 1 MiB no claim cites yet.
+fn register_big_table(p: &Project) -> String {
+    let mut big = String::from("gene_id\tvalue\n");
+    let mut i = 0u64;
+    while big.len() <= 1_100_000 {
+        let _ = writeln!(big, "G{i:08}\t{}", i % 97);
+        i += 1;
+    }
+    std::fs::write(p.repo.join("big.tsv"), big).unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "big.tsv",
+        "--title",
+        "A table above one MiB",
+        "--description",
+        "Registered after the fixture's claims",
+    ]);
+    r["version"]["version"].as_str().unwrap().to_owned()
+}
+
+/// `tm claim add` of a qualitative claim citing `version` whole, with
+/// `stdin` on standard input and `--json`: the exit code and the parsed
+/// standard output.
+fn add_citing_with_stdin(p: &Project, version: &str, stdin: &str) -> (i32, Value) {
+    let out = p
+        .tm()
+        .args([
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "The big table was measured",
+            "--cited",
+            version,
+            "--kind",
+            "qualitative",
+            "--json",
+        ])
+        .write_stdin(stdin)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "looked for JSON from tm claim add with stdin {stdin:?}; got {e}: {}\nstderr: {}",
+            excerpt(&text),
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        )
+    });
+    (out.status.code().unwrap_or(-1), v)
+}
+
+/// Owner ruling D1 (2026-12-15; section 9's `claim.add` row): a cited
+/// version above `keep.warn_mib` asks the confirmation `tm file keep`
+/// asks; with standard input empty the question cannot be answered and
+/// the add is refused with `E3204`, nothing recorded (the chain head, the
+/// next ref, and the object store as before), the message naming the
+/// ways on; with `y` the claim is added and the version kept.
+#[test]
+fn a_declined_or_unanswerable_size_confirmation_refuses_the_add_with_e3204_and_y_confirms() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let before = head_position(&p);
+    let objects = kept_objects(&p);
+    let (exit, obj) = add_citing_with_stdin(&p, "F6@v1", "");
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3204")), "{obj}");
+    let message = obj["message"].as_str().unwrap();
+    assert!(
+        message.contains("tm file keep F6@v1 --fingerprint-only")
+            && message.contains("keep.warn_mib")
+            && message.contains("answer y"),
+        "the message names the ways on; got {message}"
+    );
+    assert_eq!(head_position(&p), before, "nothing was appended");
+    assert_eq!(kept_objects(&p), objects, "nothing was copied");
+    assert_eq!(p.json(&["claim", "list"]).as_array().unwrap().len(), 10);
+    let (exit, obj) = add_citing_with_stdin(&p, "F6@v1", "n\n");
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E3204")),
+        "a decline; {obj}"
+    );
+    assert_eq!(
+        head_position(&p),
+        before,
+        "nothing was appended on the decline"
+    );
+    let (exit, added) = add_citing_with_stdin(&p, "F6@v1", "y\n");
+    assert_eq!(exit, 0, "{added}");
+    assert_eq!(
+        added["ref"], "C11",
+        "the refused adds allocated no ref; got {added}"
+    );
+    assert_eq!(added["kept"][0]["version"], "F6@v1", "{added}");
+    assert_eq!(kept_objects(&p), objects + 1);
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(v6["kept"], "bytes", "{v6}");
+}
+
 /// Register `name`, de.tsv's table with one row more (a file no claim
 /// cites yet, whose bytes differ from every fixture file's: the object
 /// store is content-addressed, 11.21, so a byte-identical copy would share
@@ -963,23 +1065,7 @@ fn a_fingerprint_only_version_is_not_kept_by_the_adds_and_its_claims_carry_evide
 #[test]
 fn an_add_whose_keep_passes_the_budget_is_refused_with_e3202_and_writes_nothing() {
     let p = Project::fixture();
-    let mut big = String::from("gene_id\tvalue\n");
-    let mut i = 0u64;
-    while big.len() <= 1_100_000 {
-        let _ = writeln!(big, "G{i:08}\t{}", i % 97);
-        i += 1;
-    }
-    std::fs::write(p.repo.join("big.tsv"), big).unwrap();
-    let r = p.json(&[
-        "file",
-        "register",
-        "big.tsv",
-        "--title",
-        "A table above one MiB",
-        "--description",
-        "Registered after the fixture's claims",
-    ]);
-    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    assert_eq!(register_big_table(&p), "F6@v1");
     p.ok(&["settings", "set", "keep.budget_mib", "1"]);
     let before = head_position(&p);
     let objects = kept_objects(&p);

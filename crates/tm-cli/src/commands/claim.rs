@@ -40,8 +40,10 @@ fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
 
 /// Run an add or a supersede, asking the confirmation `tm file keep` asks
 /// when a cited version is above `keep.warn_mib` (section 9's `claim.add`
-/// row): a decline adds nothing and exits 0, as `tm file keep`'s decline
-/// keeps nothing.
+/// row): a `y` on standard input confirms; a decline, or a question that
+/// cannot be asked (standard input ended or did not read), is `E3204`,
+/// nothing recorded (owner ruling D1). `tm file keep`'s own decline is
+/// unchanged.
 fn add_confirming(
     core: &mut tm_core::Core,
     mut args: claim_add::Args,
@@ -58,13 +60,9 @@ fn add_confirming(
             "{version} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?"
         ));
         if !ok {
-            return owner_done(
-                core,
-                json!({"added": false, "version": version.to_string(), "size": size, "warn_mib": warn_mib}),
-                format!(
-                    "not confirmed; nothing added (keep {version} as its fingerprint only first, `tm file keep {version} --fingerprint-only`, or confirm)"
-                ),
-            );
+            return Err(claim_add::size_confirmation_refused(
+                *version, *size, *warn_mib,
+            ));
         }
         args.keep_confirmed = true;
         outcome = run(core, &args)?;
@@ -74,9 +72,13 @@ fn add_confirming(
             let unavailable = bytes_unavailable_reason(core, a.check.event.body())?;
             added(core, &a, unavailable.as_deref())
         }
-        claim_add::Outcome::NeedsConfirmation { .. } => {
-            owner_done(core, json!({"added": false}), "not added")
-        }
+        claim_add::Outcome::NeedsConfirmation {
+            version,
+            size,
+            warn_mib,
+        } => Err(claim_add::size_confirmation_refused(
+            version, size, warn_mib,
+        )),
     }
 }
 
