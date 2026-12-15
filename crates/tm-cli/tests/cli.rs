@@ -663,6 +663,89 @@ fn a_parse_cache_of_another_schema_on_the_hand_edit_path_is_a_miss_reparsed_from
     );
 }
 
+/// Item 47's read kinds on the hand-edit path (the n9 deferral and n10 of
+/// the p8-cache re-audit, 2026-12-15): a Parquet table replaced by bytes
+/// that are not Parquet does not parse under its spec, which is `E3102`
+/// for Parquet as for text, so `tm status` versions it `content_changed`
+/// (no second equivalence, item 45) and flags the citing claim, instead
+/// of stopping with the reader's error. The Parquet table is de.tsv's
+/// parse-cache file, a Parquet table of item 47's types, registered as a
+/// sixth file with a parquet spec.
+#[test]
+fn a_parquet_table_replaced_by_non_parquet_bytes_is_content_changed_and_flags_the_citing_claims() {
+    let p = Project::fixture();
+    std::fs::copy(cache_file(&p, "de.tsv"), p.repo.join("de.parquet")).unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "de.parquet",
+        "--title",
+        "Differential expression, Parquet",
+        "--description",
+        "de.tsv's table as Parquet",
+    ]);
+    assert_eq!(r["file"], "F6", "{r}");
+    p.ok(&[
+        "table",
+        "spec",
+        "de.parquet",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+    ]);
+    let steps = std::fs::read_to_string(p.repo.join("claims/1/steps.json"))
+        .unwrap()
+        .replace("F1@v1", "F6@v1");
+    assert!(steps.contains("F6@v1"), "claims/1/steps.json names F1@v1");
+    std::fs::write(p.repo.join("steps-parquet.json"), steps).unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "G05 has the fifth highest fold change in the Parquet table",
+        "--cited",
+        "F6@v1",
+        "--steps",
+        "steps-parquet.json",
+        "--assert",
+        "claims/1/assert.json",
+        "--kind",
+        "quantitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(
+        added["verdict"]["assertion"]["outcome"], "holds",
+        "the Parquet table is de.tsv's, over which claim 1's assertion holds; got {added}"
+    );
+    std::fs::write(
+        p.repo.join("de.parquet"),
+        "gene_id\tlog2FoldChange\nG01\t1.5\n",
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F6@v2"]),
+        "looked for tm status to version the replaced file as F6@v2 instead of stopping with a Parquet error; got {v}"
+    );
+    let v2 = version_entry(&p, "F6", "F6@v2");
+    assert_eq!(
+        v2["content_label"], "content_changed",
+        "looked for F6@v2 labeled content_changed: bytes that are not Parquet do not parse under the spec (E3102, item 47), so no second equivalence holds; got {v2}"
+    );
+    let mut moved = evidence_moved_subjects(&p);
+    moved.sort();
+    moved.dedup();
+    assert_eq!(
+        moved,
+        vec!["C11"],
+        "looked for evidence moved on the claim citing F6@v1 (a newer version exists); got {moved:?}"
+    );
+}
+
 // ------------------------------------------------------------------ file
 
 #[test]

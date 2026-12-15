@@ -978,7 +978,7 @@ pub fn cached_table(
 ) -> Result<Option<RecordBatch>> {
     match env.parse_cache().load(&row.fingerprint, spec_fp) {
         Ok(Some(batch)) if tm_files::parse::matches_spec(&batch, spec) => Ok(Some(batch)),
-        Ok(_) | Err(tm_files::Error::Parquet(_) | tm_files::Error::Arrow(_)) => Ok(None),
+        Ok(_) | Err(tm_files::Error::Parquet { .. } | tm_files::Error::Arrow(_)) => Ok(None),
         Err(e) => Err(e.into()),
     }
 }

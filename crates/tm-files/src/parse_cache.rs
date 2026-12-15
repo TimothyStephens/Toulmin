@@ -10,6 +10,7 @@ use std::sync::Arc;
 use arrow::array::RecordBatch;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::errors::ParquetError;
 use tm_formats::id::EventId;
 
 use crate::{Error, Result};
@@ -65,9 +66,10 @@ impl ParseCache {
             path.file_name().and_then(|n| n.to_str()).unwrap_or("cache")
         ));
         let file = File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-        let mut writer = ArrowWriter::try_new(file, batch.schema(), None)?;
-        writer.write(batch)?;
-        let file = writer.into_inner()?;
+        let pq = |e| Error::parquet(&tmp, e);
+        let mut writer = ArrowWriter::try_new(file, batch.schema(), None).map_err(pq)?;
+        writer.write(batch).map_err(pq)?;
+        let file = writer.into_inner().map_err(pq)?;
         file.sync_all().map_err(|e| Error::io(&tmp, e))?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(&path, e))?;
         Ok(path)
@@ -88,22 +90,26 @@ impl ParseCache {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::io(&path, e)),
         };
-        Ok(Some(read_parquet(file)?))
+        Ok(Some(read_parquet(file, &path)?))
     }
 }
 
 /// Read a whole Parquet file as one batch (empty batch with the schema when
-/// it has no rows).
+/// it has no rows). Every error of the reader is `Error::Parquet` naming
+/// `path`, the row-group iterator's Arrow-wrapped ones as the `parquet`
+/// crate's `ArrowError` variant, so the caller classifies them all by
+/// variant (item 47); `Error::Arrow` is the concatenation's alone.
 ///
 /// # Errors
 /// `Error::Parquet`, `Error::Arrow`.
-pub(crate) fn read_parquet(file: File) -> Result<RecordBatch> {
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+pub(crate) fn read_parquet(file: File, path: &Path) -> Result<RecordBatch> {
+    let pq = |e| Error::parquet(path, e);
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(pq)?;
     let schema = builder.schema().clone();
-    let reader = builder.build()?;
+    let reader = builder.build().map_err(pq)?;
     let mut batches = Vec::new();
     for b in reader {
-        batches.push(b?);
+        batches.push(b.map_err(|e| pq(ParquetError::ArrowError(e.to_string())))?);
     }
     if batches.is_empty() {
         return Ok(RecordBatch::new_empty(Arc::clone(&schema)));

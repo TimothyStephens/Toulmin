@@ -3,7 +3,10 @@
 //! through the `parquet` Arrow reader; each cell then becomes a typed value
 //! under the spec and the columns become Arrow arrays of item 47's types.
 //! `E3101` for a duplicate key, `E3102` for a cell that does not read as
-//! its column's type, `E3103` for a spec column the file lacks.
+//! its column's type, `E3103` for a spec column the file lacks. A table
+//! that does not parse under the spec is told from a read that faulted
+//! (item 47): the first is `E3102`, the second propagates as the engine's,
+//! the Parquet reader's, or Arrow's error, classified by [`ReadKind`].
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -14,6 +17,7 @@ use arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
 use arrow::datatypes::{self as dt, DataType, Field, Schema, TimeUnit};
 use bigdecimal::BigDecimal;
 use bigdecimal::num_bigint::BigInt;
+use parquet::errors::ParquetError;
 use serde_json::Value;
 use tm_duckdb::EngineSettings;
 use tm_formats::parse_spec::{Column, Format, ParseSpec};
@@ -44,6 +48,140 @@ enum Cell {
 
 fn e3102(row: usize, column: &str, why: impl std::fmt::Display) -> Error {
     Error::code(Code::E3102, format!("row {row}, column {column:?}: {why}"))
+}
+
+// ------------------------------------------------------------ read kinds
+
+/// What a failed read of a table file means (item 47): the bytes do not
+/// parse under the spec, which is the parser's `E3102`, or the read could
+/// not be completed for a reason outside the bytes (an I/O error, out of
+/// memory, an engine internal error, an interrupt), which is never a
+/// Format error and propagates. An error whose kind cannot be determined
+/// is a fault, so no transient failure writes a permanent label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    /// The bytes are not a table of the spec's format.
+    DoesNotParse,
+    /// The read failed for a reason outside the bytes.
+    Fault,
+}
+
+/// `DuckDB`'s exception types as its messages name them (`<Type> Error:
+/// <text>`, `ExceptionTypeToString` in `common/exception.cpp`), each with
+/// its kind. The `duckdb` binding carries a query failure as this message
+/// alone (the state code is the generic failure), so the prefix is the
+/// only kind the engine exposes. `Invalid Input` is what the CSV reader
+/// throws for bytes that are not the table the spec describes, and
+/// `Conversion` is a value that does not convert; every other type is
+/// outside the bytes or undetermined.
+const DUCKDB_EXCEPTION_TYPES: [(&str, ReadKind); 41] = [
+    ("Invalid", ReadKind::Fault),
+    ("Out of Range", ReadKind::Fault),
+    ("Conversion", ReadKind::DoesNotParse),
+    ("Unknown Type", ReadKind::Fault),
+    ("Decimal", ReadKind::Fault),
+    ("Mismatch Type", ReadKind::Fault),
+    ("Divide by Zero", ReadKind::Fault),
+    ("Object Size", ReadKind::Fault),
+    ("Invalid type", ReadKind::Fault),
+    ("Serialization", ReadKind::Fault),
+    ("TransactionContext", ReadKind::Fault),
+    ("Not implemented", ReadKind::Fault),
+    ("Expression", ReadKind::Fault),
+    ("Catalog", ReadKind::Fault),
+    ("Parser", ReadKind::Fault),
+    ("Binder", ReadKind::Fault),
+    ("Planner", ReadKind::Fault),
+    ("Scheduler", ReadKind::Fault),
+    ("Executor", ReadKind::Fault),
+    ("Constraint", ReadKind::Fault),
+    ("Index", ReadKind::Fault),
+    ("Stat", ReadKind::Fault),
+    ("Connection", ReadKind::Fault),
+    ("Syntax", ReadKind::Fault),
+    ("Settings", ReadKind::Fault),
+    ("Optimizer", ReadKind::Fault),
+    ("NullPointer", ReadKind::Fault),
+    ("IO", ReadKind::Fault),
+    ("INTERRUPT", ReadKind::Fault),
+    ("FATAL", ReadKind::Fault),
+    ("INTERNAL", ReadKind::Fault),
+    ("Invalid Input", ReadKind::DoesNotParse),
+    ("Out of Memory", ReadKind::Fault),
+    ("Permission", ReadKind::Fault),
+    ("Parameter Not Resolved", ReadKind::Fault),
+    ("Parameter Not Allowed", ReadKind::Fault),
+    ("Dependency", ReadKind::Fault),
+    ("Missing Extension", ReadKind::Fault),
+    ("HTTP", ReadKind::Fault),
+    ("Extension Autoloading", ReadKind::Fault),
+    ("Sequence", ReadKind::Fault),
+];
+
+/// The kind of a `DuckDB` query failure, from its message's error-type
+/// prefix: the longest `<Type> Error: ` prefix the table knows decides
+/// (`Invalid Input` before `Invalid`); a message with no known prefix,
+/// the bare `Error: ` of `DuckDB`'s unknown type included, is a fault.
+#[must_use]
+pub fn duckdb_kind(message: &str) -> ReadKind {
+    DUCKDB_EXCEPTION_TYPES
+        .iter()
+        .filter(|(name, _)| message.starts_with(&format!("{name} Error: ")))
+        .max_by_key(|(name, _)| name.len())
+        .map_or(ReadKind::Fault, |(_, kind)| *kind)
+}
+
+/// The kind of a Parquet reader failure, from the `parquet` crate's error
+/// variant: a corrupt or absent footer, a truncated file, and a read that
+/// needs more bytes than the file holds are the bytes' (`General`, `EOF`,
+/// `NeedMoreData`, `NeedMoreDataRange`); `External` wraps an I/O error,
+/// `NYI` is the reader's limit, and `IndexOutOfBound` is the caller's, so
+/// those are faults; an Arrow error the reader hands over as text is
+/// classed by [`parquet_text_kind`].
+#[must_use]
+pub fn parquet_kind(e: &ParquetError) -> ReadKind {
+    match e {
+        ParquetError::General(_)
+        | ParquetError::EOF(_)
+        | ParquetError::NeedMoreData(_)
+        | ParquetError::NeedMoreDataRange(_) => ReadKind::DoesNotParse,
+        ParquetError::ArrowError(text) => parquet_text_kind(text),
+        ParquetError::External(_) | ParquetError::NYI(_) | ParquetError::IndexOutOfBound(..) => {
+            ReadKind::Fault
+        }
+        _ => ReadKind::Fault,
+    }
+}
+
+/// The display prefixes of the `parquet` crate's error variants, each with
+/// its kind (as [`parquet_kind`] gives the variant), for an error that
+/// reached us as text: the reader's row-group iterator wraps a Parquet
+/// error's display in `ArrowError::ParquetError`, whose own display
+/// prefixes it with `Parquet argument error: `.
+const PARQUET_DISPLAY_PREFIXES: [(&str, ReadKind); 8] = [
+    ("Parquet error: ", ReadKind::DoesNotParse),
+    ("EOF: ", ReadKind::DoesNotParse),
+    ("NeedMoreData: ", ReadKind::DoesNotParse),
+    ("NeedMoreDataRange: ", ReadKind::DoesNotParse),
+    ("NYI: ", ReadKind::Fault),
+    ("External: ", ReadKind::Fault),
+    ("Index ", ReadKind::Fault),
+    ("Arrow: ", ReadKind::Fault),
+];
+
+/// The `ArrowError::ParquetError` display prefix.
+const ARROW_PARQUET_PREFIX: &str = "Parquet argument error: ";
+
+/// The kind of a Parquet reader failure that arrived as text (see
+/// [`PARQUET_DISPLAY_PREFIXES`]); any other text, an Arrow I/O or
+/// external error among it, is a fault.
+#[must_use]
+pub fn parquet_text_kind(text: &str) -> ReadKind {
+    let inner = text.strip_prefix(ARROW_PARQUET_PREFIX).unwrap_or(text);
+    PARQUET_DISPLAY_PREFIXES
+        .iter()
+        .find(|(prefix, _)| inner.starts_with(prefix))
+        .map_or(ReadKind::Fault, |(_, kind)| *kind)
 }
 
 // ------------------------------------------------------------ CSV and TSV
@@ -147,8 +285,11 @@ fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Resul
         selected.join(", "),
         read_csv_source(path, spec, &names)
     );
+    // A table DuckDB cannot read is E3102; a fault inside the read (an
+    // I/O error, out of memory, an interrupt, an internal error) is the
+    // engine's error and propagates (item 47).
     let batch = engine.query(&sql).map_err(|e| match e {
-        tm_duckdb::Error::Duckdb(d) => {
+        tm_duckdb::Error::Duckdb(d) if duckdb_kind(&d.to_string()) == ReadKind::DoesNotParse => {
             e3102(0, "table", format!("cannot read the text table: {d}"))
         }
         other => Error::Engine(other),
@@ -271,7 +412,19 @@ fn parquet_cell(array: &ArrayRef, row: usize, column: &str, row_no: usize) -> Re
 /// Every spec column of a Parquet file as rows of cells.
 fn parquet_cells(path: &Path, spec: &ParseSpec) -> Result<Vec<Vec<Cell>>> {
     let file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
-    let batch = crate::parse_cache::read_parquet(file)?;
+    // Bytes that are not Parquet are E3102 naming the path; a fault inside
+    // the reader keeps its own error, which names the path too (item 47).
+    let batch = crate::parse_cache::read_parquet(file, path).map_err(|e| match &e {
+        Error::Parquet { source, .. } if parquet_kind(source) == ReadKind::DoesNotParse => e3102(
+            0,
+            "table",
+            format!(
+                "cannot read the Parquet table at {}: {source}",
+                path.display()
+            ),
+        ),
+        _ => e,
+    })?;
     let schema = batch.schema();
     let owned: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -529,8 +682,11 @@ fn batch_of(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<RecordBatch> {
 /// # Errors
 /// `E3101` for a duplicate key (naming the tuple and both rows); `E3102`
 /// for a cell that does not read as its column's type (naming row and
-/// column); `E3103` for a spec column the file lacks; `Error::Engine`,
-/// `Error::Parquet`, `Error::Io`.
+/// column), for a text table `DuckDB` cannot read, and for bytes that are
+/// not Parquet (naming the path); `E3103` for a spec column the file
+/// lacks. A read that faulted (item 47, [`ReadKind::Fault`]) propagates
+/// as `Error::Engine`, `Error::Parquet` (naming the path), `Error::Arrow`,
+/// or `Error::Io`.
 pub fn parse(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result<RecordBatch> {
     let raw = cells(path, spec, settings)?;
     let rows = typed_table(&raw, spec)?;
@@ -678,5 +834,134 @@ mod tests {
         assert_eq!(special_token("NaN"), Some(TypedValue::Nan));
         assert_eq!(special_token("-Inf"), Some(TypedValue::Inf(false)));
         assert_eq!(special_token("info"), None);
+    }
+
+    /// Every `DuckDB` exception type the table knows, with the `<Type>
+    /// Error: ` form the engine's messages take: the two that describe the
+    /// bytes are parse failures, every other is a fault, the longest prefix
+    /// wins (`Invalid Input` over `Invalid`), and a message with no known
+    /// prefix, the bare `Error: ` of the unknown type and the binding's own
+    /// state-code text among them, is a fault.
+    #[test]
+    fn duckdb_kind_over_every_prefix() {
+        for (name, kind) in DUCKDB_EXCEPTION_TYPES {
+            let message = format!("{name} Error: something happened");
+            assert_eq!(duckdb_kind(&message), kind, "{message}");
+            let expected = matches!(name, "Invalid Input" | "Conversion");
+            assert_eq!(kind == ReadKind::DoesNotParse, expected, "{name}");
+        }
+        assert_eq!(
+            duckdb_kind("Invalid Input Error: CSV Error on Line: 3"),
+            ReadKind::DoesNotParse
+        );
+        assert_eq!(
+            duckdb_kind("Invalid Error: x"),
+            ReadKind::Fault,
+            "the shorter type stands on its own"
+        );
+        for faulty in [
+            "IO Error: Could not read from file",
+            "Out of Memory Error: failed to allocate",
+            "INTERRUPT Error: Interrupted!",
+            "INTERNAL Error: assertion",
+            "FATAL Error: database invalidated",
+            "Error: no type",
+            "Error code 1: Unknown error",
+            "Invalid Input: no Error word",
+            "invalid input error: lower case",
+            "",
+        ] {
+            assert_eq!(duckdb_kind(faulty), ReadKind::Fault, "{faulty:?}");
+        }
+    }
+
+    /// The `parquet` crate's variants, each constructed: the footer and
+    /// truncation errors are the bytes', `External` (an I/O error), `NYI`,
+    /// and the caller's index are faults, and the Arrow-wrapped text is
+    /// classed by its prefix.
+    #[test]
+    fn parquet_kind_over_every_variant_and_display_prefix() {
+        assert_eq!(
+            parquet_kind(&ParquetError::General(
+                "Invalid Parquet file. Corrupt footer".into()
+            )),
+            ReadKind::DoesNotParse
+        );
+        assert_eq!(
+            parquet_kind(&ParquetError::EOF(
+                "file size of 4 is less than footer".into()
+            )),
+            ReadKind::DoesNotParse
+        );
+        assert_eq!(
+            parquet_kind(&ParquetError::NeedMoreData(8)),
+            ReadKind::DoesNotParse
+        );
+        assert_eq!(
+            parquet_kind(&ParquetError::NeedMoreDataRange(0..8)),
+            ReadKind::DoesNotParse
+        );
+        let io = std::io::Error::other("disk gone");
+        assert_eq!(
+            parquet_kind(&ParquetError::from(io)),
+            ReadKind::Fault,
+            "an I/O error inside the reader is External"
+        );
+        assert_eq!(
+            parquet_kind(&ParquetError::NYI("encoding".into())),
+            ReadKind::Fault
+        );
+        assert_eq!(
+            parquet_kind(&ParquetError::IndexOutOfBound(3, 2)),
+            ReadKind::Fault
+        );
+        for (prefix, kind) in PARQUET_DISPLAY_PREFIXES {
+            let bare = format!("{prefix}detail");
+            assert_eq!(parquet_text_kind(&bare), kind, "{bare}");
+            let wrapped = format!("{ARROW_PARQUET_PREFIX}{prefix}detail");
+            assert_eq!(parquet_text_kind(&wrapped), kind, "{wrapped}");
+            assert_eq!(
+                parquet_kind(&ParquetError::ArrowError(wrapped.clone())),
+                kind,
+                "{wrapped}"
+            );
+        }
+        for faulty in [
+            "Io error: read failed",
+            "External error: boom",
+            "Schema error: mismatch",
+            "Parquet argument error: Io error: read failed",
+            "",
+        ] {
+            assert_eq!(parquet_text_kind(faulty), ReadKind::Fault, "{faulty:?}");
+            assert_eq!(
+                parquet_kind(&ParquetError::ArrowError(faulty.into())),
+                ReadKind::Fault,
+                "{faulty:?}"
+            );
+        }
+        // The display of each variant is the prefix the text table names,
+        // so an error the iterator turned into text is classed as its
+        // variant would be.
+        for (e, kind) in [
+            (ParquetError::General("x".into()), ReadKind::DoesNotParse),
+            (ParquetError::EOF("x".into()), ReadKind::DoesNotParse),
+            (ParquetError::NeedMoreData(1), ReadKind::DoesNotParse),
+            (
+                ParquetError::NeedMoreDataRange(0..1),
+                ReadKind::DoesNotParse,
+            ),
+            (ParquetError::NYI("x".into()), ReadKind::Fault),
+            (
+                ParquetError::External(Box::new(std::io::Error::other("x"))),
+                ReadKind::Fault,
+            ),
+            (ParquetError::IndexOutOfBound(1, 0), ReadKind::Fault),
+            (ParquetError::ArrowError("x".into()), ReadKind::Fault),
+        ] {
+            let text = format!("{ARROW_PARQUET_PREFIX}{e}");
+            assert_eq!(parquet_text_kind(&text), kind, "{text}");
+            assert_eq!(parquet_kind(&e), kind, "{e}");
+        }
     }
 }
