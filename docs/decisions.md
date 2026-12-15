@@ -2635,3 +2635,9 @@ The workflow's header comment no longer says the scripts keep their guards. The 
 **Why.** Re-audit n9 (`reviews/2026-12-12-p8-cache-reaudit.md`). A label is permanent, so a transient fault must not write `content_changed`; the owner's run of `tm status` is refused with the fault and can be repeated. The review's other option, every `tm-files` error giving no second equivalence as the conservative side, was not taken for that reason.
 
 **Unverified in the sandbox.** No test produces these faults; the path is read.
+
+## 2026-12-14 P8 (p8-cache) owner ruling at the p8-cache merge: the n9 deferral and n10 to n13 are carried to p8-keep
+
+**What.** The addendum of `reviews/2026-12-12-p8-cache-reaudit.md` (at 4c74c35) closed m4 and n7 to n9 as ruled and recorded one deferral under n9 (`crates/tm-files/src/parse.rs:150-155`: a DuckDB fault during the `read_csv` query is classed `E3102` and writes `content_changed`) and four new Nits, n10 to n13. The owner merged p8-cache as 2a1b39f and carried the deferral and the four Nits to the branch `p8-keep`, cut from that merge; the merge commit's message does not say so, and this entry does. n10 takes the reviewer's default: the Parquet half (a candidate under a Parquet spec that does not read as Parquet stops `tm status` where item 45 gives `content_changed`) is recorded with the n9 deferral as one p8-keep item, the parser classing a table that does not parse apart from a read that faulted, for both formats, and naming the path in the Parquet error; the status-local arm the addendum offered as the alternative is not taken. n11 to n13 are the wording corrections the addendum lists, made on p8-keep one commit each.
+
+**Why.** Owner ruling at the merge, 2026-12-14. The deferral and the Nits are not visible from the merge commit or from the branch name, and the next reviewer reads the decisions log for what was carried.
