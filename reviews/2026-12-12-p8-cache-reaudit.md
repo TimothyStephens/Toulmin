@@ -382,3 +382,299 @@ cargo test -p tm-cli (the three status tests and the claim-page test),
 cargo test -p tm-core (the flags unit test and the scenarios), and the
 error-codes job on the new head.
 ```
+
+## Addendum
+
+Addendum at 4c74c35, reviewer session, 2026-12-15. Read, as asked: the
+re-audit above; the five commits after it in order (`git log --reverse
+98208d1..HEAD`: f96cba8, de62f58, 7e80254, 462c056, 4c74c35), each in
+full; the four new `docs/decisions.md` entries (lines 2611 to 2637); the
+word-level diff of the design and the guide; `ops/status.rs` in full;
+`ops/mod.rs` from `read_version` to `pinned_table` (lines 737 to 1064);
+`tm-core`'s error enum and its `From<tm_files::Error>` and
+`From<tm_record::Error>` (`lib.rs:65-87`, `:156-173`); `tm-files`' error
+enum, `parse.rs` in full, `parse_cache.rs` in full, and `version.rs`'s
+`equivalence` and `Version::next`; `tm-duckdb`'s error enum and `query`;
+the new scenario and its helpers; the three status CLI tests of 922a15a;
+the audit's `verify_parse_caches`, `rerun_candidates`, and `cause`;
+`Core::lock`, `Locked`, and its `Drop`; `tm-record`'s lock header and
+`objects.rs`; `table_spec.rs`'s format rule; and a grep over the workspace
+for every caller of `table_of`, `cached_table`, `parse_pinned`,
+`pinned_table`, `equivalence`, and `Version::next`.
+
+Per the request I ran no test suite and no build. **The owner reports that
+the workspace tests, the error-code diff, clippy, fmt, spec-drift, the
+Python checks, the differential run (3400 cases, seed 17), and every CI
+job passed on 4c74c35; recorded as reported, not observed.** [Certain]
+means I read it this session; [likely] is an inference from code read and
+not run. The crate registry is not on this sandbox, so one claim about the
+`parquet` crate below is from memory and tagged so.
+
+### Verdict
+
+**Merge.** m4 is closed as ruled, n7 and n8 as ruled, and n9 as ruled
+with the deferral the owner pre-ruled: one line in `parse.rs` classes a
+DuckDB fault as `E3102`, and the only label it can write is
+`content_changed`, so it is recorded below as deferred to p8-keep's first
+commit and not counted open. Each design edit precedes its code, the five
+files touched are the rulings', no existing test changed, and every
+boundary holds. Four new Nits, none blocking: n10 is the one "yes" to the
+owner's last n9 question (a candidate under a Parquet spec that does not
+read as Parquet now stops `tm status`, where item 45 gives
+`content_changed`); it writes nothing, is visible, and is the mirror of
+the deferred line, so I recommend deferring it with that item, the owner
+to confirm. n11 to n13 are wording residues, one sentence each. The
+builder prompt at the end covers them.
+
+### m4 and n7 to n9
+
+| # | Status | Evidence |
+| --- | --- | --- |
+| m4 | **Closed as ruled** | f96cba8 then de62f58. `status.rs:168-175`: `hand_edit` reads the previous version's table with `parse_pinned` (`ops/mod.rs:1007-1018`: `parse_pinned_table`, then `store`; no `load`); `table_of` is no longer imported (`status.rs:19`); the old cache is neither read nor compared and nothing is reported. Scenario `audit_tampering.rs:951`. The m4 entry (`decisions.md:2611-2617`) names the M1 entry it corrects [Certain] |
+| n7 | Closed as ruled | 7e80254. 5.6's row (design line 528) and the status row (line 689) gain "unless the decompressed content is the same (item 45's third equivalence, decided from the chain's decompressed fingerprint, not the cache)"; the guide's section 8 paragraph carries it in a parenthesis (`getting-started.md:351-354`). Matches `equivalence` (`version.rs:270-274`) and `Version::next` (`:312`). Entry at `decisions.md:2619` [Certain] |
+| n8 | Closed as ruled | 462c056. Item 80 (line 1582) and the audit row (line 686): "a forged value in the first four moves a result to `not_checkable`, `E3203`, or `E2103`, never to clean ... ; a deleted candidate row drops its item from the audit silently: a `verdicts` row deleted skips the claim, counted in neither `verdicts_rerun` nor `verdicts_changed`, and a `claim_cites` row deleted under-reports `files[].dependents`". Matches `rerun_candidates` (`audit.rs:592-594`, `continue`) and `:511`. Entry at `decisions.md:2625` [Certain] |
+| n9 | Closed as ruled; **deferred to p8-keep's first commit: `crates/tm-files/src/parse.rs:150-155`** | 4c74c35. `status.rs:132` matches `Error::Files(tm_files::Error::Format(_))` alone; `tm-core`'s `From` (`lib.rs:165-172`) leaves `Format`, `Engine`, `Arrow`, and `Parquet` inside `Error::Files` and maps `Io` and `Index` out, so the arm is the parser's `E3101` to `E3103` and nothing else. `text_cells` maps every `tm_duckdb::Error::Duckdb` from the `read_csv` query to `E3102` (`parse.rs:150-155`), so a DuckDB I/O failure or an out-of-memory stop under `memory_limit` during that read is classed as a parse failure and writes `content_changed`; no other label can follow (below). Entry at `decisions.md:2631` [Certain for the mapping; likely for DuckDB reporting those two as query errors, not run] |
+
+### The m4 checks
+
+**Every call of `table_of` and `cached_table`** [Certain, grep over
+non-test code]. `cached_table` (`ops/mod.rs:973-984`, the one `load` in
+the workspace): `table_of` (`:1037`) and the audit's `verify_parse_caches`
+(`audit.rs:689`, compare only; the fresh table is `parse_pinned_table`,
+`:692`). `table_of` (`:1029-1041`): `claim_check::cited_table`
+(`claim_check.rs:141`) and `pinned_table` (`ops/mod.rs:1062`, whose
+callers are `claim_add.rs:241`, `read/files.rs:255`, and
+`read/checker.rs:60`). `status.rs` calls neither.
+
+**Can any path that writes a `content_label` still read a cached batch?**
+No [Certain]. A label is written only by `Version::next`
+(`version.rs:311-316`) from an `Equivalence`, and `equivalence`
+(`:257-276`) has two callers: `hand_edit` (`status.rs:186`), whose tables
+are `parse_pinned`'s batch and the candidate parsed from disk
+(`:176-178`), and `file_hash::hash` (`file_hash.rs:64`), which passes
+`None`. `file_register.rs:164` writes a first version (`previous` `None`,
+so no label). The fold copies the event's label into the index
+(`fold.rs:128`); it decides nothing.
+
+**Does the new scenario fail if `table_of` is restored?** Yes [likely,
+read, not run]. `with_g10_fold_change` keeps the batch's schema and the
+decimal column's precision and scale (`audit_tampering.rs:1244-1260`), so
+`matches_spec` (`parse.rs:502`) holds and `cached_table` would return the
+forged batch (G10 at -2.50); the candidate parses to -2.50;
+`same_table_by_key` is true; the label is `metadata_only` and the
+assertion at `:1001` fails, after it the flags assertion (`:1015`, no
+`evidence moved` would be raised) and the cache assertion (`:1019-1021`,
+the file would still hold -2.50). The test first asserts that the
+fixture's cache holds -2.40 (`:957-962`), written by `claim_add`'s key
+validation in `Fx::with_claims` (`common.rs:135`), so the forged store at
+`:963-969` replaces a real file.
+
+**Do item 45, item 48 (d), 5.6's row, the status row, and the A/B entry
+say what the code does?** Four do [Certain]: item 45 (line 1538, "parsed
+from its pinned bytes and the candidate's from the file on disk"), item 48
+(d) (line 1541, "the previous version's from its kept bytes and never from
+the cache, and rewrites the cache from them; ... `tm status` does not
+compare the old cache with the parsed table and reports nothing"), 5.6's
+row (line 528, "both tables parsed from their bytes ... the parse cache
+alone never decides it"), and the status row (line 689, (d)'s words). The
+A/B entry's ruling B (`decisions.md:2535`) says "parsed from those bytes
+under the parse spec and checked against it like every other reader (item
+48 (a))": the first clause is the code; the second names item 48 (a)'s
+load-time check of a cached batch, which this path no longer performs
+because it loads nothing. The m4 entry (`:2613`) calls that entry "already
+exact" instead of naming the clause it supersedes (n11).
+
+**Is the write lock held where `parse_pinned` stores the batch?** Yes
+[Certain]. `status` takes it at `status.rs:204` (`Core::lock`,
+`ops/mod.rs:203-211`, which is `Record::lock`, `tm-record/src/lock.rs:382`:
+the main-chain lock of item 35, the one writer) and releases it at `:278`;
+`hand_edit` runs inside the scan loop between them (`:248`), and the two
+stores are `parse_pinned`'s (`ops/mod.rs:1016`) and the candidate's
+(`status.rs:180-181`). Readers that take no lock (the read queries through
+`pinned_table`) see the old file or the new one, never a torn one: `store`
+writes a temporary name and renames it into place (`parse_cache.rs:63-72`),
+as for every other writer of the cache.
+
+### The n9 checks
+
+**Which failures become `E3101` to `E3103`** [Certain, `parse.rs` read].
+Text: a header that is not UTF-8 (`:110`, `E3102`); a spec column the
+header lacks (`check_header`, `:138`, `E3103`); **every
+`tm_duckdb::Error::Duckdb` from the `read_csv` query (`:150-155`,
+`E3102`, "cannot read the text table")**; a cell that does not read as its
+type, a special token in a non-float column, a `dec` that does not fit the
+scale, a key cell that is missing (`type_cell`, `typed_table`,
+`check_keys`, `E3102`); a duplicate key (`check_keys`, `E3101`). Parquet:
+a spec column the file lacks (`:278`, `:285`, `E3103`); a value of the
+wrong type, a date or timestamp out of range, a column type item 47 does
+not read (`parquet_cell`, `E3102`). Not classed, so propagating after n9:
+`read_file` on the header (`:104`, `Error::Io`), `tm_duckdb::open`
+(`:139`, `Error::Engine`), the per-call timeout and the Arrow
+concatenation (`:154`, `Error::Engine`; `tm-duckdb/src/lib.rs:182` turns
+an interrupted query into `Timeout`), the `cast` to `Utf8`
+(`Error::Arrow`), `File::open` on a Parquet file (`:273`, `Error::Io`),
+and `read_parquet` (`:274`, `Error::Parquet` or `Error::Arrow`). Dropping
+the old `Error::Format(_)` arm changed nothing: no `tm-core` catalog error
+arises inside either parse (`bytes_file` and `read_bytes` give `Io` or
+`Record`, the parser gives `Files`, `store` gives `Io` or `Files`).
+
+**Can an engine fault, an I/O error, or an out-of-memory condition during
+that read be classed as one of them, and so write a permanent
+`content_changed`?** Yes, on the text path. DuckDB reads the file itself
+inside the `read_csv` query, and `:150-155` turns any `Duckdb` error into
+`E3102`: an I/O failure while it reads, the stop under `memory_limit`
+(`tm-duckdb/src/lib.rs:122`), an internal fault; only the timeout escapes
+as `Engine`. The same line serves the previous version's side:
+`parse_pinned` inflates the kept object into the scratch directory and
+DuckDB reads the scratch file (`ops/mod.rs:997-999`). So a transient fault
+there writes a permanent `content_changed` and the flag. This is the
+owner's pre-ruled case: **deferred to p8-keep's first commit,
+`crates/tm-files/src/parse.rs:150-155`** [Certain for the mapping; likely
+for DuckDB's reporting of I/O and out-of-memory as query errors, not run].
+
+**Can any such path write a label other than `content_changed`?** No
+[Certain]. With either table `None`, `tables` stays `None`
+(`status.rs:158-183`) and `equivalence` (`version.rs:265-275`) can answer
+only `SameDecompressed`, from the two decompressed fingerprints alone, or
+`Different`; `SameDecompressed` is the right label whatever the parse did
+(equal decompressed bytes are the same table). So the misclassification
+can only turn a `metadata_only` into `content_changed` (a re-sorted kept
+table during a fault), the flag raised, never suppressed.
+
+**After the narrowing, can `tm status` write a label when the previous
+version's kept bytes could not be read or the cache could not be
+written?** No [Certain, read]. The kept object: `open_object` gives
+`Error::Io` or `E3203` as `Error::Record` (`objects.rs:117-128`,
+`lib.rs:156-163`); `read_to_end` and the scratch write give `Error::Io`
+(`ops/mod.rs:896-907`, `:933-939`); none is `Error::Files(Format)`, so
+each propagates out of `parsed` and out of `status`. The cache: `store`
+gives `tm_files::Error::Io`, mapped to `Error::Io`, or `Error::Parquet`
+(`parse_cache.rs:52-74`), from `parse_pinned` through `parsed` and from
+`status.rs:180-181` through `?`; both propagate. A propagated error ends
+the scan at `:248`: the `file.version_added` events of hand edits found
+earlier in the same run are not committed (`Locked`'s `Drop` commits the
+queued events alone, `ops/mod.rs:393-405`), the stat cache is not written,
+and the next run finds them again, which is the ruling's "refused with the
+fault and can be repeated". One case the ruling's wording covers by
+"unavailable" rather than by error: `kept_bytes` decides availability by
+`Path::exists` on the object (`objects.rs:41-43`, `ops/mod.rs:863-866`),
+which is false for an unreachable store as for a missing one, so a kept
+version whose object store is unmounted or unreadable at scan time is
+labeled `content_changed` with no error; conservative, an observation.
+
+**Does any error that should give `content_changed` now stop `tm status`
+instead?** Yes, one: a candidate under a Parquet spec that does not read
+as Parquet (n10, below). Every other candidate that "does not parse under
+the spec" is `E3101` to `E3103` and still gives `content_changed`.
+
+### New findings
+
+| # | Status | Evidence |
+| --- | --- | --- |
+| n10 | Nit, new; not blocking; owner to confirm the deferral | `parquet_cells` (`parse.rs:273-274`) returns `read_parquet`'s `Error::Parquet` or `Error::Arrow` for a file that is not Parquet (truncated, replaced, an interrupted export), the parse contract listing them beside `Engine` and `Io` rather than under `E3101` to `E3103` (`:530-533`), while `text_cells` turns the same condition for a text table into `E3102` (`:150-155`). Before 4c74c35 both gave no second equivalence and `content_changed`, the label item 45 (line 1538) gives a candidate that differs under all three equivalences; after it the Parquet case propagates (`status.rs:133`): `tm status` exits 1 (`main.rs:637-643`) with "Parquet: ..." that names no path (`tm-files/src/lib.rs:95`), writes no version, and refuses again on every run until a readable file is at the path, since the candidate's bytes are the condition. Nothing is written, the fault is visible, the remedy is to restore or regenerate the file, so it does not block. The two sides are one classification gap in `parse.rs`: text faults read as parse failures (the n9 deferral) and Parquet parse failures read as faults. A status-local arm for `Files(Parquet)` and `Files(Arrow)` on the candidate's parse would re-admit the fault class for Parquet (the `parquet` crate wraps an I/O error as `ParquetError::External` [likely, from memory]), so the fix is the same p8-keep item: class by kind in `parse.rs` for both formats and name the path in the Parquet error. Recommend recording it with the n9 deferral; the status-local arm is in the prompt should the owner prefer `content_changed` now [Certain, read] |
+| n11 | Nit, new | `decisions.md:2535`, ruling B as recorded: "and checked against it like every other reader (item 48 (a))" describes the load-time check this path no longer performs; the m4 entry (`:2613`) calls the A/B entry "already exact" rather than naming the clause it supersedes. One sentence in the m4 entry; entries are not rewritten [Certain] |
+| n12 | Nit, new | The n9 entry (`decisions.md:2633`) and the 4c74c35 message say `Error::Files` wraps every `tm_files::Error`, listing `Io` and `Index`; `tm-core`'s `From` maps those two to `Error::Io` and `Error::Index` (`lib.rs:168-169`), so of a cache write failure only the Parquet half (`parse_cache.rs:68-70`) was ever classed as a parse failure, and the `Io` half (`:62`, `:67`, `:71-72`) propagated before n9 as after. My n9 row above carries the same list; I own that. The finding stood for `Engine`, `Arrow`, and `Parquet`. One clause in the entry [Certain] |
+| n13 | Nit, new | `tm-files/src/version.rs:250-251`, `equivalence`'s doc: "`tables` carries the previous version's parsed table (from the parse cache)"; since de62f58 that table comes from the kept bytes and never from the cache. The one documentation sentence the m4 change left stale; `tm-files` is otherwise untouched on this branch. "(parsed from its kept bytes)" [Certain] |
+
+### Order, files, boundaries, tests
+
+**Each design edit precedes the code that depends on it** [Certain, `git
+log --reverse`]: f96cba8 (design, m4) before de62f58 (code, m4); 7e80254
+(n7) and 462c056 (n8) are design and guide only; 4c74c35 (n9) changes no
+design sentence, and the sentence it depends on, the M1 entry's "other
+errors propagate" (2026-12-12), precedes it; the status row's error column
+lists catalog codes only and none is added.
+
+**Files touched since the re-audit** (`git diff --stat 98208d1..HEAD`,
+five) and the ruling that explains each [Certain]:
+`crates/tm-core/src/ops/status.rs` (m4, n9);
+`crates/tm-core/tests/scenarios/audit_tampering.rs` (m4's scenario);
+`docs/decisions.md` (the four entries); `docs/design/toulmin_v1_design.md`
+(m4, n7, n8); `docs/user/getting-started.md` (n7). None is unexplained. The
+working tree is clean.
+
+**No existing test changed** [Certain]: the only line removed under a test
+path since 98208d1 is the scenario file's `use` line, which gains
+`status`; `cli.rs`, `flags.rs`, and every other test file are not in the
+diff. The three CLI tests of 922a15a stand as written and still hold under
+`parse_pinned` [likely, read]: the kept re-sort parses the kept bytes and
+gets `metadata_only`; the unkept re-sort never reaches `parse_pinned`
+(`kept_bytes` is `None`) and leaves the cache file untouched; the
+another-schema test's cache is never loaded, the kept bytes are parsed and
+stored, so the file is rewritten as the test asserts.
+
+**Boundaries** [Certain, `git diff --name-only 98208d1..HEAD -- <path>`
+empty for each]: `conformance/checker/`, `docs/spec/checker.md`,
+`docs/spec/formats.md`, `deny.toml` (no new ignore entry), `.github/`
+(`ci.yml` unchanged), `crates/tm-formats`, `crates/tm-files`,
+`crates/tm-record`, `crates/tm-checker`, `crates/tm-claims`, `reference/`,
+`scripts/`, `crates/tm-core/src/index/schema.sql`, `docs/errors.md`,
+`Cargo.lock`. No stored format changed: no event body, index column, or
+cache schema is in the diff. Nothing of gates B to D and nothing of the
+`claim.add` keep: `claim_add.rs`, `claim_supersede.rs`, and
+`file_attrs.rs` are not in the diff, no new public item was added (the
+scenario is a test), and the m4 code change is one call plus its imports.
+
+### Observations, no action on this branch
+
+- After a hand edit of a kept table, `tm status` rewrites the previous
+  version's cache silently, as item 48 (d) now says, so a cache altered
+  before the edit, and a claim added over it, is no longer found by the
+  next audit's `E3402`: the audit still re-runs every claim from the bytes
+  and reports a changed verdict, but `cause` (`audit.rs:209-235`) falls
+  through to `data changed` rather than `cache differed`. The owner's
+  ruling accepted the unreported overwrite; this is its one knock-on in
+  the report.
+- `parse_pinned` in `hand_edit` stores the previous version's batch before
+  the candidate parses; a candidate that then fails with `E3102` leaves
+  the rewritten cache, which is the pinned table, so nothing is lost.
+- The two scratch files `bytes_file` writes under `<cache>/scratch` are
+  not removed, as before m4 on every other path.
+
+### Builder prompt
+
+```
+Addendum to the p8-cache re-audit at 4c74c35
+(reviews/2026-12-12-p8-cache-reaudit.md, "## Addendum"): merge. m4 and
+n7 to n9 are closed as ruled; n9 carries the owner's pre-ruled deferral
+(tm-files/src/parse.rs:150-155, a DuckDB fault during read_csv is
+E3102 and writes content_changed; p8-keep's first commit). Four new
+Nits, none blocking; docs first, one commit each, no test changes.
+
+n10 (owner to confirm) A candidate under a Parquet spec that does not
+    read as Parquet now stops tm status: parquet_cells
+    (parse.rs:273-274) returns Error::Parquet or Error::Arrow, which
+    status.rs:133 propagates, where text_cells (parse.rs:150-155) makes
+    the same condition E3102 and content_changed, the label item 45
+    gives. Default: record it with the n9 deferral as one p8-keep item,
+    "parse.rs classes a table that does not parse apart from a read
+    that faulted, for both formats, and names the path in the Parquet
+    error": one line in the n9 decisions entry and one in the
+    runbook's section 6 keep row (docs/design/runbook-to-p1.md:166),
+    where p8-keep's work is listed (no TODO file exists). Alternative, only if the owner
+    prefers content_changed now: in status.rs's parsed, class
+    Error::Files(tm_files::Error::Parquet(_) | tm_files::Error::Arrow(_))
+    as no second equivalence for the candidate's parse only (not for
+    parse_pinned's), with a decisions line saying that this re-admits a
+    fault inside the Parquet reader as content_changed for that format,
+    and a CLI test beside the three of 922a15a: F1 given a Parquet spec
+    fixture, the file replaced by non-Parquet bytes, tm status versions
+    it content_changed and flags the citing claims.
+n11 decisions.md, the m4 entry (line 2613): after "ruling B's 'parsed
+    from those bytes' (the A and B entry) were already exact" add that
+    the entry's clause "and checked against it like every other reader
+    (item 48 (a))" described M1's load-time check and is superseded by
+    this entry; the path loads nothing.
+n12 decisions.md, the n9 entry (line 2633): "Error::Files wraps every
+    tm_files::Error (Io, Format, Engine, Arrow, Parquet, Index)" becomes
+    "Error::Files wraps tm_files' Format, Engine, Arrow, and Parquet
+    (tm-core's From maps Io and Index to Error::Io and Error::Index)",
+    and "a cache write failure" becomes "a cache write failure in the
+    Parquet writer (the Io half already propagated)".
+n13 crates/tm-files/src/version.rs:250-251, equivalence's doc: "(from
+    the parse cache)" becomes "(parsed from its kept bytes; status's
+    hand_edit)". Doc only; tm-files' code is unchanged.
+
+Report: the diff of each, and on the host cargo test -p tm-files and
+the error-codes job (n13 touches a doc comment in a built crate).
+```
