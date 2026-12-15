@@ -46,7 +46,11 @@ pub const CATALOG: &[(&str, char, &str)] = &[
     ("E3006", 'A', "checksum list unreadable"),
     ("E3007", 'A', "unknown file or version"),
     ("E3101", 'A', "duplicate key"),
-    ("E3102", 'A', "table does not parse under its spec: a cell not of its column's type, or bytes not of the spec's format (text or Parquet)"),
+    (
+        "E3102",
+        'A',
+        "table does not parse under its spec: a cell not of its column's type, or bytes not of the spec's format (text or Parquet)",
+    ),
     ("E3103", 'A', "unknown column"),
     ("E3104", 'A', "unsupported encoding"),
     ("E3105", 'A', "invalid parse spec"),
