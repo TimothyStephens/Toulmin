@@ -53,6 +53,11 @@ pub const CATALOG: &[(&str, char, &str)] = &[
     ("E3201", 'A', "invalid transition"),
     ("E3202", 'A', "size above budget"),
     ("E3203", 'A', "bytes missing"),
+    (
+        "E3204",
+        'A',
+        "size confirmation at a claim's first keep declined or not asked; nothing recorded",
+    ),
     ("E3301", 'A', "not an image"),
     ("E3302", 'A', "not a PDF page tree"),
     ("E3401", 'A', "hash mismatch"),

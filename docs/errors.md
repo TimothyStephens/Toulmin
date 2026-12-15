@@ -40,6 +40,7 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E3201` | files | A | invalid transition |
 | `E3202` | files | A | size above budget |
 | `E3203` | files | A | bytes missing |
+| `E3204` | files | A | size confirmation at a claim's first keep declined or not asked; nothing recorded |
 | `E3301` | files | A | not an image |
 | `E3302` | files | A | not a PDF page tree |
 | `E3401` | files | A | hash mismatch |
