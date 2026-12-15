@@ -12,7 +12,7 @@ proposed (journal) --promote--> promoted --review--> reviewed
 owner claim: added (main chain) == promoted
 ```
 
-The current revision of a ref is the latest promoted revision, or, for a ref with no promoted revision, the latest proposal; the promote event names the exact revision event it accepts (D29). Any session may propose a revision of any unpromoted or sent-back ref. Revisions of one ref across journals are ordered by read-in order, then journal `seq`; a proposal response is provisional until read-in. A revision read in after the ref has a promoted revision is recorded as rejected with the reason "ref already promoted". Every revision event records its authoring session, which the views show beside the ref. Promoted claims change only by owner action.
+An owner claim's add is its first promotion in D4's sense too: `claim.add` and `claim.supersede` keep each cited version not yet kept, through the `file.keep` path with 11.19's size rules and the fingerprint-only choice 6.2 gives a promotion, in the claim's own batch (owner ruling, 2026-12-12; section 9's rows). The current revision of a ref is the latest promoted revision, or, for a ref with no promoted revision, the latest proposal; the promote event names the exact revision event it accepts (D29). Any session may propose a revision of any unpromoted or sent-back ref. Revisions of one ref across journals are ordered by read-in order, then journal `seq`; a proposal response is provisional until read-in. A revision read in after the ref has a promoted revision is recorded as rejected with the reason "ref already promoted". Every revision event records its authoring session, which the views show beside the ref. Promoted claims change only by owner action.
 
 #### 7.2 Checks per kind
 

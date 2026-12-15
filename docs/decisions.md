@@ -2669,3 +2669,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Owner's instruction of 2026-12-15 to work from the host's messages: each message showed behaviour within R1 to R6 and a test assumption outside the design (a content-addressed store; a scan-derived flag).
 
 **Unverified in the sandbox.** The three tests link DuckDB.
+
+## 2026-12-15 P8 (p8-keep) host failure F2: `docs/spec/claims.md` regenerated for 7.1's keep sentence
+
+**What.** `scripts/ci/spec-drift.sh` failed on fa0c141: `docs/spec/claims.md` is a copy of design sections 7 and 11.22 (item 93), and 4b77667 added 7.1's sentence on the keep at `claim.add` without regenerating it. The file is regenerated the way the earlier spec commits made it, by copying the named sections of the design verbatim after the `design-sections` marker line, with no hand edit; the one line that differs is 7.1's. `formats.md` and `record.md` were not touched: their committed copies already match under the script's normalization.
+
+**Why.** Item 93's rule that the spec files equal their design sections; the owner's F2 of 2026-12-15.
