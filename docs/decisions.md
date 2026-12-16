@@ -2719,3 +2719,11 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Review m1 and the owner's ruling of 2026-12-16: R1 names every gate A owner operation that records a revision citing a version, and `update_text` is one; the part 3 entry's "no third was found" rested on `cited` being unchanged, not on the versions being kept.
 
 **Unverified in the sandbox.** The CLI test and the adapted scenarios link DuckDB.
+
+## 2026-12-16 P8 (p8-keep) review m2: the `evidence moved` flag follows the next scan, and the operation that found the difference says so on standard error (owner ruling: both parts, no stat-cache write)
+
+**What.** 7.3's reading paragraph was edited first (a280309): the flag follows the next scan, not the check that found the difference. `claim_check::Checked` carries `disk_differs`, the cited versions whose file on disk differed from the pinned fingerprint at check time, from the check's own hash (`locate`'s facts), recorded nowhere; the CLI's `claim add`, `claim supersede`, and `claim update-text` print one line per such version on standard error, "F6@v1: the file on disk differs from the pinned version; tm status will flag the citing claims", with standard output and `--json` unchanged. No stat-cache write from the operation: `tm status`'s `look` takes an unchanged snapshot with a cached fingerprint as unchanged, so a row written with the differing fingerprint would hide the hand edit from every later scan. The R4 test asserts the line on a second add over the same version and that the JSON carries nothing new. `tm claim check` is left as it was: the ruling names the add and the operations that share its path.
+
+**Why.** Review m2 and the owner's ruling of 2026-12-16: the design's own cell promised the flag with the outcome while its reading paragraph made the flag scan-derived; the window stays, named, and the owner hears of it at the operation.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.

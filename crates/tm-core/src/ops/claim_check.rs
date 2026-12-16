@@ -44,6 +44,11 @@ pub struct Checked {
     pub run: Option<RunResult>,
     /// The evidence outcome.
     pub evidence: Evidence,
+    /// The cited versions whose file on disk differed from the pinned
+    /// fingerprint at check time (7.3's "disk differs" column), from the
+    /// check's own hash: `evidence moved` follows the next scan, not this
+    /// check (7.3, item 66), so a front end says so; recorded nowhere.
+    pub disk_differs: Vec<VersionHandle>,
 }
 
 /// What the Core knows about one cited version at check time: its rows,
@@ -441,10 +446,16 @@ pub fn check(
     };
     let ag = against(key_map_version(content), &content.cited);
     let event = checked_event(claim_ref, revision, &ag, &evidence, &members)?;
+    let disk_differs = cited
+        .values()
+        .filter(|c| c.facts.on_disk && !c.facts.matches)
+        .map(|c| c.row.handle)
+        .collect();
     Ok(Checked {
         event,
         run,
         evidence,
+        disk_differs,
     })
 }
 

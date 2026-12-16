@@ -1259,6 +1259,44 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     let v6 = version_entry(&p, "F6", "F6@v1");
     assert_eq!(v6["kept"], "no", "{v6}");
     assert_eq!(kept_objects(&p), 5);
+    // 7.3 (m2): the add says on standard error that the disk differs,
+    // since the flag follows the next scan; a second claim over the same
+    // version shows the line with the JSON output unchanged.
+    let out = p
+        .tm()
+        .args([
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "The extra table was measured twice",
+            "--cited",
+            "F6@v1",
+            "--kind",
+            "qualitative",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "F6@v1: the file on disk differs from the pinned version; tm status will flag the citing claims"
+        ),
+        "looked for the disk-differs line on standard error; got {stderr}"
+    );
+    let again: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(again["ref"], "C12", "{again}");
+    assert!(
+        again.get("disk_differs").is_none(),
+        "the JSON is unchanged (m2); got {again}"
+    );
     p.ok(&["status"]);
     let moved = evidence_moved_subjects(&p);
     assert!(

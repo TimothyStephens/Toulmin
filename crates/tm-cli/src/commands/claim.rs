@@ -59,6 +59,18 @@ fn unavailable_reason(
 /// cannot be asked (standard input ended or did not read), is `E3204`,
 /// nothing recorded (owner ruling D1). `tm file keep`'s own decline is
 /// unchanged.
+/// 7.3 (owner ruling m2, 2026-12-16): for each cited version whose file
+/// on disk differed from the pinned version at check time, one line on
+/// standard error, since the `evidence moved` flag follows the next scan;
+/// standard output and `--json` are unchanged.
+fn warn_disk_differs(checked: &claim_check::Checked) {
+    for v in &checked.disk_differs {
+        eprintln!(
+            "{v}: the file on disk differs from the pinned version; tm status will flag the citing claims"
+        );
+    }
+}
+
 /// Ask the size confirmation `tm file keep` asks for keeping `version`
 /// with a claim; `E3204` when it is declined or cannot be answered (D1).
 fn confirm_keep(version: VersionHandle, size: u64, warn_mib: u64) -> tm_core::Result<()> {
@@ -92,6 +104,7 @@ fn add_confirming(
     }
     match outcome {
         claim_add::Outcome::Added(a) => {
+            warn_disk_differs(&a.check);
             let unavailable = unavailable_reason(core, a.check.event.body())?;
             added(core, &a, unavailable.as_deref())
         }
@@ -240,6 +253,7 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
                     ));
                 }
             };
+            warn_disk_differs(&u.check);
             let body = u.check.event.body();
             let unavailable = unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
