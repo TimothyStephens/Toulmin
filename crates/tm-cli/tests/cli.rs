@@ -838,6 +838,60 @@ fn add_citing_with_stdin(p: &Project, version: &str, stdin: &str) -> (i32, Value
     (out.status.code().unwrap_or(-1), v)
 }
 
+/// Owner ruling m1 (2026-12-16; section 9's `claim.update_text` row; R1):
+/// a revision cites the versions, so `tm claim update-text` keeps each
+/// cited version not yet kept as `claim.add` does. After an R4 add (the
+/// file differed, nothing kept) the owner puts the file back; the next
+/// update-text keeps the version, one object more; a second keeps nothing.
+#[test]
+fn claim_update_text_keeps_a_cited_version_the_add_could_not() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let registered = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        registered.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(added["kept"], json!([]), "R4: nothing kept; got {added}");
+    let objects = kept_objects(&p);
+    // The file put back as registered, and a span for C11 in the report,
+    // which update-text records.
+    std::fs::write(p.repo.join("extra.tsv"), registered).unwrap();
+    let mut report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    report.push_str("\n[The extra table was measured again]{.claim ref=C11}.\n");
+    std::fs::write(p.repo.join("report.md"), report).unwrap();
+    let u = p.json(&["claim", "update-text", "C11"]);
+    assert_eq!(u["sentence"], "The extra table was measured again", "{u}");
+    assert_eq!(
+        u["kept"][0]["version"], "F6@v1",
+        "the revision keeps the version the add could not; got {u}"
+    );
+    assert_eq!(kept_objects(&p), objects + 1);
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(v6["kept"], "bytes", "{v6}");
+    let again = p.json(&["claim", "update-text", "C11"]);
+    assert_eq!(
+        again["kept"],
+        json!([]),
+        "a second update-text keeps nothing; got {again}"
+    );
+    assert_eq!(kept_objects(&p), objects + 1);
+}
+
 /// Owner ruling D1 (2026-12-15; section 9's `claim.add` row): a cited
 /// version above `keep.warn_mib` asks the confirmation `tm file keep`
 /// asks; with standard input empty the question cannot be answered and

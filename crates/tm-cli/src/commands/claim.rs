@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use tm_core::api::{Kind, ReviewOutcome};
+use tm_core::api::{Kind, ReviewOutcome, VersionHandle};
 use tm_core::ops::{
     claim_add, claim_check, claim_retract, claim_review, claim_supersede, claim_update_text,
 };
@@ -59,6 +59,21 @@ fn unavailable_reason(
 /// cannot be asked (standard input ended or did not read), is `E3204`,
 /// nothing recorded (owner ruling D1). `tm file keep`'s own decline is
 /// unchanged.
+/// Ask the size confirmation `tm file keep` asks for keeping `version`
+/// with a claim; `E3204` when it is declined or cannot be answered (D1).
+fn confirm_keep(version: VersionHandle, size: u64, warn_mib: u64) -> tm_core::Result<()> {
+    let ok = confirmed(&format!(
+        "{version} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?"
+    ));
+    if ok {
+        Ok(())
+    } else {
+        Err(claim_add::size_confirmation_refused(
+            version, size, warn_mib,
+        ))
+    }
+}
+
 fn add_confirming(
     core: &mut tm_core::Core,
     mut args: claim_add::Args,
@@ -71,14 +86,7 @@ fn add_confirming(
         warn_mib,
     } = &outcome
     {
-        let ok = confirmed(&format!(
-            "{version} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?"
-        ));
-        if !ok {
-            return Err(claim_add::size_confirmation_refused(
-                *version, *size, *warn_mib,
-            ));
-        }
+        confirm_keep(*version, *size, *warn_mib)?;
         args.keep_confirmed = true;
         outcome = run(core, &args)?;
     }
@@ -209,10 +217,39 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
             )
         }
         ClaimCmd::UpdateText { r#ref: claim_ref } => {
-            let u = claim_update_text::update_text(&mut core, cap, claim_ref)?;
+            // The add's confirmation pattern (D1): ask once, call again.
+            let mut outcome = claim_update_text::update_text(&mut core, cap, claim_ref, false)?;
+            if let claim_update_text::Outcome::NeedsConfirmation {
+                version,
+                size,
+                warn_mib,
+            } = outcome
+            {
+                confirm_keep(version, size, warn_mib)?;
+                outcome = claim_update_text::update_text(&mut core, cap, claim_ref, true)?;
+            }
+            let u = match outcome {
+                claim_update_text::Outcome::Updated(u) => *u,
+                claim_update_text::Outcome::NeedsConfirmation {
+                    version,
+                    size,
+                    warn_mib,
+                } => {
+                    return Err(claim_add::size_confirmation_refused(
+                        version, size, warn_mib,
+                    ));
+                }
+            };
             let body = u.check.event.body();
             let unavailable = unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
+            for k in &u.kept {
+                let _ = writeln!(
+                    text,
+                    "kept {} ({} bytes compressed): the first revision citing it with its bytes at hand",
+                    k.version, k.compressed_size
+                );
+            }
             text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
                 &core,
@@ -221,6 +258,11 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
                     "sentence": u.sentence,
                     "revised": u.revised.as_str(),
                     "checked_event": u.checked_event.as_str(),
+                    "kept": u.kept.iter().map(|k| json!({
+                        "version": k.version.to_string(),
+                        "compressed_size": k.compressed_size,
+                        "event": k.event.as_str(),
+                    })).collect::<Vec<_>>(),
                     "verdict": verdict_json(body),
                 }),
                 text.trim_end().to_owned(),
