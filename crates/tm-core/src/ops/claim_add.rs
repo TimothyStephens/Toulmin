@@ -97,7 +97,7 @@ pub fn size_confirmation_refused(version: VersionHandle, size: u64, warn_mib: u6
     Error::code(
         Code::E3204,
         format!(
-            "keeping {version} ({size} bytes, above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y at a terminal, keep the version as its fingerprint only first (`tm file keep {version} --fingerprint-only`), or raise the threshold (`tm settings set keep.warn_mib N`)"
+            "keeping {version} ({size} bytes, above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not), keep the version as its fingerprint only first (`tm file keep {version} --fingerprint-only`), or raise the threshold (`tm settings set keep.warn_mib N`)"
         ),
     )
 }

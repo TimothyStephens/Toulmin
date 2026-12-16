@@ -343,8 +343,8 @@ compressed and content-addressed, in the claim's own batch, the way a
 promotion does. Above `keep.warn_mib` (1024 MiB by default) the command
 asks before copying, as `tm file keep` does; a decline, or no answer
 (standard input ended), refuses the add with `E3204` and records nothing:
-answer `y` at a terminal, keep the version as its fingerprint only first,
-or raise `keep.warn_mib`. When the copy would pass `keep.budget_mib` the
+answer `y` (a `y` line on standard input confirms, terminal or not), keep
+the version as its fingerprint only first, or raise `keep.warn_mib`. When the copy would pass `keep.budget_mib` the
 add is refused with `E3202`, and the message names the two ways on: keep
 the version as its fingerprint only first, or raise the budget. You can also keep a version
 before any claim cites it, or keep its fingerprint only; a fingerprint-only
