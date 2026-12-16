@@ -2749,3 +2749,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **What.** Section 9's `claim.add` row was edited first and notes that the confirmation also takes `Y`, `yes`, `YES`, and `Yes`, as `tm file keep`'s does; the `E3204` message and the guide's section 8 say "answer y (a `y` line on standard input confirms, terminal or not)" in place of "answer y at a terminal", which read as if a terminal were needed where D1 and its test have a piped `y` confirm.
 
 **Why.** Review n2.
+
+## 2026-12-16 P8 (p8-keep) review n5: an object copied for a batch that was not committed stays in the store, stated in 11.21
+
+**What.** 11.21's Objects paragraph says that an object copied for a batch that was not committed (an `E3203` on a later copy of the same `claim.add`; a crash between a copy and the batch's `HEAD` rename) stays in the store, named by no event, harmless under content addressing, counted in no budget, reported by no audit in gate A, and not removed on error; the runbook's section 6 gains a row for a later gate's audit to list unreferenced objects. No code change: the alternative, `keep_planned` removing the objects it created on its own error, was not taken, since a content-addressed object may be the one a concurrent or later keep expects and a removal on an error path is the kind of write 3.1 keeps out of error handling.
+
+**Why.** Review n5.
