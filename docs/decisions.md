@@ -2737,3 +2737,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Review m3: the fingerprint-only substitutions of part 3 left the third column and the reason's clauses to `tm-claims`' unit table alone; M1's rule decides the restored-bytes case.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-16 P8 (p8-keep) review n1: the table-level `E3102` names the path and no row or column
+
+**What.** Section 9's `table.spec` row and item 47 were edited first: the row read "`E3102` type parse failure (row, column)", D2's old wording, and now states the two forms. `parse.rs` gains `e3102_table(path, why)`, the message `<path>: cannot read the text table: ...` or `<path>: cannot read the Parquet table: ...`, in place of the cell constructor's `row 0, column "table": ` prefix, which 11.12 reserves for a cell's 1-based data row and column. The code stays `E3102` (D2's row covers both forms); `field` stays `null`. No spec section or conformance case pins row and column as members of the error: 11.7 and item 92 bind `field` `null` and, for a cell, the row and column in the message; the table form is not a cell.
+
+**Why.** Review n1: a table-level failure named a row and a column it does not have.

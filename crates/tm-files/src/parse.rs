@@ -50,6 +50,12 @@ fn e3102(row: usize, column: &str, why: impl std::fmt::Display) -> Error {
     Error::code(Code::E3102, format!("row {row}, column {column:?}: {why}"))
 }
 
+/// The table-level `E3102` (item 47): the bytes at `path` do not read as a
+/// table of the spec's format, so no row or column is named.
+fn e3102_table(path: &Path, why: impl std::fmt::Display) -> Error {
+    Error::code(Code::E3102, format!("{}: {why}", path.display()))
+}
+
 // ------------------------------------------------------------ read kinds
 
 /// What a failed read of a table file means (item 47): the bytes do not
@@ -290,7 +296,7 @@ fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Resul
     // engine's error and propagates (item 47).
     let batch = engine.query(&sql).map_err(|e| match e {
         tm_duckdb::Error::Duckdb(d) if duckdb_kind(&d.to_string()) == ReadKind::DoesNotParse => {
-            e3102(0, "table", format!("cannot read the text table: {d}"))
+            e3102_table(path, format!("cannot read the text table: {d}"))
         }
         other => Error::Engine(other),
     })?;
@@ -415,14 +421,9 @@ fn parquet_cells(path: &Path, spec: &ParseSpec) -> Result<Vec<Vec<Cell>>> {
     // Bytes that are not Parquet are E3102 naming the path; a fault inside
     // the reader keeps its own error, which names the path too (item 47).
     let batch = crate::parse_cache::read_parquet(file, path).map_err(|e| match &e {
-        Error::Parquet { source, .. } if parquet_kind(source) == ReadKind::DoesNotParse => e3102(
-            0,
-            "table",
-            format!(
-                "cannot read the Parquet table at {}: {source}",
-                path.display()
-            ),
-        ),
+        Error::Parquet { source, .. } if parquet_kind(source) == ReadKind::DoesNotParse => {
+            e3102_table(path, format!("cannot read the Parquet table: {source}"))
+        }
         _ => e,
     })?;
     let schema = batch.schema();
