@@ -940,6 +940,90 @@ fn a_declined_or_unanswerable_size_confirmation_refuses_the_add_with_e3204_and_y
     assert_eq!(v6["kept"], "bytes", "{v6}");
 }
 
+/// Review m3 (2026-12-16): 7.3's "Missing, not kept" column, reached by
+/// an R4 add (the file edited, so nothing kept) whose file is then deleted:
+/// `tm claim check` records evidence `not_checkable` with the detail
+/// "missing, not kept", the assertion absent for a qualitative claim; and
+/// a quantitative claim over a `cells` citation of the same version is
+/// refused `E3203` at add, its keys having no pinned table to be validated
+/// against.
+#[test]
+fn a_deleted_unkept_version_is_missing_not_kept_and_a_cells_claim_over_it_is_refused() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    p.ok(&[
+        "table",
+        "spec",
+        "extra.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(added["kept"], json!([]), "R4: nothing kept; got {added}");
+    std::fs::remove_file(p.repo.join("extra.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        c["verdict"]["evidence"]["outcome"], "not_checkable",
+        "7.3's third column, Missing, not kept, for a whole-file citation; got {c}"
+    );
+    assert!(
+        c["verdict"]["evidence"]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("missing, not kept")),
+        "7.3's reason for the third column; got {c}"
+    );
+    assert!(
+        c["verdict"]["assertion"].is_null(),
+        "a qualitative claim has no assertion check; got {c}"
+    );
+    std::fs::write(
+        p.repo.join("exists.json"),
+        r#"{"assert":1,"kind":"exists","row":[{"t":"str","v":"G01"}]}"#,
+    )
+    .unwrap();
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "G01 is in the extra table",
+        "--cited",
+        "F6@v1#gene_id=G01",
+        "--assert",
+        "exists.json",
+        "--kind",
+        "quantitative",
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E3203")),
+        "a cells citation of a version whose pinned bytes are unavailable is refused at add (7.3's third column has no pinned table); got {obj}"
+    );
+}
+
 /// Owner ruling D3 (2026-12-15; 6.3): a cited directory version is skipped
 /// by the keep, not refused: the claim is added, no `file.kept` is
 /// written, `tm file keep` refuses the version with `E3201` as before, and

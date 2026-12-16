@@ -2727,3 +2727,11 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Review m2 and the owner's ruling of 2026-12-16: the design's own cell promised the flag with the outcome while its reading paragraph made the flag scan-derived; the window stays, named, and the owner hears of it at the operation.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-16 P8 (p8-keep) review m3: tests reach 7.3's "Missing, not kept" column and the reason's kept-object clause
+
+**What.** No design change. One CLI test: an R4 add of a qualitative claim citing `F6@v1` (the file edited after registration, nothing kept), the file deleted, then `tm claim check` records evidence `not_checkable` with the detail "missing, not kept" (7.3's third column) and no assertion check; a quantitative claim over a `cells` citation of the same version is refused `E3203` at add (the keys have no pinned table). In the G13 scenario, after the kept object is replaced and the third audit names it, the object and `de.tsv` are removed and `claim.check` on `C1` reaches 7.3's kept column with no bytes behind it: the assertion is not run, and `read::claims::bytes_unavailable_reason` over the verdict and `F1`'s `files.show` entry is the kept-object clause. One deviation from the review's wording: it asked for the "at check time; `tm claim check` runs the check again" clause once the bytes are restored and before the re-check; under M1's rule the function reads no object presence, so the recorded verdict's clause stays the kept-object one after the restore (asserted), and the re-check then holds with no reason (asserted). The fallback clause is reachable only when `against` yields no entry.
+
+**Why.** Review m3: the fingerprint-only substitutions of part 3 left the third column and the reason's clauses to `tm-claims`' unit table alone; M1's rule decides the restored-bytes case.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
