@@ -699,7 +699,7 @@ One Core function per row. The CLI, the MCP tool schemas, and the view pages are
 | Query | Parameters | Returns | Agent |
 | --- | --- | --- | --- |
 | `files.list` | level, kind, cited, retired, analysis, text search | File identities with title, description, source, latest version, attributes, cited count | Yes |
-| `files.show` | file handle or path | Identity, all versions with fingerprints, attributes, labels, flags, parse spec, panel labels | Yes |
+| `files.show` | file handle or path | Identity, all versions with fingerprints, attributes (each version's `kept` state, and `directory`, true for a version whose `file.version_added` carries a manifest, since nothing else in the entry tells a directory version from a file's; p8-keep review n3, 2026-12-16), labels, flags, parse spec, panel labels | Yes |
 | `files.lineage` | version handle, depth | Tree from the version back to registered inputs: runs, code versions, approval state, labels per edge | Yes |
 | `files.rows` | version handle, key values or row range, columns | Rows from the pinned table (item 48's cache checked against the spec, valid only while the pinned bytes are available; `E3203` otherwise), with neighbors | Yes (limits) |
 | `files.bytes` | version handle | Kept or on-disk bytes | Owner only |
