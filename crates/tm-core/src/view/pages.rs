@@ -822,82 +822,6 @@ fn assertion_words(a: &Value) -> String {
     }
 }
 
-/// The reason shown beside an assertion check recorded `not_checkable`
-/// with `observed` `null`, the Checker not run because a cited table's
-/// pinned bytes were unavailable (7.2; 11.20; item 48).
-pub const BYTES_UNAVAILABLE: &str = "the cited table's pinned bytes are unavailable";
-
-/// The clause the claim page and `tm claim check` show beside an
-/// assertion check the Checker did not run (11.20; 7.2): `None` unless
-/// `body`'s assertion is the not-run form (`not_checkable` with
-/// `observed` `null`), else [`BYTES_UNAVAILABLE`] followed by the way back
-/// for each `against` version by its kept state now (6.2): a version the
-/// owner kept as its fingerprint only wants its bytes back at its path,
-/// and `tm file keep` is not named for it (5.6: no upgrade); a kept
-/// version whose object is missing from the record is `tm audit`'s
-/// finding; a version never kept wants its bytes back, and `tm file keep`
-/// then keeps them. A kept version whose object is present is available
-/// now and names nothing; with every version available the clause says
-/// `tm claim check` runs the check again.
-///
-/// # Errors
-/// `Error::Index`.
-pub fn bytes_unavailable_reason(
-    core: &mut Core,
-    body: &serde_json::Map<String, Value>,
-) -> Result<Option<String>> {
-    let Some(assertion) = body.get("assertion").and_then(Value::as_object) else {
-        return Ok(None);
-    };
-    if assertion.get("outcome").and_then(Value::as_str) != Some("not_checkable")
-        || !assertion.get("observed").is_some_and(Value::is_null)
-    {
-        return Ok(None);
-    }
-    let against: Vec<VersionHandle> = body
-        .get("against")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|h| h.as_str().and_then(VersionHandle::parse))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut rows = Vec::new();
-    let mut tx = core.tx()?;
-    for v in against {
-        if let Some(row) = crate::ops::version_by_handle(&mut tx, &v)?
-            && let Some(file) = crate::ops::file_by_handle(&mut tx, v.file)?
-        {
-            rows.push((v, row, file.identity.path));
-        }
-    }
-    tx.rollback()?;
-    let mut ways = Vec::new();
-    for (v, row, path) in rows {
-        match row.kept() {
-            tm_files::Kept::FingerprintOnly => ways.push(format!(
-                "{v} is kept as its fingerprint only (the owner's choice): put its bytes back at {path}"
-            )),
-            tm_files::Kept::Bytes => {
-                if !core.project.record.has_object(&row.fingerprint) {
-                    ways.push(format!(
-                        "{v}'s kept object is missing from the record (`tm audit` reports it)"
-                    ));
-                }
-            }
-            tm_files::Kept::No => ways.push(format!(
-                "{v} is not kept: put its bytes back at {path}, and `tm file keep {v}` keeps them"
-            )),
-        }
-    }
-    Ok(Some(if ways.is_empty() {
-        format!("{BYTES_UNAVAILABLE} at check time; `tm claim check` runs the check again")
-    } else {
-        format!("{BYTES_UNAVAILABLE}; {}", ways.join("; "))
-    }))
-}
-
 /// The `claim.checked` body's `assertion.observed` in words.
 fn observed_text(o: &Value) -> String {
     if let Some(c) = o.get("cell") {
@@ -1397,8 +1321,23 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         .rev()
         .find(|v| v["body"]["revision"] == revision)
         .cloned();
+    // The reason beside a not-checkable assertion is a pure function of
+    // the verdict body and the `against` versions' files.show entries,
+    // fetched here once per file and recorded as calls (11.20; M1).
     let unavailable_reason = match verdict_json.as_ref().and_then(|v| v["body"].as_object()) {
-        Some(body) => bytes_unavailable_reason(core, body)?,
+        Some(body) => {
+            let mut shows = Vec::new();
+            for file in claims::against_files(body) {
+                let show = files::files_show(core, &file.to_string())?;
+                calls.push(Call {
+                    query: "files.show",
+                    params: json!({"file": file.to_string()}),
+                    result: Ok(show.clone()),
+                });
+                shows.push(show);
+            }
+            claims::bytes_unavailable_reason(body, &shows)
+        }
         None => None,
     };
     // Other claims citing these rows: the first `limit` rows another claim

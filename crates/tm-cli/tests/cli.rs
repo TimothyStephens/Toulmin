@@ -2941,6 +2941,18 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
         around(&decoded, "not checkable", 400)
     );
     let entries = tm_data(&page);
+    // 11.20 (M1): the reason is computed from files.show entries the page
+    // fetched and recorded, one per file the verdict's against names.
+    let shows: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e["query"] == "files.show")
+        .collect();
+    assert_eq!(
+        shows.len(),
+        1,
+        "looked for one files.show call on C1's page (against names F1@v1 alone); got {shows:?}"
+    );
+    assert_eq!(shows[0]["params"], json!({"file": "F1"}), "{}", shows[0]);
     let show = entries
         .iter()
         .find(|e| e["query"] == "claims.show")
@@ -3682,6 +3694,20 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
     assert!(
         compared >= 60,
         "looked for every page's calls; compared only {compared}"
+    );
+    // 11.20 (M1): each claim page records a files.show call per file its
+    // verdict's against names, compared like every other call; C4 cites
+    // F1@v1 and F3@v1.
+    let c4 = std::fs::read_to_string(p.tmp.path().join("parity/claims/C4.html")).unwrap();
+    let files: Vec<Value> = tm_data(&c4)
+        .into_iter()
+        .filter(|e| e["query"] == "files.show")
+        .map(|e| e["params"]["file"].clone())
+        .collect();
+    assert_eq!(
+        files,
+        vec![json!("F1"), json!("F3")],
+        "looked for C4's page to record files.show for F1 and F3; got {files:?}"
     );
     assert!(
         refused.is_empty(),

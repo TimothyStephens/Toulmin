@@ -169,6 +169,19 @@ fn every_tm_data_entry_equals_the_read_interface_result() {
         compared >= 60,
         "looked for every page's calls; compared only {compared}"
     );
+    // 11.20 (M1): a claim page records a files.show call per file its
+    // verdict's against names; C4 cites F1@v1 and F3@v1.
+    let c4 = std::fs::read_to_string(out.join("claims/C4.html")).unwrap();
+    let files: Vec<Value> = Fx::tm_data(&c4)
+        .into_iter()
+        .filter(|e| e["query"] == "files.show")
+        .map(|e| e["params"]["file"].clone())
+        .collect();
+    assert_eq!(
+        files,
+        vec![Value::from("F1"), Value::from("F3")],
+        "looked for C4's page to record files.show for F1 and F3; got {files:?}"
+    );
     // A refused entry: the table's bytes made unavailable (F1@v1 was kept
     // as its fingerprint only before the claims, so no add kept its bytes),
     // claims.evidence is E3203 on the page and from the function alike

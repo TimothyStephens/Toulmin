@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tm_claims::claim::{Content, Kind, State};
 use tm_formats::citation::Citation;
 use tm_formats::events::{EventType, KnownEvent};
-use tm_formats::id::{ClaimRef, ReportHandle, VersionHandle};
+use tm_formats::id::{ClaimRef, FileHandle, ReportHandle, VersionHandle};
 use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param, Row};
 
@@ -741,4 +741,102 @@ pub fn claims_evidence(
 #[must_use]
 pub fn is_claim_added(k: &KnownEvent) -> bool {
     k.ty() == EventType::ClaimAdded
+}
+
+/// The reason shown beside an assertion check recorded `not_checkable`
+/// with `observed` `null`, the Checker not run because a cited table's
+/// pinned bytes were unavailable (7.2; 11.20; item 48).
+pub const BYTES_UNAVAILABLE: &str = "the cited table's pinned bytes are unavailable";
+
+/// The files a `claim.checked` body's `against` names, each once, in
+/// `against` order: the `files.show` entries [`bytes_unavailable_reason`]
+/// reads, which a page records as calls and a verb fetches itself.
+#[must_use]
+pub fn against_files(body: &serde_json::Map<String, Value>) -> Vec<FileHandle> {
+    let mut out = Vec::new();
+    for h in body
+        .get("against")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().and_then(VersionHandle::parse))
+    {
+        if !out.contains(&h.file) {
+            out.push(h.file);
+        }
+    }
+    out
+}
+
+/// The clause the claim page and `tm claim check` show beside an
+/// assertion check the Checker did not run (11.20; 7.2), a pure function
+/// of the verdict body and the `files.show` results for the files
+/// [`against_files`] names (section 10; the view reads nothing else):
+/// `None` unless `body`'s assertion is the not-run form (`not_checkable`
+/// with `observed` `null`), else [`BYTES_UNAVAILABLE`] followed by the way
+/// back for each `against` version by its entry's `kept` state (6.2): a
+/// version the owner kept as its fingerprint only wants its bytes back at
+/// its path, and `tm file keep` is not named for it (5.6: no upgrade); a
+/// kept version's object was not in the record at check time, which
+/// `tm audit` reports (stated from the kept state alone: a kept version
+/// whose object is present is never not-run); a version never kept wants
+/// its bytes back, and `tm file keep` is named as what then keeps them,
+/// except a directory version, which is put back at its path (`tm file
+/// keep` is refused for one, item 74). A version with no entry among
+/// `shows` names nothing; with no clause at all the text says `tm claim
+/// check` runs the check again.
+#[must_use]
+pub fn bytes_unavailable_reason(
+    body: &serde_json::Map<String, Value>,
+    shows: &[Value],
+) -> Option<String> {
+    let assertion = body.get("assertion").and_then(Value::as_object)?;
+    if assertion.get("outcome").and_then(Value::as_str) != Some("not_checkable")
+        || !assertion.get("observed").is_some_and(Value::is_null)
+    {
+        return None;
+    }
+    let against = body
+        .get("against")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().and_then(VersionHandle::parse));
+    let mut ways = Vec::new();
+    for v in against {
+        let Some(show) = shows
+            .iter()
+            .find(|s| s["file"].as_str() == Some(v.file.to_string().as_str()))
+        else {
+            continue;
+        };
+        let Some(entry) = show["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|e| e["version"].as_str() == Some(v.to_string().as_str()))
+        else {
+            continue;
+        };
+        let path = show["path"].as_str().unwrap_or("its path");
+        match entry["kept"].as_str() {
+            Some("fingerprint_only") => ways.push(format!(
+                "{v} is kept as its fingerprint only (the owner's choice): put its bytes back at {path}"
+            )),
+            Some("bytes") => ways.push(format!(
+                "{v} is kept; its object was not in the record at check time, which `tm audit` reports"
+            )),
+            _ if entry["directory"] == Value::Bool(true) => {
+                ways.push(format!("{v} is a directory version: put it back at {path}"));
+            }
+            _ => ways.push(format!(
+                "{v} is not kept: put its bytes back at {path}, and `tm file keep {v}` keeps them"
+            )),
+        }
+    }
+    Some(if ways.is_empty() {
+        format!("{BYTES_UNAVAILABLE} at check time; `tm claim check` runs the check again")
+    } else {
+        format!("{BYTES_UNAVAILABLE}; {}", ways.join("; "))
+    })
 }

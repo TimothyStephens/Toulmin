@@ -193,7 +193,7 @@ pub fn verdict_json(body: &Map<String, Value>) -> Value {
 
 /// The verdict as text: each check with its outcome, then the per-step row
 /// counts (CUJ 6). `unavailable` is the reason beside an assertion check
-/// the Checker did not run (`tm_core::view::pages::bytes_unavailable_reason`,
+/// the Checker did not run (`tm_core::read::claims::bytes_unavailable_reason`,
 /// the claim page's clause), `None` for any other body.
 pub fn verdict_text(body: &Map<String, Value>, unavailable: Option<&str>) -> String {
     let mut out = String::new();

@@ -12,9 +12,10 @@ use tm_core::ops::{
 };
 use tm_core::read::Flag;
 use tm_core::read::claims::{
-    ListFilter, claims_citing_rows, claims_evidence, claims_history, claims_list_json, claims_show,
+    ListFilter, against_files, bytes_unavailable_reason, claims_citing_rows, claims_evidence,
+    claims_history, claims_list_json, claims_show,
 };
-use tm_core::view::pages::bytes_unavailable_reason;
+use tm_core::read::files::files_show;
 use tm_owner_cap::OwnerCap;
 
 use super::{Run, confirmed, flags_text, open, owner_done, query, verdict_json, verdict_text};
@@ -36,6 +37,20 @@ fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
         qualifiers: a.qualifiers.clone(),
         keep_confirmed: false,
     }
+}
+
+/// The reason beside a not-checkable assertion, as the claim page states
+/// it (11.20): `files.show` for each file the verdict's `against` names,
+/// handed to the read interface's pure function.
+fn unavailable_reason(
+    core: &mut tm_core::Core,
+    body: &serde_json::Map<String, Value>,
+) -> tm_core::Result<Option<String>> {
+    let mut shows = Vec::new();
+    for file in against_files(body) {
+        shows.push(files_show(core, &file.to_string())?);
+    }
+    Ok(bytes_unavailable_reason(body, &shows))
 }
 
 /// Run an add or a supersede, asking the confirmation `tm file keep` asks
@@ -69,7 +84,7 @@ fn add_confirming(
     }
     match outcome {
         claim_add::Outcome::Added(a) => {
-            let unavailable = bytes_unavailable_reason(core, a.check.event.body())?;
+            let unavailable = unavailable_reason(core, a.check.event.body())?;
             added(core, &a, unavailable.as_deref())
         }
         claim_add::Outcome::NeedsConfirmation {
@@ -167,7 +182,7 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::Check { r#ref: claim_ref } => {
             let r = claim_check::recheck(&mut core, cap, claim_ref)?;
             let body = r.checked.event.body();
-            let unavailable = bytes_unavailable_reason(&mut core, body)?;
+            let unavailable = unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} checked again ({})\n", r.event);
             text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
@@ -196,7 +211,7 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::UpdateText { r#ref: claim_ref } => {
             let u = claim_update_text::update_text(&mut core, cap, claim_ref)?;
             let body = u.check.event.body();
-            let unavailable = bytes_unavailable_reason(&mut core, body)?;
+            let unavailable = unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
             text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(

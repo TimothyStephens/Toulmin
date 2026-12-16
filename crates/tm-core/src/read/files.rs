@@ -9,8 +9,8 @@ use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param};
 
 use crate::ops::{
-    Core, FileRow, VersionRow, file_by_handle_or_path, files, panels_of, pinned_table, spec_of,
-    version_by_handle, version_bytes, versions_of,
+    Core, FileRow, VersionRow, file_by_handle_or_path, files, panels_of, pinned_table,
+    read_version, spec_of, version_by_handle, version_bytes, versions_of,
 };
 use crate::read::flags::compute;
 use crate::read::{Flag, list};
@@ -168,6 +168,12 @@ pub fn files_show(core: &mut Core, handle_or_path: &str) -> Result<Value> {
         vs.push(vj);
     }
     tx.rollback()?;
+    // `directory` comes from the chain's `file.version_added` (its
+    // manifest): the index's version row carries no such column (section
+    // 10's files.show row).
+    for (vj, v) in vs.iter_mut().zip(&versions) {
+        vj["directory"] = Value::Bool(read_version(core, v)?.manifest.is_some());
+    }
     j["versions"] = Value::Array(vs);
     j["parse_spec"] = spec.as_ref().map_or(
         Value::Null,
