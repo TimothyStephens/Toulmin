@@ -2755,3 +2755,11 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **What.** 11.21's Objects paragraph says that an object copied for a batch that was not committed (an `E3203` on a later copy of the same `claim.add`; a crash between a copy and the batch's `HEAD` rename) stays in the store, named by no event, harmless under content addressing, counted in no budget, reported by no audit in gate A, and not removed on error; the runbook's section 6 gains a row for a later gate's audit to list unreferenced objects. No code change: the alternative, `keep_planned` removing the objects it created on its own error, was not taken, since a content-addressed object may be the one a concurrent or later keep expects and a removal on an error path is the kind of write 3.1 keeps out of error handling.
 
 **Why.** Review n5.
+
+## 2026-12-16 P8 (p8-keep) host run F1: two `view_export` unit tests pinned the claim page's calls as they were before M1
+
+**What.** No design change. The host run failed `the_export_writes_the_gate_a_page_set_from_the_read_interface` and `a_grouped_claim_gets_no_citing_rows_and_the_not_applicable_text` in `ops/view_export.rs`. Both tests were wrong, the code right: each pinned C2's or C4's `tm-data` calls as `[claims.show, claims.evidence, claims.citing_rows, claims.history, files.lineage]` (the second by index, `calls[2]` the citing-rows entry), and M1 (the entry above) has the page record one `files.show` per file the verdict's `against` names, where the page computes the reason, after `claims.evidence`; C2 and C4 both cite `F1@v1` alone, so the host's messages show one `files.show` for `F1` at index 2 and nothing else moved. The first test now expects `[claims.show, claims.evidence, files.show, claims.citing_rows, claims.history, files.lineage]` and that the `files.show` names `F1`; the second pins `calls[2]` as `files.show` and reads the citing-rows entry at `calls[3]`. 11.20 fixes the order as the order the page made the calls, so the position is the code's.
+
+**Why.** The host run of 2026-12-16; the tests were not reached in the sandbox (they link DuckDB), and the M1 commit changed the CLI and scenario tests that assert the call but not these two.
+
+**Unverified in the sandbox.** Both tests link DuckDB.

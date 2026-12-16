@@ -497,10 +497,16 @@ mod tests {
             [
                 "claims.show",
                 "claims.evidence",
+                "files.show",
                 "claims.citing_rows",
                 "claims.history",
                 "files.lineage"
-            ]
+            ],
+            "11.20 (M1): one files.show per file the verdict's against names, F1 alone, recorded where the page computes the reason"
+        );
+        assert_eq!(
+            c2_calls[2]["params"]["file"], "F1",
+            "the files.show call names F1"
         );
         assert_eq!(c2_calls[0]["params"]["limit"], 500, "claims.show's limit");
         assert_eq!(
@@ -793,11 +799,14 @@ mod tests {
             "the grouped claim's page never shows an empty list under the citing-rows head",
         );
         let calls = tm_data(&page);
-        assert_eq!(calls[2]["query"], "claims.citing_rows", "{}", calls[2]);
+        // 11.20 (M1): the files.show call for F1, the one file C4's verdict
+        // names, sits between claims.evidence and claims.citing_rows.
+        assert_eq!(calls[2]["query"], "files.show", "{}", calls[2]);
+        assert_eq!(calls[3]["query"], "claims.citing_rows", "{}", calls[3]);
         assert_eq!(
-            calls[2]["result"]["applies"], false,
+            calls[3]["result"]["applies"], false,
             "looked for applies false in the page's claims.citing_rows entry; {}",
-            calls[2]["result"]
+            calls[3]["result"]
         );
         let c2_page = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
         lacks(
