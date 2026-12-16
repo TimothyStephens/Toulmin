@@ -766,6 +766,98 @@ fn a_parquet_table_replaced_by_non_parquet_bytes_is_content_changed_and_flags_th
     );
 }
 
+/// Item 47's text half (review m4, 2026-12-16): a text table with one data
+/// line a field short is a table DuckDB cannot read under its spec
+/// (`null_padding=false`, `ignore_errors=false`), `E3102` whose message
+/// says so, at `tm table spec`; and the same edit of a cited version is
+/// versioned `content_changed` by `tm status` and flags the claim. This
+/// pins the bundled engine's exception type for the CSV reader: an
+/// `engine.upgrade` that moves it fails here, not in the field.
+#[test]
+fn a_text_table_with_a_short_line_is_e3102_at_table_spec_and_content_changed_at_status() {
+    let p = Project::fixture();
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    let short = text.replacen("G10\t-2.40\t", "G10\t-2.40", 1);
+    assert_ne!(short, text, "G10's line lost its third field");
+    std::fs::write(p.repo.join("short.tsv"), &short).unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "short.tsv",
+        "--title",
+        "A short line",
+        "--description",
+        "de.tsv with one field missing on one line",
+    ]);
+    assert_eq!(r["file"], "F6", "{r}");
+    let (exit, obj) = p.refused(&[
+        "table",
+        "spec",
+        "short.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3102")), "{obj}");
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("cannot read the text table")),
+        "the table-level message names the condition; got {obj}"
+    );
+    // The good table, cited, then given the same short line.
+    assert_eq!(register_copy(&p, "extra.tsv"), "F7@v1");
+    p.ok(&[
+        "table",
+        "spec",
+        "extra.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F7@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    let extra = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        extra.replacen("G10\t-2.40\t", "G10\t-2.40", 1),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F7@v2"]),
+        "looked for tm status to version the short-line edit instead of stopping; got {v}"
+    );
+    let v2 = version_entry(&p, "F7", "F7@v2");
+    assert_eq!(
+        v2["content_label"], "content_changed",
+        "a text table DuckDB cannot read does not parse under the spec (E3102, item 47), so no second equivalence holds; got {v2}"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        moved.contains(&"C11".to_owned()),
+        "looked for evidence moved on the claim citing F7@v1; got {moved:?}"
+    );
+}
+
 // ------------------------------------------------------- claim add keeps
 
 /// The kept objects in the record's store.
