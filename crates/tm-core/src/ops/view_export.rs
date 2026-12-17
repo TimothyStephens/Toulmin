@@ -514,11 +514,11 @@ mod tests {
             "claims.evidence's limit"
         );
         assert_eq!(
-            c2_calls[2]["params"],
+            c2_calls[3]["params"],
             json!({"ref": "C2", "limit": 500}),
             "claims.citing_rows takes the ref and the limit (section 10)"
         );
-        let citing = &c2_calls[2]["result"];
+        let citing = &c2_calls[3]["result"];
         assert_eq!(citing["version"], "F1@v1", "{citing}");
         assert_eq!(
             citing["row_count"], 2,

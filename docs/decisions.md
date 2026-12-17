@@ -2765,3 +2765,11 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** The host run of 2026-12-16; the tests were not reached in the sandbox (they link DuckDB), and the M1 commit changed the CLI and scenario tests that assert the call but not these two.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-17 P8 (p8-keep) host run F1: the citing-rows assertions of a `view_export` unit test still read index 2
+
+**What.** No design change. The host run failed `the_export_writes_the_gate_a_page_set_from_the_read_interface` at the assertion "claims.citing_rows takes the ref and the limit": left `{"file": "F1"}`, right `{"ref": "C2", "limit": 500}`. The assertion was wrong, the code right: the left value is the `files.show` call's params, which M1 (the entry of 2026-12-16) and 11.20's claim page row explain, one `files.show` per file the verdict's `against` names, and 043b41c moved `claims.citing_rows` to index 3 in the pinned call list but left the two assertions that read its params and result at index 2. Both now read index 3; nothing else in the test changed.
+
+**Why.** The host run of 2026-12-17; the test links DuckDB and was not reached in the sandbox, and 043b41c's review of the test stopped at the call list.
+
+**Unverified in the sandbox.** The test links DuckDB.
