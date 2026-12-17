@@ -407,6 +407,27 @@ mod tests {
         calls.iter().map(|c| c["query"].as_str().unwrap()).collect()
     }
 
+    /// The recorded call named `query`, by name rather than by position
+    /// (11.20 fixes the order, which one assertion per page pins; every
+    /// other read finds its call here, so a call added to a page, as M1's
+    /// `files.show` was, moves no other read); with `params` given, the
+    /// one whose params equal it, for a name a page calls more than once.
+    /// Panics naming the recorded query names when no call matches.
+    fn call<'a>(calls: &'a [Value], query: &str, params: Option<&Value>) -> &'a Value {
+        calls
+            .iter()
+            .find(|c| c["query"] == query && params.is_none_or(|p| &c["params"] == p))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {query} call{} among the page's calls {:?}",
+                    params
+                        .map(|p| format!(" with params {p}"))
+                        .unwrap_or_default(),
+                    queries(calls)
+                )
+            })
+    }
+
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -485,11 +506,19 @@ mod tests {
                 .map_or("(absent)", |i| &index[i..(i + 120).min(index.len())])
         );
         let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
-        assert_eq!(queries(&tm_data(&report)), ["reports.spans", "claims.list"]);
-        assert_eq!(tm_data(&report)[1]["params"]["report"], "T1");
+        let report_calls = tm_data(&report);
+        assert_eq!(queries(&report_calls), ["reports.spans", "claims.list"]);
+        assert_eq!(
+            call(&report_calls, "claims.list", None)["params"]["report"],
+            "T1"
+        );
         let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
-        assert_eq!(queries(&tm_data(&file)), ["files.show", "claims.list"]);
-        assert_eq!(tm_data(&file)[1]["params"]["cited"], "F1@v1");
+        let file_calls = tm_data(&file);
+        assert_eq!(queries(&file_calls), ["files.show", "claims.list"]);
+        assert_eq!(
+            call(&file_calls, "claims.list", None)["params"]["cited"],
+            "F1@v1"
+        );
         let c2 = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
         let c2_calls = tm_data(&c2);
         assert_eq!(
@@ -505,20 +534,27 @@ mod tests {
             "11.20 (M1): one files.show per file the verdict's against names, F1 alone, recorded where the page computes the reason"
         );
         assert_eq!(
-            c2_calls[2]["params"]["file"], "F1",
+            call(&c2_calls, "files.show", None)["params"]["file"],
+            "F1",
             "the files.show call names F1"
         );
-        assert_eq!(c2_calls[0]["params"]["limit"], 500, "claims.show's limit");
         assert_eq!(
-            c2_calls[1]["params"]["limit"], 500,
-            "claims.evidence's limit"
+            call(&c2_calls, "claims.show", None)["params"]["limit"],
+            500,
+            "claims.show's limit"
         );
         assert_eq!(
-            c2_calls[3]["params"],
+            call(&c2_calls, "claims.evidence", None)["params"]["limit"],
+            500,
+            "claims.evidence's limit"
+        );
+        let citing_call = call(&c2_calls, "claims.citing_rows", None);
+        assert_eq!(
+            citing_call["params"],
             json!({"ref": "C2", "limit": 500}),
             "claims.citing_rows takes the ref and the limit (section 10)"
         );
-        let citing = &c2_calls[3]["result"];
+        let citing = &citing_call["result"];
         assert_eq!(citing["version"], "F1@v1", "{citing}");
         assert_eq!(
             citing["row_count"], 2,
@@ -556,18 +592,19 @@ mod tests {
             [
                 "claims.show",
                 "claims.evidence",
+                "files.show",
                 "claims.citing_rows",
                 "claims.history",
                 "files.lineage"
             ],
-            "every claim page makes the five calls 11.20 lists"
+            "every claim page makes the calls 11.20 lists, files.show once per file the verdict's against names (M1), F1 alone"
         );
+        let c1_citing = &call(&c1_calls, "claims.citing_rows", None)["result"];
         assert!(
-            c1_calls[2]["result"]["version"].is_null(),
-            "a qualitative claim has no key map; {}",
-            c1_calls[2]["result"]
+            c1_citing["version"].is_null(),
+            "a qualitative claim has no key map; {c1_citing}"
         );
-        assert_eq!(c1_calls[2]["result"]["row_count"], 0);
+        assert_eq!(c1_citing["row_count"], 0);
     }
 
     /// 11.20's bound: no block of the claim page grows with the final row
@@ -799,14 +836,22 @@ mod tests {
             "the grouped claim's page never shows an empty list under the citing-rows head",
         );
         let calls = tm_data(&page);
-        // 11.20 (M1): the files.show call for F1, the one file C4's verdict
-        // names, sits between claims.evidence and claims.citing_rows.
-        assert_eq!(calls[2]["query"], "files.show", "{}", calls[2]);
-        assert_eq!(calls[3]["query"], "claims.citing_rows", "{}", calls[3]);
         assert_eq!(
-            calls[3]["result"]["applies"], false,
-            "looked for applies false in the page's claims.citing_rows entry; {}",
-            calls[3]["result"]
+            queries(&calls),
+            [
+                "claims.show",
+                "claims.evidence",
+                "files.show",
+                "claims.citing_rows",
+                "claims.history",
+                "files.lineage"
+            ],
+            "11.20's order, files.show once for F1, the one file C4's verdict names (M1)"
+        );
+        let c4_citing = &call(&calls, "claims.citing_rows", None)["result"];
+        assert_eq!(
+            c4_citing["applies"], false,
+            "looked for applies false in the page's claims.citing_rows entry; {c4_citing}"
         );
         let c2_page = std::fs::read_to_string(out.join("claims/C2.html")).unwrap();
         lacks(
