@@ -155,15 +155,15 @@ fixture so the view has something to show.
 
 - **Sentence, kind, qualifiers**, and the ref.
 - **Verdict**: the two checks by name, "Evidence exists" and "Assertion",
-  each with its own outcome (`holds`, `fails`, `not checkable`, or
-  `error` with its code). A claim has no single verdict word; a check that
-  does not hold is listed first wherever the two are summarized. The
-  assertion is `not checkable` when the cited table's pinned bytes are
-  unavailable, so nothing can run the check. Adding a claim keeps the
-  versions it cites, so this happens for a version the owner kept as its
-  fingerprint only (`tm file keep --fingerprint-only`), for a kept object
-  missing from the record, or for a claim added while the file already
-  differed from the cited version; the page says so beside the word and
+  each with its own outcome (`holds`, `fails`, `not checkable`, or `error`
+  with its code). A claim has no single verdict word; a check that does
+  not hold is listed first wherever the two are summarized. The assertion
+  is `not checkable` when the cited table's pinned bytes are unavailable,
+  so nothing can run the check. Adding a claim keeps the versions it
+  cites, so this happens for a version the owner kept as its fingerprint
+  only (`tm file keep --fingerprint-only`), for a kept object missing from
+  the record, or for a claim added while the file already differed from
+  the cited version or was missing; the page says so beside the word and
   names the way back for a cited version only where the recorded verdict
   shows its bytes were unavailable (its evidence detail names the version,
   or it is the one version cited): the bytes back at the file's path for a

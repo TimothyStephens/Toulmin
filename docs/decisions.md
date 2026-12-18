@@ -2784,6 +2784,8 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 
 **Added 2026-12-18 (re-audit addendum B1).** The flag sentence said the operation that found the difference says so on standard error; `tm claim check` finds it and prints no line (the CLI calls `warn_disk_differs` for add, supersede, and update-text only, as 7.3's paragraph scopes it), so the sentence now names `tm claim add`, `supersede`, and `update-text` and says `tm claim check` does not.
 
+**Added 2026-12-18 (re-audit addendum B4).** Both guides named a file that differed at add as the way an add keeps nothing; a file missing at add takes the same path (`plan_cited_keeps` skips a version with no bytes on disk, and `citable` reads no disk), so `docs/user/claims.md`'s list of ways to a not-run assertion and `docs/user/getting-started.md`'s update-text parenthetical now say "or was missing". Neither sentence ties the `evidence moved` flag to the missing file; the one guide sentence that did is B3's.
+
 ## 2026-12-18 P8 (p8-keep) re-audit N5: the guide names `tm claim update-text` among the operations that keep a cited version
 
 **What.** Docs only. Section 8 of `docs/user/getting-started.md` named `tm claim add` and `tm claim supersede`; it now names `tm claim update-text` beside them, as the operation that keeps a cited version an earlier add could not because the file differed, once the file is back (m1).
