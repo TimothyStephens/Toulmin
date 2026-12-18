@@ -1236,3 +1236,350 @@ docs/user/getting-started.md, docs/decisions.md, and
 docs/design/runbook-to-p1.md; and name the commit the CI run passed on
 (Addendum 3's request left that hash blank).
 ```
+
+## Addendum 4
+
+Reviewer session, 2026-12-18, at dc81ca8 (HEAD; the working tree was clean
+before this addendum). A confirmation pass of the commits after Addendum
+3's commit, `git log --reverse 010d6fe..HEAD`, each as a full diff. The
+request gave that hash as the placeholder "[PASTE THE ADDENDUM 3 COMMIT'S
+HASH FROM STEP 1]"; 010d6fe is the one commit whose diff adds "## Addendum
+3" (`git log -S`) [Certain]. There are two: ee7a907 (B7, with B5's
+getting-started half) and dc81ca8 (B9). Read: the passages they rewrote
+(`getting-started.md:369-387`; `claims.md:162-163`, as a word diff), the
+two sentences B1b and B5 rewrite (`claims.md:178-183`), runbook section
+6's last row, and the two decisions additions (`decisions.md:2837`,
+`:2839-2841`). To test them: `tm-fsfacts`' `needs_rehash.rs` (`decide`);
+`ops/status.rs` (`look`, `hand_edit`, `status`); the CLI's
+`commands/status.rs`, `commands/claim.rs` (`warn_disk_differs`), and
+`ClaimCmd` (`main.rs:422-510`); `read/flags.rs` (`stat_cache_flags`,
+`stands_for`, `evidence_moved`, the metadata-only unit test); `tm-claims`'
+`claim.rs` (`is_final`), `evidence_exists.rs` (`Situation::of`, `cell`),
+and flag table; `ops/claim_check.rs` (`locate`, `table_names`,
+`run_checker`); `ops/mod.rs` (`kept_bytes`, `bytes_kept`); `tm-files`'
+`version.rs` (`equivalence`, `Version::next`); `ops/file_attrs.rs`
+(`plan_cited_keeps`); and the design's rows `:521`, `:529`, `:668` and
+item 30 (`:1506`). No other sentence of either guide was graded; what I
+saw beside them is on the punch list, by the rule.
+
+Per the request I ran no test suite and no build. **The owner reports that
+CI passed on 9aee8a1 for the previous round, that spec-drift and every CI
+job passed on a commit this request does not name (its hash was again left
+as the placeholder "[PASTE THE HEAD HASH]"), and that the workspace tests,
+the error-code diff, clippy, fmt, the Python checks, and the differential
+run passed on 814f9c1. Recorded as reported, not observed. This round's CI
+report is tied to no commit until the owner names one.** Since 814f9c1,
+and since 9aee8a1, the changed files are `docs/decisions.md`,
+`docs/user/claims.md`, `docs/user/getting-started.md`, and this review
+(`git diff --name-only`) [Certain], so no code, test, or CI file changed
+after either run. No CI job reads those three docs files: `ci.yml` names
+none, and under `scripts/ci/` only a comment does (`smoke.sh:6`) [likely,
+read; not run].
+
+### The rulings
+
+The owner's, as the request gives them. The builder held B5 and B7 on
+purpose: for a file above `hashing.inline_threshold`, plain `tm status`
+lists the file as possibly changed (unconfirmed) and records no version
+(`needs_rehash.rs:77-80`; `ops/status.rs:118-119`, `:241-244`); only `tm
+status --hash` records one, so "the next `tm status` records the edit as a
+new version" was false for such a file. B1b: the earlier B1 sentence gains
+the same qualifier. B5 and B7: the reviewer's wording, with the large-file
+qualifier and "or retract" beside "supersede" (a retracted claim is
+final). B5's runbook row: the reviewer's text, with the same qualifier.
+B9: as written. This pass reads the four rewritten sentences and the new
+runbook row clause by clause; a false clause in one of them, or a change
+the rulings do not explain, blocks; anything else is a punch-list item for
+the guide audit.
+
+### Verdict
+
+**Not yet.** Two of the five ruled edits are on the branch: B7, which
+carries B5's getting-started half, and B9. Both landed as ruled, and every
+clause they wrote is true. B1b, B5's `claims.md` sentence, and B5's
+runbook row are not on the branch, and the two sentences those edits
+replace still stand. Both are false. B1's says the `evidence moved` flag
+follows the next `tm status` scan, which plain `tm status` does not do
+above the threshold. B5's says restoring the bytes clears the flag
+(Addendum 2). Those two block. Nothing changed that the rulings do not
+explain, and every boundary holds.
+
+One new finding, B10, goes to the owner before B1b lands. B1's sentence is
+false in a second case: a `metadata only` edit raises no flag. B1b as
+ruled adds the large-file qualifier and leaves this case. If B1b lands
+without it, the sentence will still hold a false clause and will block the
+next pass. I closed B1 in Addendum 2 and missed it.
+
+**B1b and B5: not on the branch** [Certain]. `git diff --name-only
+010d6fe..HEAD` is `docs/decisions.md`, `docs/user/claims.md`, and
+`docs/user/getting-started.md`. The one commit touching `claims.md` is
+dc81ca8, whose word diff is B9's phrase alone. `claims.md:178-181` is B1's
+sentence word for word ("the `evidence moved` flag follows the next `tm
+status` scan"), and `:182-183` is B5's ("Restoring the bytes, or
+superseding the claim with one citing the new version, clears the flag.").
+The runbook's last commit is 814f9c1 (`git log -1`), so section 6 still
+ends at N3c's row (`:169`). `decisions.md` has a B7 line (`:2837`) whose
+last sentence covers B5's getting-started half, and no B5 or B1b line.
+B5's wording ("restoring the bytes does not") is in no commit but this
+review's (99dd4ab, 010d6fe; `git log --all -S`). This clone's last pull
+fast-forwarded 010d6fe to dc81ca8 (reflog), and `origin/p8-keep` is
+dc81ca8; its origin is not mounted here, so I cannot tell whether the
+missing edits exist unpushed.
+
+B1's sentence above the threshold [Certain, read; not run]: plain `tm
+status` writes the new snapshot with no fingerprint and no version
+(`ops/status.rs:241-244`), so `evidence_moved` finds no newer version
+(`read/flags.rs:289-297`) and its disk-differs arm, which needs a
+fingerprint, cannot fire (`:299-302`). The citing claims carry no
+`evidence moved` until `tm status --hash`; the scan lists the file and
+flags the version `possibly changed (unconfirmed)` (`:225-233`).
+
+**B10.** `claims.md:178-181`, the sentence B1b rewrites: "When the file
+differs from the cited version, the `evidence moved` flag follows the next
+`tm status` scan". A scan that labels the new version `metadata only`
+raises no flag [Certain, read; not run]. A kept table re-sorted in place
+is the same table by key, decided from the kept bytes
+(`ops/status.rs:158-184`; `version.rs:265-269`). A `.gz` or `.bgz` version
+whose decompressed content is unchanged gets the same label
+(`version.rs:270-274`, `:311-314`). `stands_for` takes either as the cited
+version (`read/flags.rs:243-245`, `:261-262`), and the stat cache then
+holds its fingerprint (`ops/status.rs:250-255`), so neither arm of
+`evidence_moved` fires (`read/flags.rs:289-302`). The unit test
+`a_metadata_only_version_is_the_version_it_equals` asserts no `evidence
+moved` after the re-sort (`read/flags.rs:504-518`). `getting-started.md`
+states the exception (`:327-328`, and B7's `:378-381`); `claims.md` does
+not, anywhere. The fix belongs in the same sentence and the same commit as
+B1b (builder prompt below; the wording is mine).
+
+### The items
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| B1b | Open: not on the branch | `claims.md:178-181` unchanged in words, no qualifier; dc81ca8's word diff is B9's phrase alone; no B1b line in `decisions.md` |
+| B5 | Open: the getting-started half landed and is true; the `claims.md` sentence, the runbook row, and the decisions line did not | `getting-started.md:381-383` (ee7a907; below); `claims.md:182-183` unchanged; runbook section 6 ends at `:169`; no B5 line (B7's line, `:2837`, covers the getting-started half) |
+| B7 | Closed as ruled | `getting-started.md:369-387` is Addendum 3's wording plus the two ruled insertions and nothing else (word diff against Addendum 3's builder prompt): the qualifier `:373-376`, "or retract them" `:378`; every clause true (below); ee7a907; decisions `:2837`, true |
+| B9 | Closed as ruled | `claims.md:162-163` "Adding a claim keeps the versions it cites, a directory version excepted, so this happens for", the builder prompt's wording verbatim; dc81ca8's word diff is that phrase alone, the rest rewrapped; `plan_cited_keeps` skips a directory version (`file_attrs.rs:280-282`) and keeps every other unkept version whose matching bytes are on disk (`:276-278`, `:287-289`); design `:668` "skipped, not refused"; decisions `:2839-2841`, true |
+| Runbook row | Open: not on the branch | `runbook-to-p1.md` is not in `git diff --name-only 010d6fe..HEAD`; section 6's last row is N3c's (`:169`) |
+
+### B7, clause by clause
+
+Each clause was read and traced through the code; none was run.
+
+- "Edit the file and every assertion checked over that version goes `not
+  checkable`, since nothing holds the table the check ran over": `locate`
+  hashes the disk at check time, at any size (`claim_check.rs:69-74`;
+  `file_register.rs:47-56`). With no match it falls back to `kept_bytes`
+  (`:82-86`), which is `None` for a version not kept or kept as its
+  fingerprint only (`ops/mod.rs:863-866`, `:448-450`). `run_checker` then
+  stops at `Unavailable` for any table it reads
+  (`claim_check.rs:296-306`): the steps tables or, with no steps, the
+  `cells` versions (`:245-279`). True.
+- "a `cells` or `page` citation of it goes `not checkable` in the evidence
+  check too": a differing file with no kept bytes is `DiskDiffers { kept:
+  false }` (`evidence_exists.rs:109-113`), which is `NotCheckable` for
+  `cells` (`:179`) and `page` (`:192`). True.
+- "the next `tm status` records the edit as a new version": at or below
+  the threshold `decide` is `HashNow` (`needs_rehash.rs:70-82`).
+  `hand_edit` compares the file with the latest version
+  (`ops/status.rs:154-157`) and writes `Version::next` (`:185-193`,
+  `:245-257`), and the CLI prints "new version ... (changed outside a
+  run)" (`commands/status.rs:38-40`). Only `tm status` writes such a
+  version (`Origin::ChangedOutsideRun` at `ops/status.rs:191` alone).
+  True.
+- "(for a file above `hashing.inline_threshold`, plain `tm status` lists
+  it as possibly changed (unconfirmed), and `tm status --hash` records the
+  version)": "above" is strictly larger (`needs_rehash.rs:77-78`). Plain
+  `tm status` is the `Scan` context (`ops/status.rs:206`), which gives
+  `Unconfirmed` (`needs_rehash.rs:77-80`). That prints "possibly changed
+  (unconfirmed): <path>" (`commands/status.rs:41-43`), flags the version
+  (`read/flags.rs:225-233`), and writes no version
+  (`ops/status.rs:241-244`). The entry it writes has no fingerprint, so
+  every later plain scan says the same (`:111`). `--hash` is the `Run`
+  context (`:206`), where the `Unconfirmed` arm does not apply, so the
+  file is hashed and versioned (`needs_rehash.rs:82`;
+  `ops/status.rs:245-257`), after a plain scan too. True.
+- "and from then the claims citing the old one carry the `evidence moved`
+  flag (a newer version exists)": every live claim citing the version gets
+  the reason "newer version exists" (`read/flags.rs:289-297`), from the
+  first later version not labelled equal (`stands_for`, `:251-269`). True.
+- "until you supersede them with ones citing the new version or retract
+  them": `evidence_moved` skips a claim in a final state
+  (`read/flags.rs:278-280`), and `is_final` is retracted or superseded
+  (`claim.rs:98-99`). A replacement citing the new version has no newer
+  version. Gate A has no other way: no claim verb accepts
+  (`main.rs:422-510`), and no version is removed. True.
+- "(unless the file is a `.gz` or `.bgz` whose decompressed content is
+  unchanged: that version is `metadata only`, decided from the recorded
+  decompressed fingerprint and never from the parse cache, and flags
+  nothing)": for a version not kept, `hand_edit` has no previous table,
+  since it parses only kept bytes (`ops/status.rs:158-184`). The label
+  therefore comes from the recorded decompressed fingerprints
+  (`version.rs:270-274`; `.gz` and `.bgz`, `:187-192`): `metadata_only`
+  (`:311-314`). `stands_for` takes that version as the cited one
+  (`read/flags.rs:243-245`, `:261-262`), so neither arm flags. True.
+- "Restoring the bytes brings the assertion check back at the next `tm
+  claim check`": `locate` matches the restored file
+  (`claim_check.rs:72-74`, `:82-83`). True.
+- "but not the flag, since the edit's version is still newer than the
+  cited one": the next scan compares the restored file with the latest
+  version, the edit's, and records one more (`ops/status.rs:154-157`;
+  `version.rs:304-316`). The edit's version stays in the list, and
+  `stands_for` still stops at it (`read/flags.rs:251-269`). True.
+- "Delete the file and every assertion checked over it goes `not
+  checkable`": no file and no kept bytes, so `locate` gives `None`
+  (`claim_check.rs:71`, `:85`). True.
+- "every citation of it goes `not checkable` in the evidence check": a
+  missing version with no kept bytes falls in one of three columns
+  (`evidence_exists.rs:115-123`), each `NotCheckable` for every citation
+  type (`:180-182`, `:186-188`, `:193-195`, `:200-206`). True.
+- "and `tm status` lists the file as missing (`expected-missing` when the
+  file is marked removable)": the scan's `NotFound` arm comes before any
+  size test (`ops/status.rs:96-102`, `:233-239`) and prints "missing from
+  disk: <path>" (`commands/status.rs:44-45`). The label needs a removable
+  file whose latest version has no kept bytes (`read/flags.rs:214-223`);
+  the paragraph's version, the one in the working copy, is such a version.
+  True, and the deletion needs no large-file qualifier.
+
+B7's decisions line (`decisions.md:2837`) says what the sentence says,
+with its sources; it is true.
+
+### Files, order, boundaries
+
+Three files changed (`git diff --name-only 010d6fe..HEAD`), all on the
+allowed list:
+
+- `docs/user/getting-started.md`: B7, with B5's getting-started half.
+- `docs/user/claims.md`: B9.
+- `docs/decisions.md`: B7's line under the entry at `:2831`, and B9's new
+  entry at `:2839`.
+
+`docs/design/runbook-to-p1.md`, the other allowed file, is untouched: that
+is B5's row not landing. This review is untouched too. No code, test,
+`toulmin_v1_design.md`, `docs/spec/`, or conformance file changed. `git
+diff --name-only 010d6fe..HEAD` is empty for `crates/`, `tests/`,
+`conformance/`, `docs/spec/`, `docs/design/`, `docs/errors.md`,
+`scripts/`, `app/`, `reference/`, `fixtures/`, `dev/`, `.github/`,
+`Cargo.toml`, `Cargo.lock`, and `deny.toml` [Certain]. There is one commit
+per item, and each message names its item. `git diff --check
+010d6fe..HEAD` is clean, and no rewrapped line is longer than 73
+characters (`claims.md:162-183`, `getting-started.md:368-388`).
+
+### Corrections to Addendums 2 and 3
+
+- Addendum 2 closed B1 with a clause that is false in two cases: above the
+  threshold (B1b) and for a `metadata only` version (B10). Addendums 2 and
+  3 put the large-file error into B5's wording ("The scan records the
+  changed file as a new version") and B7's ("the next `tm status` records
+  the edit"). The builder caught it.
+- My wording for B5 and B7 named supersede as the only thing that clears
+  the flag. A retract clears it too (`read/flags.rs:278-280`).
+- Addendum 3 read B5's and B7's absence as possibly unpushed commits. The
+  builder held them on purpose.
+- Addendum 3 asked which commit the CI run passed on. The owner names
+  9aee8a1.
+
+### Punch list (the pre-acceptance branch's guide audit)
+
+Items 1 to 6 of Addendum 2's list and items 7 and 8 of Addendum 3's, as
+ruled. Seen this pass outside the graded clauses, not graded:
+
+9. `tm claim add`, `supersede`, and `update-text` print "tm status will
+   flag the citing claims" (`commands/claim.rs:69`). That line is false in
+   B1b's case and in B10's. Fixing it is a code change. Until it is made,
+   the "say so" in B1's sentence points at a line that lacks both
+   qualifiers.
+10. `getting-started.md:368-369` gives two reasons a version is not kept:
+    no claim cites it yet, or only its fingerprint was kept.
+    `claims.md:162-166` adds two more: a directory version (B9), and a
+    version whose claim was added while the file differed or was missing
+    (B4).
+11. The clearing action for `possibly changed (unconfirmed)` is "`tm
+    status --refresh --hash`, or the next `tm run`" (design `:521`;
+    `tm-claims/src/flags.rs:96`). B7 says `tm status --hash`. Both record
+    the version. The unconfirmed entry has no fingerprint, so `--hash`
+    alone hashes it (`ops/status.rs:111`), while `--refresh` re-hashes
+    every registered file as well. Pick one, or say why they differ.
+12. `getting-started.md:374-375` sets the flag's name in plain text inside
+    a parenthesis, so the name's own parenthesis nests inside it. Write it
+    in code, `possibly changed (unconfirmed)`, as the paragraph does for
+    `evidence moved` (`:377`).
+
+### Builder prompt
+
+```
+Addendum 4 to the p8-keep re-audit (reviews/2026-12-16-p8-keep-reaudit.md,
+"## Addendum 4"). B7 (with B5's getting-started half) and B9 landed as
+ruled and are closed; every clause is true. B1b, B5's claims.md
+sentence, and B5's runbook row are not on the branch: no commit after
+010d6fe touches docs/design/runbook-to-p1.md, and claims.md:178-183 is
+unchanged in words. If you made those commits, push them; otherwise
+make them now. One new finding, B10, is in the sentence B1b rewrites;
+the owner rules on it before you start. The wording below is the
+reviewer's; the owner may change it. Docs only: no code, test,
+toulmin_v1_design.md, docs/spec/, or conformance change; the runbook
+row is the one docs/design/ change. One commit per item (B10 lands
+with B1b, in the same sentence).
+
+B1b + B10  docs/user/claims.md:178-181. The sentence from "When the
+    file differs" to "`tm claim check` does not." becomes:
+    "When the file differs from the cited version, the `evidence moved`
+    flag follows the next `tm status` scan, not the operation that
+    found the difference, unless that scan labels the new version
+    `metadata only` (the same table by key, as after re-sorting a kept
+    table in place, or a `.gz` or `.bgz` whose decompressed content is
+    unchanged), which raises no flag; above `hashing.inline_threshold`
+    that scan is `tm status --hash`, since plain `tm status` lists the
+    file as `possibly changed (unconfirmed)` and records no version;
+    `tm claim add`, `supersede`, and `update-text` say so on standard
+    error, and `tm claim check` does not."
+    Sources: needs_rehash.rs:77-80; ops/status.rs:158-184, :241-244;
+    read/flags.rs:243-245, :289-302; version.rs:265-274; the unit test
+    a_metadata_only_version_is_the_version_it_equals (read/flags.rs:444).
+    If the owner overrules B10, drop "unless that scan labels ... which
+    raises no flag".
+    Decisions: a new entry, "## 2026-12-18 P8 (p8-keep) re-audit
+    addendum 4: the flag follows tm status --hash above the inline
+    threshold, and a metadata-only version raises no flag (B1b, B10)",
+    a line per item.
+
+B5  docs/user/claims.md:182-183, "Restoring the bytes, or superseding
+    the claim with one citing the new version, clears the flag.",
+    becomes:
+    "The scan records the changed file as a new version (above the
+    threshold, `tm status --hash` does), so the flag says a newer
+    version exists: superseding the claim with one citing the new
+    version clears it, as does retracting the claim; restoring the
+    bytes does not, though with the bytes back `tm claim check` runs
+    the assertion again."
+    Runbook section 6, a row after :169 (owner ruling: settled before
+    the gate A acceptance sign-off):
+      Finding: 5.6's clearing column for `evidence moved` (design :529)
+      and the flag table's next (tm-claims/src/flags.rs:107) offer
+      "restoring the bytes", which does not clear the reason a gate A
+      edit raises: the next scan records the edit as a new version
+      (for a file above `hashing.inline_threshold`, the next
+      `tm status --hash`; plain `tm status` records none), so the flag
+      says a newer version exists, and a restored file is one more
+      version (ops/status.rs, hand_edit; read/flags.rs, stands_for).
+      The guides state the code (re-audit addendum 2, B5, 2026-12-18).
+      Surfaces at: Gate A acceptance, before the sign-off (owner
+      ruling, 2026-12-18).
+      Fix when it does: the owner rules whether restoring the bytes
+      clears the flag. If it does, the flag's computation changes, and
+      the guides' B5 sentences with it; if not, 5.6's column and the
+      flag table's next drop "restoring the bytes" for that reason.
+    Decisions: a B5 line under the entry at decisions.md:2831, saying
+    the claims guide and the runbook row now state the code (B7's line
+    covers the getting-started half) and differ from 5.6's column until
+    the owner rules.
+
+Punch list: Addendum 2's items 1 to 6, Addendum 3's 7 and 8, and
+Addendum 4's 9 to 12 go to the pre-acceptance branch, with its guide
+audit.
+
+Report: the diff of each item; confirm that
+git diff --name-only 010d6fe..HEAD lists only docs/user/claims.md,
+docs/user/getting-started.md, docs/decisions.md, and
+docs/design/runbook-to-p1.md; and name the commit the CI run passed on
+(this request left that hash blank again).
+```
