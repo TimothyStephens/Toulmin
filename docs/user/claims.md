@@ -163,12 +163,18 @@ fixture so the view has something to show.
   fingerprint only (`tm file keep --fingerprint-only`), for a kept object
   missing from the record, or for a claim added while the file already
   differed from the cited version; the page says so beside the word and
-  names the way back for each cited version by its kept state: the bytes
-  back at the file's path for a fingerprint-only version (nothing upgrades
-  it to kept bytes), `tm audit` for a missing kept object, and
-  `tm file keep` once the bytes are back for a version never kept. Such a
-  claim also carries the `evidence moved` flag, and a `cells` citation's
-  evidence check is `not checkable` as well; restoring the bytes, or
+  names the way back for a cited version only where the recorded verdict
+  shows its bytes were unavailable (its evidence detail names the version,
+  or it is the one version cited): the bytes back at the file's path for a
+  fingerprint-only version (nothing upgrades it to kept bytes),
+  `tm claim check` again for a kept version, and `tm file keep` once the
+  bytes are back for a version never kept. A version the verdict does not
+  show, such as a kept one whose object is gone beside another cited
+  version, is not named, and the text says `tm claim check` runs the check
+  again. A `cells` citation's evidence check is `not checkable` as well.
+  When the file differs from the cited version, the `evidence moved` flag
+  follows the next `tm status` scan, not the operation that found the
+  difference, which says so on standard error; restoring the bytes, or
   superseding the claim with one citing the new version, clears the flag.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at

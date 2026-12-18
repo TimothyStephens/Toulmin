@@ -2773,3 +2773,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** The host run of 2026-12-17; the test links DuckDB and was not reached in the sandbox, and 043b41c's review of the test stopped at the call list.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-18 P8 (p8-keep) re-audit N1: `docs/user/claims.md` states the reason's rule as built and the flag's timing
+
+**What.** Docs only. The verdict bullet said the page "names the way back for each cited version by its kept state", the rule before F2, and that such a claim "also carries the `evidence moved` flag", m2's old promise. It now says a version is named only where the recorded verdict shows its bytes were unavailable (its evidence detail, or the one version cited), that an unshown version is not named and the text says `tm claim check` runs the check again, that a kept version's way back is `tm claim check` again (W1's wording), and that the flag follows the next `tm status` scan while the operation that found the difference says so on standard error (7.3).
+
+**Why.** Re-audit N1 (`reviews/2026-12-16-p8-keep-reaudit.md`): the file was untouched by F2 and m2.
