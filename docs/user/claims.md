@@ -177,10 +177,15 @@ fixture so the view has something to show.
   runs the check again. A `cells` citation's evidence check is
   `not checkable` as well. When the file differs from the cited version,
   the `evidence moved` flag follows the next `tm status` scan, not the
-  operation that found the difference; `tm claim add`, `supersede`, and
-  `update-text` say so on standard error, and `tm claim check` does not.
-  Restoring the bytes, or superseding the claim with one citing the new
-  version, clears the flag.
+  operation that found the difference, unless that scan labels the new
+  version `metadata only` (the same table by key, as after re-sorting a
+  kept table in place, or a `.gz` or `.bgz` whose decompressed content is
+  unchanged), which raises no flag; above `hashing.inline_threshold` that
+  scan is `tm status --hash`, since plain `tm status` lists the file as
+  `possibly changed (unconfirmed)` and records no version; `tm claim add`,
+  `supersede`, and `update-text` say so on standard error, and
+  `tm claim check` does not. Restoring the bytes, or superseding the claim
+  with one citing the new version, clears the flag.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's
