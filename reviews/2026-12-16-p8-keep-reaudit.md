@@ -1012,3 +1012,227 @@ Report: the diff of each item; confirm that no code, test,
 toulmin_v1_design.md, or docs/spec/ file is touched (the runbook row is
 the one docs/design/ change), so the spec-drift check is unaffected.
 ```
+
+## Addendum 3
+
+Reviewer session, 2026-12-18, at 9aee8a1 (HEAD; the working tree is
+clean). A confirmation pass of the commits after Addendum 2's commit,
+`git log --reverse 99dd4ab..HEAD`, each as a full diff. There are two:
+ce505db (B6) and 9aee8a1 (B8). Read: the two sentences they rewrote, each
+whole (`claims.md:162-173`, `:173-176`), and their two decisions lines
+(`decisions.md:2833`, `:2835`). To test them: `read/claims.rs`
+(`shown_unavailable`, `bytes_unavailable_reason`), `ops/file_attrs.rs`
+(`keep_transition`, `plan_cited_keeps`), `ops/claim_check.rs` (`locate`,
+`cited_table`, `pinned_test`, `evidence`, `table_names`, `run_checker`),
+`tm-claims`' `evidence_exists.rs` (`Situation::of`, `cell`) and flag
+table, `tm-files`' `parse.rs` (`cells`, `parquet_cells`), `view/pages.rs`
+(the reason's caller, `verdict_view`), and the design's `claim.add` row
+(`:668`). No other sentence of either guide was graded. What I saw beside
+the two sentences while finding where they end is on the punch list, by
+the rule.
+
+Per the request I ran no test suite and no build. **The owner reports
+that spec-drift and every CI job passed on a commit the request does not
+name (its hash was left as the placeholder "[PASTE THE HEAD HASH]"), and
+that the workspace tests, the error-code diff, clippy, fmt, the Python
+checks, and the differential run passed on 814f9c1. Recorded as
+reported, not observed. The CI report is tied to no commit until the
+owner names one.** Since 814f9c1 the changed files are this review
+(99dd4ab), `docs/decisions.md`, and `docs/user/claims.md`
+(`git diff --name-only 814f9c1..HEAD`) [Certain], so no code, test, or CI
+file changed after the run the owner reports.
+
+### The rulings
+
+The owner's, as the request gives them. B5 to B8 are fixed in the
+reviewer's wording, docs only. B5's runbook row says the 5.6 mismatch is
+settled before the gate A acceptance sign-off, not at gate B (Addendum
+2's builder prompt said gate B). The owner's decision on whether
+restoring the bytes clears the flag is pending. Addendum 2's six
+punch-list items go to a pre-acceptance branch whose first item is a full
+audit of both guides against the code. This pass confirms the four edits
+only: a false clause in a sentence this round rewrote, or a change the
+rulings do not explain, blocks; anything else noticed is a punch-list
+item for that audit.
+
+### Verdict
+
+**Not yet.** The branch carries two of the four ruled edits. B6 and B8
+landed as ruled, in the reviewer's wording verbatim, and every clause
+they wrote is true. B5 and B7 are not on the branch. No commit after
+99dd4ab touches `getting-started.md` or the runbook, and the sentence B5
+replaces still stands in `claims.md`, so both stay open and block, as in
+Addendum 2. One more clause blocks by the pass's rule (B9). The sentence
+B6 rewrote opens "Adding a claim keeps the versions it cites" and now
+names a directory version among them, which the add does not keep. I
+passed that clause in Addendum 2. Nothing changed that the rulings do not
+explain, and every boundary holds.
+
+**B5 and B7: not on the branch** [Certain]. `git log 99dd4ab..HEAD` is
+ce505db and 9aee8a1, and `git diff --name-only 99dd4ab..HEAD` is
+`docs/decisions.md` and `docs/user/claims.md`. `claims.md:181-182` is
+B5's sentence word for word ("Restoring the bytes, or superseding the
+claim with one citing the new version, clears the flag."), rewrapped by
+both commits. `getting-started.md:368-380` is the text Addendum 2 read:
+B7's "every claim citing that version loses its assertion check"
+(`:370`) and "delete it and the claim loses the check" (`:377-378`),
+and B5's "until you restore the bytes" (`:372-373`). Runbook section 6
+has no row for 5.6's clearing column; its last row is N3c's (`:169`). The
+new decisions entry is headed "(B5 to B8)" (`:2831`) and has lines for
+B6 (`:2833`) and B8 (`:2835`) alone. B5's wording is in no commit but
+99dd4ab (`git log --all -S 'restoring the bytes does not'`). This
+clone's last pull fast-forwarded 99dd4ab to 9aee8a1 (reflog). Its origin
+(`/home/vmuser/repos/toulmin`) is not mounted in this session, so I
+cannot tell whether the two commits exist unpushed in the builder's
+repository.
+
+**B9.** `claims.md:162-163`, in the sentence ce505db rewrote: "Adding a
+claim keeps the versions it cites". The add does not keep a directory
+version: `plan_cited_keeps` skips one (`file_attrs.rs:280-282`). The
+design's `claim.add` row says so ("a directory version (item 74: no raw
+bytes; skipped, not refused, 6.3), is not kept", design `:668`), and so
+does B6's own decisions line ("`plan_cited_keeps` skips one", `:2833`)
+[Certain, read; not run]. The sentence lists its other exceptions (a
+version kept as its fingerprint only, `:163-164`; an add while the file
+differed or was missing, `:165-166`) and not this one. Since B6 it names
+a directory version among the cited versions (`:172-173`), so it says
+the add keeps the directory version its tail says `tm file keep`
+refuses. The list of causes after "so this happens for" stays complete:
+"this" is the cited table's bytes being unavailable, and a directory
+version is never a table [likely, read; not run: a table needs a parse
+spec (`cited_table`, `claim_check.rs:140-141`), and the three readers
+open a file (`parse.rs:457-461`, `:420`), so `tm table spec` on a
+directory fails]. Addendum 2's B4 section found the sentence's tail false
+for directory versions and passed its head, which is false for the same
+case. The fix is to the head alone (builder prompt below).
+
+### The items
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| B5 | Open: not on the branch | `claims.md:181-182` and `getting-started.md:372-373` unchanged in words; no runbook row (section 6 ends at `:169`); no B5 line under `decisions.md:2831` |
+| B6 | Closed as ruled; its sentence carries B9 | `claims.md:171-173` is the builder prompt's wording verbatim. Each way back is an arm of `bytes_unavailable_reason`, by `kept`: fingerprint only `:872-874`, kept `:875-877`, directory `:878-880`, a file never kept `:881-883`. `keep_transition` refuses a directory version before it reads `fingerprint_only` (`file_attrs.rs:55-62`, `E3201`), so no directory version is kept in either form, and the directory arm is the one a directory version reaches; ce505db; decisions `:2833`, true clause by clause |
+| B7 | Open: not on the branch | `getting-started.md:368-380` is Addendum 2's text: the subject is still "every claim citing that version" (`:370`) and "the claim" (`:377-378`); no B7 line |
+| B8 | Closed as ruled | `claims.md:173-176` is the builder prompt's wording verbatim. A version the body does not show gets no clause (`read/claims.rs:855`), and the fallback is written only when no clause is (`:886-888`). The example holds: a kept version is in 7.3's kept column when missing and in disk-differs with `kept` true when its file differs (`Situation::of`, `evidence_exists.rs:108-124`), so a whole-file citation of it holds (`:184-185`), a panel one runs its label test (`:198-199`), and a `cells` or `page` one runs the pinned test, which refuses with `E3203` once the object is gone (`claim_check.rs:219-221`, `:140-145`); no recorded verdict shows it; 9aee8a1; decisions `:2835`, true |
+
+### Files, order, boundaries
+
+Two files (`git diff --name-only 99dd4ab..HEAD`), both on the allowed
+list: `docs/user/claims.md` (B6, B8) and `docs/decisions.md` (one new
+entry, a line each for B6 and B8). `getting-started.md` and
+`runbook-to-p1.md`, the other two allowed, are untouched: that is B5 and
+B7 not landing. No code, test, `toulmin_v1_design.md`, `docs/spec/`, or
+conformance file changed. `git diff --name-only 99dd4ab..HEAD` is empty
+for `crates/`, `tests/`, `conformance/`, `docs/spec/`, `docs/design/`,
+`scripts/`, `app/`, `reference/`, `fixtures/`, `dev/`, `.github/`,
+`Cargo.toml`, `Cargo.lock`, and `deny.toml` [Certain]. Spec-drift's
+inputs (`docs/spec/`, the design, `docs/errors.md`; `spec-drift.sh:2-5`)
+are unchanged. One commit per item, each message naming its item.
+`git diff --check` is clean, and the rewrapped lines are at most 74
+characters (`claims.md:162-182`).
+
+### Corrections to Addendum 2
+
+Addendum 2's B4 section graded `claims.md:162-172` false at its tail
+alone; its head was false for the same directory case (B9). Addendum 2's
+builder prompt put B5's runbook row at gate B; the owner has since ruled
+it before the gate A acceptance sign-off. That is a ruling, not an error,
+recorded here because the builder prompt below replaces the line.
+
+### Punch list (the pre-acceptance branch's guide audit)
+
+Items 1 to 6 of Addendum 2's list, as ruled. Seen this pass outside the
+two sentences, not graded:
+
+7. `claims.md:176-177`, "A `cells` citation's evidence check is `not
+   checkable` as well", follows a list that names "a kept object missing
+   from the record". A `cells` citation of a kept version whose object is
+   gone and whose file is missing or differs is in a `Check` cell
+   (`evidence_exists.rs:177-178`). The pinned test runs, and `tm claim
+   check` refuses with `E3203` (`claim_check.rs:219-221`, `:140-145`) and
+   records no verdict [Certain, read; not run]. Item 6 is the code side;
+   the sentence follows its ruling.
+8. `shown_unavailable`'s doc comment (`read/claims.rs:786-789`) gives "its
+   evidence holds" as why a kept version whose object is gone is not
+   shown. That is true of a whole-file citation (`evidence_exists.rs
+   :184-185`); a panel citation runs its label test (`:198-199`), and a
+   `cells` or `page` one refuses (item 6). Fix it with item 2's edit to
+   the same comment.
+
+### Builder prompt
+
+```
+Addendum 3 to the p8-keep re-audit (reviews/2026-12-16-p8-keep-reaudit.md,
+"## Addendum 3"). B6 and B8 landed as ruled and are closed. B5 and B7 are
+not on the branch: no commit after 99dd4ab touches getting-started.md or
+the runbook, and claims.md:181-182 still says restoring the bytes clears
+the flag. If you made those commits, push them; otherwise make them now.
+One more clause blocks (B9; the wording is the reviewer's, and the owner
+may change it). Docs only: no code, test, toulmin_v1_design.md,
+docs/spec/, or conformance change; the runbook row is the one
+docs/design/ change. One commit per item (B5's getting-started half
+lands with B7, which rewrites that sentence).
+
+B5  docs/user/claims.md:181-182, "Restoring the bytes, or superseding the
+    claim with one citing the new version, clears the flag.", becomes:
+    "The scan records the changed file as a new version, so the flag
+    says a newer version exists: superseding the claim with one citing
+    the new version clears it; restoring the bytes does not, though with
+    the bytes back `tm claim check` runs the assertion again."
+    Runbook section 6, a row after :169 (owner ruling: settled before
+    the gate A acceptance sign-off, not at gate B):
+      Finding: 5.6's clearing column for `evidence moved` (design :529)
+      and the flag table's next (tm-claims/src/flags.rs:107) offer
+      "restoring the bytes", which does not clear the reason a gate A
+      edit raises: the next scan records the edit as a new version, so
+      the flag says a newer version exists, and a restored file is one
+      more version (ops/status.rs, hand_edit; read/flags.rs,
+      stands_for). The guides state the code (re-audit addendum 2, B5,
+      2026-12-18).
+      Surfaces at: Gate A acceptance, before the sign-off (owner ruling,
+      2026-12-18).
+      Fix when it does: the owner rules whether restoring the bytes
+      clears the flag. If it does, the flag's computation changes, and
+      the guides' B5 sentences with it; if not, 5.6's column and the
+      flag table's next drop "restoring the bytes" for that reason.
+    Decisions: a B5 line under the entry at decisions.md:2831, saying
+    the guides now state the code and differ from 5.6's column until the
+    owner rules.
+
+B7  docs/user/getting-started.md:368-380, with B5's half. The sentence
+    from "Edit the file" to "marked removable)." becomes:
+    "Edit the file and every assertion checked over that version goes
+    `not checkable`, since nothing holds the table the check ran over,
+    and a `cells` or `page` citation of it goes `not checkable` in the
+    evidence check too; the next `tm status` records the edit as a new
+    version, and from then the claims citing the old one carry the
+    `evidence moved` flag (a newer version exists) until you supersede
+    them with ones citing the new version (unless the file is a `.gz` or
+    `.bgz` whose decompressed content is unchanged: that version is
+    `metadata only`, decided from the recorded decompressed fingerprint
+    and never from the parse cache, and flags nothing). Restoring the
+    bytes brings the assertion check back at the next `tm claim check`
+    but not the flag, since the edit's version is still newer than the
+    cited one. Delete the file and every assertion checked over it goes
+    `not checkable`, every citation of it goes `not checkable` in the
+    evidence check, and `tm status` lists the file as missing
+    (`expected-missing` when the file is marked removable)."
+    Decisions: a B7 line under the entry at decisions.md:2831.
+
+B9  docs/user/claims.md:162-163: "Adding a claim keeps the versions it
+    cites, so this happens for" becomes "Adding a claim keeps the
+    versions it cites, a directory version excepted, so this happens
+    for". The add skips a directory version (ops/file_attrs.rs:280-282;
+    design :668, "skipped, not refused"). Decisions: a new entry,
+    "## 2026-12-18 P8 (p8-keep) re-audit addendum 3: the add keeps no
+    directory version (B9)", one line.
+
+Punch list: Addendum 2's items 1 to 6 and Addendum 3's items 7 and 8 go
+to the pre-acceptance branch, with its guide audit.
+
+Report: the diff of each item; confirm that
+git diff --name-only 99dd4ab..HEAD lists only docs/user/claims.md,
+docs/user/getting-started.md, docs/decisions.md, and
+docs/design/runbook-to-p1.md; and name the commit the CI run passed on
+(Addendum 3's request left that hash blank).
+```
