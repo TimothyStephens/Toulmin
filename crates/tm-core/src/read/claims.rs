@@ -822,15 +822,14 @@ fn shown_unavailable(
 /// ([`shown_unavailable`]), by its entry's `kept` state (6.2): a version
 /// the owner kept as its fingerprint only wants its bytes back at its
 /// path, and `tm file keep` is not named for it (5.6: no upgrade); a kept
-/// version's bytes were not available at check time, so `tm claim check`
-/// again is the way back, and `tm audit` names a kept object that is
-/// missing if the outcome is the same (said only of the one version
-/// `against` names; the kept state is read now and the verdict is from
-/// then, so a keep or a restored object since the check makes the re-check
-/// hold); a version never
-/// kept wants its bytes back, and `tm file keep` is named as what then
-/// keeps them, except a directory version, which is put back at its path
-/// (`tm file keep` is refused for one, item 74). A version the body does
+/// version's bytes were not available at check time, and `tm claim check`
+/// again is the way back, with nothing said of the object: the kept state
+/// is read now and the verdict is from then (a keep or a restored object
+/// since the check), and another cited table may still be unavailable at
+/// the re-check; a version never kept wants its bytes back, and
+/// `tm file keep` is named as what then keeps them, except a directory
+/// version, which is put back at its path (`tm file keep` is refused for
+/// one, item 74). A version the body does
 /// not show, or with no entry among `shows`, is named in no clause; with
 /// no clause at all the text says `tm claim check` runs the check again.
 #[must_use]
@@ -874,7 +873,7 @@ pub fn bytes_unavailable_reason(
                 "{v} is kept as its fingerprint only (the owner's choice): put its bytes back at {path}"
             )),
             Some("bytes") => ways.push(format!(
-                "{v} is kept; its bytes were not available at check time: run `tm claim check` again, and if the outcome is the same `tm audit` names a kept object that is missing"
+                "{v} is kept; its bytes were not available at check time: run `tm claim check` again"
             )),
             _ if entry["directory"] == Value::Bool(true) => {
                 ways.push(format!("{v} is a directory version: put it back at {path}"));
