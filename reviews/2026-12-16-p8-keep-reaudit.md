@@ -389,3 +389,316 @@ Report: the diff of each item; on the host cargo test -p tm-core -p
 tm-cli --test cli (N3 and N4 link DuckDB), the spec-drift check (no
 spec section is touched; confirm), and the error-code diff (unchanged).
 ```
+
+## Addendum
+
+Reviewer session, 2026-12-18, at 9695bfc (HEAD; the working tree is clean).
+Read: the re-audit above; the six commits `fa9ebd6..HEAD` in order, each as
+a full diff (fa16020 N1, b0af0b5 N5, 50a4b0d N2, d8ea0e8 W1, 993732e N3,
+9695bfc N4); the six new `docs/decisions.md` entries (`:2713`, `:2779` to
+`:2817`); `docs/user/claims.md` and `docs/user/getting-started.md` in full;
+the code the rulings touch at HEAD: `read/claims.rs` (`shown_unavailable`,
+`bytes_unavailable_reason`, the four unit tests), the CLI's `claim.rs` in
+full, `view/pages.rs`' reason block, `ops/claim_check.rs` (`locate`,
+`table_names`, `run_checker`, `check`), `tm-claims`' `claim.rs` (`against`)
+and `evidence_exists.rs` in full, `ops/claim_add.rs` (`build_content`,
+`validate`), `ops/mod.rs` (`citable`, `kept_bytes`, `pinned_table`),
+`tm-formats`' `steps.rs` (`Steps::check`) and `citation.rs` (`parse_cli`),
+`read/flags.rs` (`evidence_moved`), `ops/status.rs` (the scan's missing
+arm), `stat_cache.rs` (`put`), `tm-files`' `attributes.rs` (`Keep`); design
+5.6, 6.2, 6.3, 7.1 to 7.3, section 10's `files.show` row, 11.20, items 48
+and 74; the two new CLI tests with the D3 and m3 tests beside them; and,
+for the guides' command lines, `main.rs`' argument surface and
+`commands/mod.rs`' text formats.
+
+Per the request I ran no test suite and no build. **The owner reports that
+the workspace tests, the error-code diff, clippy, fmt, spec-drift, the
+Python checks, the differential run (3400 cases, seed 17), and every CI job
+passed on 9695bfc. Recorded as reported, not observed.** [Certain] means I
+read it this session; [likely] is an inference from code read and not run.
+
+### Verdict
+
+**Not yet. One sentence this round wrote in `docs/user/claims.md` states
+something the code does not do (B1), and the owner's rule makes a false
+statement in a user guide the one finding that blocks. Two pre-existing
+guide sentences fall under the same rule (B2, B3); the owner grades those.
+Each is a one-clause edit, no code.** Everything else is closed or
+punch-list: N1, N2, N5 as listed (N1 wider than listed); W1 as ruled, true
+in the three cases asked about, with a fourth case where its conditional
+tail is false; N4 as listed; N3 on its fallback branch, whose condition does
+not hold, since the directory clause is reachable in gate A through a
+quantitative claim that cites a directory beside its steps table, and the
+clause is true when reached, so no page says anything false. Nothing
+changed that the rulings do not explain; every boundary holds.
+
+**B1.** `claims.md:175-177` (fa16020): "When the file differs from the cited
+version, the `evidence moved` flag follows the next `tm status` scan, not
+the operation that found the difference, which says so on standard error".
+The line is `warn_disk_differs` (`claim.rs:66-72`), called for add and
+supersede (`:107`) and update-text (`:256`) and not in the `Check` arm
+(`:203-214`); `tm audit`'s re-run prints it nowhere. `tm claim check` on a
+claim whose file now differs finds the difference and says nothing; 7.3's
+paragraph (design `:627`) scopes the line to "a claim added, superseded, or
+revised" [Certain]. Fix: "..., not the operation that found the difference;
+`tm claim add`, `supersede`, and `update-text` say so on standard error,
+and `tm claim check` does not".
+
+**B2.** `claims.md:42` (pre-existing): "a cited version must be registered
+and current". Citability is `ops::citable` (`ops/mod.rs:1071-1086`):
+registered, not retired, the version exists; `claim_add.rs` has no
+`latest`, `newer`, or `current` test (grep), section 9's `claim.add` row
+asks "cited versions citable" (design `:668`), and `evidence moved: newer
+version exists` (`read/flags.rs:290-297`) is the flag for a cited version
+that is not the latest [Certain]. Whatever "current" adds to "registered",
+the code checks nothing more. Fix: "registered and not retired".
+
+**B3.** `getting-started.md:366-371` (pre-existing): "Edit or delete the
+file and every claim citing that version loses its assertion check (...)
+and carries the `evidence moved` flag until you restore the bytes". For a
+deleted file the scan writes the stat-cache row with `snapshot` `None`
+(`status.rs:233-238`; `stat_cache.rs:75-96` stores NULL), and the
+disk-differs flag is raised only when `entry.snapshot.is_some()`
+(`read/flags.rs:299-303`) [Certain]. A deleted file loses the assertion
+check and is listed under `tm status`'s `missing` (labeled
+`expected-missing` when removable, 5.6 `:526`); no `evidence moved`. Fix:
+split the sentence: edit gives the flag; delete gives the missing listing.
+
+### The rulings
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| N1 | Closed differently: the two sentences as listed, plus W1's wording for the kept version, a sentence for the unshown version, and the standard-error clause the code does not honour for `tm claim check` (B1) | `claims.md:166-178` (fa16020); decisions `:2779` |
+| N2 | Closed as listed | runbook `:168` and the F2 paragraph `:2711` name the whole-file case and say `tm audit` names nothing there: the cell is `Holds` (`evidence_exists.rs:185`), and a never-kept or fingerprint-only version has no object for the audit to miss [Certain]; `:2791` |
+| N3 | Closed differently: the fallback (the member test and two unit tests) taken on a reason that does not hold; the clause is reachable in gate A, so the ruling's first branch, a CLI test of the clause, is owed (punch-list by the rule: the clause is true when reached) | member `cli.rs:1252-1280` (`directory` true for F6@v1, false for F1@v1); unit tests `read/claims.rs:980`, `:1000`; the reason below; decisions `:2797` |
+| N4 | Closed as listed; the column reached through its precedence rule | `cli.rs:1128-1186`: fingerprint-only, removable, deleted; `tm claim check` → `not_checkable`, detail `0 F6@v1: removable and deleted, not kept`, no assertion, `expected-missing` on F6@v1 after `tm status`; `:2805` |
+| N5 | Closed as listed | `getting-started.md:340-344`; `:2785` |
+| W1 | Closed as ruled | `read/claims.rs:876-878` is the owner's string verbatim; the doc comment `:822-833` follows it; `audit_idempotent.rs:82-83` is the one expectation changed; `:2713` |
+
+### W1
+
+The clause goes to a shown-unavailable version whose `files.show` entry
+says `kept` `bytes` now (`:876`); shown-unavailable is the one version
+`against` names (`:809`) or a version an `evidence.detail` clause names
+with one of the four unavailable reasons (`:790-808`) [Certain].
+
+1. **Object gone, one cited version (G13).** True in all three parts: the
+   bytes were unavailable (`locate`, `claim_check.rs:69-89`, finds no
+   on-disk match, and `kept_bytes` needs `has_object`, `ops/mod.rs:863-866`);
+   `tm claim check` records a new verdict; with the object still gone the
+   re-check is `not_checkable` again and `tm audit`'s object verification
+   names it; asserted `audit_idempotent.rs:61-107` [Certain].
+2. **Restored, no re-check.** The first two parts true; the antecedent of
+   the conditional is false (a re-check holds), so the tail says nothing
+   false; asserted `:90-93` [Certain].
+3. **Kept after the check, one cited version** (observation 1). "is kept"
+   is true now; "its bytes were not available at check time" is true (an
+   R4 add, or an add while the file was missing, is the only way a version
+   reaches a not-run verdict unkept and is kept later); the re-check holds,
+   so the conditional is vacuous [Certain, read].
+4. **Not asked, and false.** A version the detail names, kept after the
+   check, in a claim whose other cited table is unavailable at re-check
+   time. `against` holds every cited version, the key-map version first
+   (`claim_check.rs:447`; `tm-claims` `claim.rs:334-345`), so take a `page`
+   citation F4@v1 missing at check time ("missing, not kept"), restored and
+   `tm file keep`'d, beside steps over F1@v1 kept as its fingerprint only
+   and missing: F4's clause says "if the outcome is the same `tm audit`
+   names a kept object that is missing"; the re-check is `not_checkable`
+   again, for F1, and `tm audit` names nothing (F4's object is present, F1
+   has none). F1's fingerprint-only clause stands beside it, so the reader
+   has the true cause; the conditional is still false. The decisions
+   entry's "true in every case the kept state and the not-run verdict can
+   combine" (`:2713`) over-claims by this case, and the doc comment's
+   "said only of the one version `against` names" (`:827`) is wrong the
+   same way: the detail path gives the clause too. Punch-list: drop the
+   conditional ("run `tm claim check` again; `tm audit` names a kept
+   object that is missing"), true in every case, vacuously when none is.
+
+**11.20.** It does not quote the clause. Its Sections column (`:1135`) says
+"a kept version whose object is missing from the record is named as
+`tm audit`'s finding": the string no longer asserts the object is missing
+(W1's point) and leads with `tm claim check`, keeping `tm audit` as the
+conditional tail. Stale in the paraphrase, not contradicted outright. The
+same column still says "the way back for each cited version by its kept
+state", the pre-F2 wording the Queries column qualifies. Punch-list: one
+clause each, with the spec copy regenerated.
+
+**Tests.** d8ea0e8 changes one expected value, `audit_idempotent.rs:82`,
+and its message `:83`; `cli.rs:3269` pins the fingerprint-only clause,
+unchanged; no other test names the kept clause; the old string survives
+only in `reviews/` and the history paragraphs of `decisions.md` (grep over
+`*.md`, `*.rs`, `*.py`, `*.html`) [Certain].
+
+### N1 and N5: the two guides, read in full
+
+**Sentences that state something the code does not do:** B1, B2, B3 above.
+
+**Incomplete, true as far as they go:** `claims.md:161-165` lists three
+ways to a not-run assertion (fingerprint only, a kept object missing, "a
+claim added while the file already differed") and omits a claim added while
+the file was missing: `plan_cited_keeps` skips a version with no on-disk
+bytes (`file_attrs.rs:287-289`), `citable` reads no disk, so the add is
+recorded with `missing, not kept` and the assertion not run [Certain].
+`getting-started.md:341-343`, "an earlier add could not because the file
+differed": or because it was missing, the same path. `claims.md:171-174`,
+"A version the verdict does not show ... is not named, and the text says
+`tm claim check` runs the check again": the fallback is written only when
+no version gets a clause (`:887-888`); with a fingerprint-only version
+shown beside an unshown kept one, the text names the first and says
+nothing of running the check again. True for the case the sentence names;
+"and, when no version is named, the text says" makes it true in general.
+
+**Checked and true** (so the owner need not re-read): the sample output of
+`tm claim add` (`getting-started.md:186-193`) against `claim.rs:129-136`
+and `mod.rs:152-165`, `:198-247`; every command, subcommand, and long
+option the guides name against `main.rs` (`--record`/`--attach`,
+`--defer-hash`, `--checksums` in GNU and BSD form with MD5 or SHA-256,
+`checksum.rs:1-20`; `--format`, `--missing [COL:]TOKENS`,
+`table_spec.rs:31`; `--limit`, `--columns`, `--steps`, `--flag`,
+`--flags --name`, `--since`, `--out`, `--fingerprint-only`, `--reason`,
+`--outcome`, `--note`; `settings set` with several values); the error
+codes named (E2003, E2101, E3002, E3101, E3102, E3202, E3204, E3402, E5002,
+E6003, E6201) where the guides put them; the exit codes (3 for E2201, 4
+for E2102 and E2103, `main.rs:637-641`); the span rules (`spans.rs:3`,
+`:20`); the citation escapes (`citation.rs:298-301`); "a table cited by
+rows must have a parse spec" (`parse_cli`, `:248-255`); the steps ops'
+required fields (`steps.rs:195-210`, `:324-411`); "keeping it again is
+refused" (`attributes.rs:131`); `evidence not kept` from a fingerprint-only
+cited version (`read/flags.rs:154`); supersede clearing `evidence moved`
+(final states skipped, `:278`; `State::is_final`, `claim.rs:98-100`); the
+kinds against their inputs (`build_content`, `claim_add.rs:169-189`); the
+`tm claim check` way back for a kept version (W1's string). The static
+binary and glibc build sentences (`getting-started.md:26-31`) are CI facts
+I did not check.
+
+### N3: the fallback's reason
+
+The builder's chain has two true links and one false one. True: the
+Checker is skipped only when a `steps.tables` version has no bytes
+(`run_checker`, `:286-306`; `table_names`, `:245-280`); a directory has no
+parse spec and is never a steps table (`Steps::check` refuses a table with
+no spec at add, `steps.rs:496-510`, `E6002`, through `validate`). False:
+"a claim citing a directory whole is qualitative over it with no assertion
+check". Kind is per claim, not per citation. `build_content` takes every
+`--cited` version into `cited` (`claim_add.rs:194-200`) and adds the steps
+tables (`:253-260`); nothing refuses a cited version the steps do not read
+(`validate`, `:282-360`, checks citability, the cells keys, and the steps
+and assertion against the specs) [Certain]. So a quantitative claim with
+steps over F6@v1 (a table kept as its fingerprint only) and `--cited
+F7@v1` (a directory) is added; delete both; `tm claim check`: F6
+`fingerprint only and missing`, F7 `missing, not kept` (`WholeFile,
+MissingNotKept` → `NotCheckable`, `evidence_exists.rs:186`), the Checker
+`Unavailable([F6])`, `against` `[F6@v1, F7@v1]`, both shown by the detail,
+and the reason on `tm claim check`'s output and the claim page reads "...;
+F6@v1 is kept as its fingerprint only (the owner's choice): put its bytes
+back at extra.tsv; F7@v1 is a directory version: put it back at raw"
+[Certain, read; not run]. The clause is true when reached and names no
+`tm file keep`, so no page says anything false; the decisions entry
+(`:2797-2803`) and the test's doc comment (`cli.rs:1243-1251`) say the
+clause cannot arise, which is false, in a decisions entry and a test
+comment. The first unit test (`:980`, `against` `[F1, F6]`, F6 named by
+the detail) is this shape with F1 kept and its object gone; the second
+(`:1000`, `against` `[F6]` alone) is unreachable: one cited version that
+is a directory, with an assertion, needs steps over the directory, which
+`Steps::check` refuses. Dead text: the arm (`:879-881`) is not dead. The
+design states the directory clause nowhere: 11.20 lists three ways back
+(`:1135`), section 10's row (`:702`) gives the member, and the code's doc
+comment (`:829-831`) alone has the clause.
+
+### N4: the column
+
+7.3's table (`:617-622`) has both columns; its reading paragraph (`:627`)
+states the precedence: "a missing version that is marked removable and not
+kept (bytes not kept, or fingerprint only) is in 'Removable and deleted,
+not kept', before 'Fingerprint only (owner chose) and missing'";
+`Situation::of` tests `removable` before `fingerprint_only`
+(`evidence_exists.rs:115-122`) [Certain]. 6.3's removable row (`:581`):
+"Only if kept; a deleted removable file is `expected-missing`"; 5.6
+(`:526`) the label. So 7.3 and 6.3 both put the test's version in the
+removable column with the label, and the code agrees. The detail "removable
+and deleted, not kept": "not kept" is bytes not kept, the sense 7.3's
+parenthetical gives it and the sense of 5.6's `evidence not kept`, the
+label a fingerprint-only cited version carries (`read/flags.rs:154`); true
+of it. Shown to the owner: evidence `not checkable (0 F6@v1: removable and
+deleted, not kept)`, `kept` `fingerprint_only` in `files.show`, `evidence
+not kept` on the claim, `expected-missing` on the version; consistent,
+nothing false. For a quantitative claim over such a table the reason would
+add "F6@v1 is kept as its fingerprint only (the owner's choice): put its
+bytes back at ..." beside the detail's "not kept": 6.2's and 7.3's
+vocabularies on one line, each true in its own; observation. The test
+reaches the column it is named for, by the only route a fingerprint-only
+version has into it; the column's other half, bytes never kept (an R4 add
+or an add while the file was missing, `tm file removable`, delete), takes
+the same arm (`:117-118`) and is reached by no CLI test. The test's claim
+is qualitative, so there is no reason text to assert; the prompt's
+reason-text assertion was not built, and the fingerprint-only clause is
+pinned at `cli.rs:3269`.
+
+### Files, tests, boundaries
+
+Seven files (`git diff --stat fa9ebd6..HEAD`): `cli.rs` (N3, N4: two new
+tests), `read/claims.rs` (W1: the string and its doc comment; N3: a helper
+and two unit tests under `#[cfg(test)]`), `audit_idempotent.rs` (W1's
+expectation), `decisions.md`, `runbook-to-p1.md` (N2), `claims.md` (N1),
+`getting-started.md` (N5). None unexplained. Non-test code change: W1's
+string (`:877`) and the doc comment above it (`:822-833`), nothing else
+[Certain, diff]. Boundaries, `git diff --stat fa9ebd6..HEAD` empty for
+each: `conformance/` (so `conformance/checker/` unchanged and
+`conformance/formats/` has no change at all), `docs/spec/` (`checker.md`
+included), `deny.toml`, `.github/` (`ci.yml`), `Cargo.toml`, `Cargo.lock`,
+`index/schema.sql`, `tm-formats/src/events.rs`, `reference/`, `scripts/`,
+and `toulmin_v1_design.md` [Certain]. No stored format changed; no new
+public item; nothing for gates B to D.
+
+### Punch list (gate A acceptance)
+
+1. W1's tail: the unconditional wording (case 4 above); the doc comment
+   `:827`; decisions `:2713`'s "every case".
+2. 11.20 (`:1135`): the kept version's way back is `tm claim check` again,
+   `tm audit` for a kept object that is missing; "each cited version by its
+   kept state" becomes the F2 rule; the directory clause added; the spec
+   copy regenerated.
+3. N3: the CLI test the ruling's first branch asked for, through the
+   quantitative-claim path above; decisions `:2797-2803` and
+   `cli.rs:1243-1251` corrected ("cannot arise" is false).
+4. N4: the never-kept route to the column, one CLI test.
+5. `claims.md:161-165` and `getting-started.md:341-343`: "or was missing";
+   `claims.md:171-174`: "when no version is named".
+6. `getting-started.md:344`: one 125-character line left by the N5 reflow.
+
+### Builder prompt
+
+```
+Addendum to the p8-keep re-audit (reviews/2026-12-16-p8-keep-reaudit.md,
+"## Addendum"). Three guide sentences state something the code does not
+do; B1 is this round's and blocks, B2 and B3 are pre-existing and the
+owner has graded them [owner: fill in]. One commit per item, docs only,
+no code; a decisions line under the N1 entry for B1 and, if fixed, a
+line each for B2 and B3.
+
+B1  docs/user/claims.md:175-177. "the evidence moved flag follows the next
+    tm status scan, not the operation that found the difference, which
+    says so on standard error" becomes "... not the operation that found
+    the difference; tm claim add, supersede, and update-text say so on
+    standard error, and tm claim check does not" (claim.rs:203-214 prints
+    no line; 7.3's paragraph).
+
+B2  docs/user/claims.md:42. "a cited version must be registered and
+    current" becomes "a cited version must be registered and not retired"
+    (ops::citable; section 9's claim.add row).
+
+B3  docs/user/getting-started.md:366-371. Split: "Edit the file and every
+    claim citing that version loses its assertion check (not checkable,
+    since nothing holds the table the check ran over) and carries the
+    evidence moved flag until you restore the bytes or supersede the claim
+    ...; delete it and the claim loses the check and tm status lists the
+    file as missing (expected-missing when the file is marked removable)."
+    A deleted file writes no snapshot to the stat cache, and the flag
+    needs one (read/flags.rs:299-303).
+
+Punch list, for gate A acceptance unless the owner pulls any forward:
+items 1 to 6 of the addendum's list.
+
+Report: the diff of each item; no test or spec section is touched (confirm
+the spec-drift check is unaffected).
+```
