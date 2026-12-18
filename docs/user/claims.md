@@ -40,7 +40,8 @@ forms:
 Repeat `--cited` to cite more rows or more files. Inside a value, `\#`,
 `\=`, and `\\` escape the three special characters. A cited key that is
 not in the table is refused at add time (`E6003`); a cited version must be
-registered and current, and a table cited by rows must have a parse spec.
+registered and not retired, and a table cited by rows must have a parse
+spec.
 
 ## The kind: `--kind`
 
