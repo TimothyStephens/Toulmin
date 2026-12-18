@@ -2815,3 +2815,5 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 ## 2026-12-18 P8 (p8-keep) re-audit addendum B2 and B3: two pre-existing guide sentences the code does not bear out
 
 **B2.** `docs/user/claims.md` said a cited version must be "registered and current"; citability is `ops::citable` (registered, not retired, the version exists) and section 9's `claim.add` row asks no more, a cited version that is not the latest carrying `evidence moved: newer version exists` instead of a refusal, so the guide now says "registered and not retired".
+
+**B3.** `docs/user/getting-started.md` section 8 said an edited or deleted file's citing claims carry the `evidence moved` flag; the scan writes a deleted file's stat-cache row with no snapshot and the disk-differs flag is raised only from a snapshot (`read/flags.rs`), so the sentence is split: an edit gives the flag, a deletion loses the check and is listed by `tm status` as missing, labeled `expected-missing` when the file is marked removable (5.6).

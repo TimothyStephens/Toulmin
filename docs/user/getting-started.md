@@ -365,15 +365,17 @@ tm file lineage F1@v1
 
 A version that is not kept, because no claim cites it yet or because the
 owner kept only its fingerprint, lives only in your working copy. Edit
-or delete the file and every claim citing that version loses its
-assertion check (`not checkable`, since nothing holds the table the
-check ran over) and carries the `evidence moved` flag until you restore
-the bytes or supersede the claim with one citing the new version (unless
-the file is a `.gz` or `.bgz` whose decompressed content is unchanged:
-that version is `metadata only`, decided from the recorded decompressed
-fingerprint and never from the parse cache, and flags nothing); a
-`cells` citation's evidence check goes `not checkable` too. A kept version keeps
-both checks running whatever happens to the file.
+the file and every claim citing that version loses its assertion check
+(`not checkable`, since nothing holds the table the check ran over) and
+carries the `evidence moved` flag until you restore the bytes or
+supersede the claim with one citing the new version (unless the file is
+a `.gz` or `.bgz` whose decompressed content is unchanged: that version
+is `metadata only`, decided from the recorded decompressed fingerprint
+and never from the parse cache, and flags nothing), and a `cells`
+citation's evidence check goes `not checkable` too; delete it and the
+claim loses the check and `tm status` lists the file as missing
+(`expected-missing` when the file is marked removable). A kept version
+keeps both checks running whatever happens to the file.
 
 Settings are recorded as events, so every reader sees them:
 
