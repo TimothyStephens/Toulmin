@@ -1116,6 +1116,75 @@ fn a_deleted_unkept_version_is_missing_not_kept_and_a_cells_claim_over_it_is_ref
     );
 }
 
+/// Re-audit N4 (2026-12-18): 7.3's "Removable and deleted, not kept"
+/// column. A version kept as its fingerprint only (so the citing add keeps
+/// nothing more, 5.6), its file marked removable and then deleted:
+/// removable wins over fingerprint only (7.3's reading paragraph), so
+/// `tm claim check` records evidence `not_checkable` with the detail
+/// "removable and deleted, not kept", the assertion absent for a
+/// qualitative claim, and after the next scan `tm status` labels the
+/// version `expected-missing`, the label the cell names.
+#[test]
+fn a_removable_and_deleted_version_is_not_checkable_with_its_7_3_detail() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let fp = p.json(&["file", "keep", "F6@v1", "--fingerprint-only"]);
+    assert_eq!(fp["fingerprint_only"], true, "{fp}");
+    let r = p.json(&["file", "removable", "F6"]);
+    assert_eq!(r["file"], "F6", "{r}");
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(
+        added["kept"],
+        json!([]),
+        "a fingerprint-only version is kept already, so the add keeps nothing more (5.6); got {added}"
+    );
+    assert_eq!(
+        added["verdict"]["evidence"]["outcome"], "holds",
+        "on disk and matching, the first column; got {added}"
+    );
+    std::fs::remove_file(p.repo.join("extra.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        c["verdict"]["evidence"]["outcome"], "not_checkable",
+        "7.3's fourth column, Removable and deleted, not kept; got {c}"
+    );
+    assert_eq!(
+        c["verdict"]["evidence"]["detail"],
+        json!("0 F6@v1: removable and deleted, not kept"),
+        "7.3's reason for the fourth column, removable winning over fingerprint only; got {c}"
+    );
+    assert!(
+        c["verdict"]["assertion"].is_null(),
+        "a qualitative claim has no assertion check; got {c}"
+    );
+    let status = p.json(&["status"]);
+    assert!(
+        status["scan"]["missing"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|f| f == "extra.tsv")),
+        "the scan lists the deleted file as missing; got {status}"
+    );
+    let labels = p.json(&["status", "--flags", "--name", "expected-missing"]);
+    assert!(
+        labels
+            .as_array()
+            .is_some_and(|l| l.iter().any(|f| f["subject"] == "F6@v1")),
+        "the cell's label, expected-missing, on the version after the scan; got {labels}"
+    );
+}
+
 /// Owner ruling D3 (2026-12-15; 6.3): a cited directory version is skipped
 /// by the keep, not refused: the claim is added, no `file.kept` is
 /// written, `tm file keep` refuses the version with `E3201` as before, and

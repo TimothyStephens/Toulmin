@@ -2801,3 +2801,11 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Re-audit N3: n3 landed with no test of the member or the clause.
 
 **Unverified in the sandbox.** The CLI test and the `tm-core` unit tests link DuckDB.
+
+## 2026-12-18 P8 (p8-keep) re-audit N4: a CLI test reaches 7.3's "Removable and deleted, not kept" column
+
+**What.** No design change. The column is reachable in gate A: `a_removable_and_deleted_version_is_not_checkable_with_its_7_3_detail` registers a sixth file, keeps it as its fingerprint only (so the citing add keeps nothing more, 5.6; this is the way a cited version stays without kept bytes after its add, 7.1), marks the file removable, adds a qualitative claim citing it whole (evidence holds), deletes the file, and asserts that `tm claim check` records evidence `not_checkable` with the detail `0 F6@v1: removable and deleted, not kept` (removable wins over fingerprint only, 7.3's reading paragraph) and no assertion check, and that after `tm status`'s scan the version carries the `expected-missing` label the cell names, which the scan derives from the stat cache for a removable file without kept bytes.
+
+**Why.** Re-audit N4, pre-existing: the column and its label were reached by `tm-claims`' unit table alone.
+
+**Unverified in the sandbox.** The test links DuckDB.
