@@ -338,9 +338,10 @@ record's `audit/` directory, or under `DIR/audit/` with `--out`.
 ## 8. Keeping files, settings, and the lock
 
 The first claim citing a version keeps it: `tm claim add` (and
-`tm claim supersede`) copies each cited version's bytes into the record,
-compressed and content-addressed, in the claim's own batch, the way a
-promotion does. Above `keep.warn_mib` (1024 MiB by default) the command
+`tm claim supersede`, and `tm claim update-text`, which keeps a cited
+version an earlier add could not because the file differed, once the file
+is back) copies each cited version's bytes into the record, compressed and
+content-addressed, in the claim's own batch, the way a promotion does. Above `keep.warn_mib` (1024 MiB by default) the command
 asks before copying, as `tm file keep` does; a decline, or no answer
 (standard input ended), refuses the add with `E3204` and records nothing:
 answer `y` (a `y` line on standard input confirms, terminal or not), keep
