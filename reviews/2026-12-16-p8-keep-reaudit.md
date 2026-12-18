@@ -1583,3 +1583,364 @@ docs/user/getting-started.md, docs/decisions.md, and
 docs/design/runbook-to-p1.md; and name the commit the CI run passed on
 (this request left that hash blank again).
 ```
+
+## Addendum 5
+
+Reviewer session, 2026-12-18, at d93db67 (HEAD; the working tree was clean
+before this addendum). A confirmation pass of the commits after Addendum
+4's commit, `git log --reverse f35db75..HEAD`, each as a full diff. The
+request gave that hash as the placeholder "[PASTE THE ADDENDUM 4 COMMIT'S
+HASH FROM STEP 1]"; f35db75 is the one commit whose diff adds "## Addendum
+4" (`git log -S`) [Certain]. There are two: f433381 (B1b and B10) and
+d93db67 (B5 and its runbook row). Graded clause by clause: the B1b + B10
+sentence (`claims.md:178-187`), the B5 sentence (`:187-192`), and runbook
+section 6's new row (`runbook-to-p1.md:170`). Read, not graded: the three
+decisions lines (`decisions.md:2839`, `:2847`, `:2849`). To test them:
+`tm-fsfacts`' `needs_rehash.rs` (`decide`); `ops/status.rs` (`look`,
+`hand_edit`, `status`); `tm-files`' `version.rs` (`Candidate::of_file`,
+`same_table_by_key`, `equivalence`, `Version::next`); `read/flags.rs`
+(`stat_cache_flags`, `equals_previous`, `stands_for`, `evidence_moved`);
+`ops/claim_check.rs` (`locate`, `check`); the CLI's `commands/claim.rs`
+(`warn_disk_differs`, `run`) and `commands/status.rs`; `tm-claims`'
+`claim.rs` (`is_final`) and flag table; every writer of the stat cache and
+every caller of `Version::next` (`ops/file_hash.rs`,
+`ops/file_register.rs`, `ops/file_attrs.rs`' `rename`, `audit.rs`);
+`ops/mod.rs` (`citable`); `settings.rs`; and the design's rows `:529` and
+`:652` and item 45 (`:1539`). No other sentence was graded; what I saw
+beside them is on the punch list, by the rule.
+
+Per the request I ran no test suite and no build. **The owner reports that
+CI passed on dc81ca8 for the previous round, that spec-drift and every CI
+job passed on a commit this request does not name (its hash was again left
+as the placeholder "[PASTE THE HEAD HASH]"), and that the workspace tests,
+the error-code diff, clippy, fmt, the Python checks, and the differential
+run passed on 814f9c1, after which no file outside the docs and the review
+changed. Recorded as reported, not observed. This round's CI report is
+tied to no commit until the owner names one.** The last part holds: since
+814f9c1 the changed files are `docs/decisions.md`,
+`docs/design/runbook-to-p1.md`, `docs/user/claims.md`,
+`docs/user/getting-started.md`, and this review, and since dc81ca8 the
+same less `getting-started.md` (`git diff --name-only`) [Certain]. No CI
+job reads the three files this round changed: spec-drift reads the design,
+`docs/spec/`, and `docs/errors.md` (`spec-drift.sh:2-5`, `:27`), `ci.yml`
+names `docs/decisions.md` in a comment only (`:134`), and `smoke.sh` names
+the getting-started guide in a comment (`:6`) [likely, read; not run].
+
+### The rulings
+
+The owner's, as the request gives them. B1b + B10: the reviewer's wording.
+B5: the reviewer's wording with one change, "Once the scan has recorded
+the changed file as a new version that is not `metadata only` (above the
+threshold, `tm status --hash` does), the flag says a newer version exists:
+...", since the reviewer's version said every recorded new version raises
+the flag, which is false for a `metadata only` one. The runbook row: the
+reviewer's text. Convergence rule: if either sentence still has a false
+clause, the fix is to delete that sentence and send the topic to the guide
+audit; there is no further wording round on this branch. This pass reads
+the two sentences and the row clause by clause; a false clause in one of
+them, or a change the rulings do not explain, blocks; anything else is a
+punch-list item for the guide audit.
+
+The builder deleted neither sentence: both stand (`claims.md:178-187`,
+`:187-192`), and the decisions lines report the ruled wordings, not a
+deletion (`decisions.md:2847`, `:2849`, `:2839`) [Certain].
+
+### Verdict
+
+**Not yet. One clause blocks, in the runbook row (B11).** The row says
+"the next scan records the edit as a new version (...), so the flag says a
+newer version exists". That is the clause the owner ruled false in my B5
+wording: a version the scan labels `metadata only` raises no flag. The row
+is my text from Addendum 4, landed as ruled.
+
+B1b + B10 and B5 are closed: both sentences are the ruled wordings word
+for word, and every clause of each is true. Every other clause of the row
+is true. Nothing changed that the rulings do not explain, and every
+boundary holds.
+
+If the owner reads the row's frame, "the reason a gate A edit raises", as
+confining it to edits that raise the flag, the clause is true, B11 closes,
+and the verdict is merge. I do not read it that way. The clause after the
+colon is stated of "the edit" with no condition. It is the construction
+the owner's B5 change replaced with a condition. And the row now
+contradicts the guides it says state the code (`claims.md:180-183`;
+`getting-started.md:327-328`, `:378-381`).
+
+**B11.** `runbook-to-p1.md:170`, first cell: "which does not clear the
+reason a gate A edit raises: the next scan records the edit as a new
+version (for a file above `hashing.inline_threshold`, the next `tm status
+--hash`; plain `tm status` records none), so the flag says a newer version
+exists, and a restored file is one more version". For a kept table
+re-sorted in place, or a `.gz` or `.bgz` whose decompressed content is
+unchanged, the scan records the edit as a new version labelled
+`metadata_only` (`ops/status.rs:158-193`; `version.rs:265-274`,
+`:311-314`). `stands_for` takes that version as the cited one
+(`read/flags.rs:243-245`, `:261-262`), the stat cache holds its
+fingerprint (`ops/status.rs:249-255`), and neither arm of `evidence_moved`
+fires (`read/flags.rs:289-313`). The unit test
+`a_metadata_only_version_is_the_version_it_equals` (`:444`) asserts it
+[Certain, read; not run]. The fix (builder prompt below; mine, built from
+the owner's B5 words) puts the row's clause under the B5 condition. Under
+the convergence rule's delete instead, the explanation after the colon
+goes and the sources stay.
+
+### The items
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| B1b + B10 | Closed as ruled | `claims.md:178-187` is Addendum 4's wording verbatim (compared with whitespace normalized); f433381; every clause true (below); decisions `:2845-2849` |
+| B5 | Closed as ruled | `claims.md:187-192` is Addendum 4's wording with the owner's change, verbatim; d93db67; every clause true (below); decisions `:2839`, under the entry at `:2831` as asked |
+| Runbook row | Open: B11 | `runbook-to-p1.md:170` is Addendum 4's text verbatim (d93db67); "so the flag says a newer version exists" is false for a `metadata only` edit (above) |
+
+### B1b + B10, clause by clause
+
+Each clause was read and traced through the code; none was run. "The next
+`tm status` scan" is read as the sentence's "When" sets it: the next scan
+after the file came to differ.
+
+- "When the file differs from the cited version, the `evidence moved` flag
+  follows the next `tm status` scan": at or below the threshold a stat
+  change is `HashNow` (`needs_rehash.rs:70-82`), `hand_edit` writes the
+  next version against the latest one (`ops/status.rs:146-193`), and
+  `stands_for` stops at it, so every live claim citing the earlier version
+  carries "newer version exists" (`read/flags.rs:257-266`, `:289-297`).
+  True. A claim may cite an older version (`ops/mod.rs:1071-1086`; B2):
+  the flag then followed the scan that recorded the later version, or no
+  flag follows if each later version is `metadata only`, which is the
+  exception below.
+- "not the operation that found the difference": the four operations hash
+  the disk in `locate` (`claim_check.rs:69-74`) and write neither a
+  version nor the stat cache. The stat cache's writers are `tm status`,
+  `tm file register`, `tm file hash`, `tm audit` (only for a file equal to
+  its latest version, `audit.rs:534-543`), and `tm file rename`, which
+  moves a row (`file_attrs.rs:436-445`). `Version::next`'s callers are
+  `ops/status.rs`, `ops/file_register.rs`, and `ops/file_hash.rs`. No
+  `ops/claim_*.rs` file calls either (grep). True. `tm file hash --again`
+  records an edit too; that is item 13, not this clause, whose operations
+  are the four the sentence names.
+- "unless that scan labels the new version `metadata only` (the same table
+  by key, as after re-sorting a kept table in place,": `hand_edit` parses
+  the previous version's kept bytes and the file under the spec on the
+  chain (`ops/status.rs:158-184`). Re-sorted rows are the same rows by key
+  (`version.rs:223-248`), so the equivalence is `SameTableByKey`
+  (`:265-269`) and the label `metadata_only` (`:311-314`). True.
+- "or a `.gz` or `.bgz` whose decompressed content is unchanged)": every
+  candidate with such a name carries its decompressed fingerprint
+  (`version.rs:105-111`, `:187-193`), and equal ones are
+  `SameDecompressed` (`:270-274`), labelled `metadata_only`. True.
+- "which raises no flag": as in B11 above (`read/flags.rs:243-245`,
+  `:261-262`, `:289-313`; `ops/status.rs:249-255`; the unit test at
+  `read/flags.rs:444`). `carried_forward`, the other label `stands_for`
+  treats as equal, is never written in gate A: `Version::next` has no arm
+  for it (`version.rs:311-316`). True.
+- "above `hashing.inline_threshold` that scan is `tm status --hash`":
+  `--hash` is the `Run` context (`ops/status.rs:206`), where the
+  `Unconfirmed` arm does not apply (`needs_rehash.rs:77-82`), so the file
+  is hashed and versioned. That holds after a plain scan too, whose entry
+  has no fingerprint (`ops/status.rs:111`). True.
+- "since plain `tm status` lists the file as `possibly changed
+  (unconfirmed)` and records no version": the `Scan` context gives
+  `Unconfirmed` above the threshold, strictly larger
+  (`needs_rehash.rs:77-80`; 64 MiB by default, `settings.rs:73-79`). The
+  scan records no version and writes the entry with no fingerprint
+  (`ops/status.rs:241-244`), the CLI prints "possibly changed
+  (unconfirmed): <path>" (`commands/status.rs:41-43`), and the flag is
+  listed (`read/flags.rs:225-233`). True.
+- "`tm claim add`, `supersede`, and `update-text` say so on standard
+  error": `warn_disk_differs` prints "<version>: the file on disk differs
+  from the pinned version; tm status will flag the citing claims"
+  (`commands/claim.rs:66-72`) for add and supersede through
+  `add_confirming` (`:107`, `:164-171`) and for update-text (`:256`), for
+  each cited version on disk whose fingerprint differs
+  (`claim_check.rs:449-453`). True; the line lacks both qualifiers (item
+  9, widened by item 14).
+- "and `tm claim check` does not": the `Check` arm prints no such line
+  (`commands/claim.rs:203-214`). True.
+
+The decisions lines (`:2847`, `:2849`) were read, not graded. The default
+they name, 64 MiB, is the code's (`settings.rs:76`). The guide lines they
+cite are in sections 7 and 8 (`getting-started.md:327-328`, `:378-381`).
+
+### B5, clause by clause
+
+- "Once the scan has recorded the changed file as a new version that is
+  not `metadata only`": a gate A version after the first is
+  `metadata_only` or `content_changed` (`version.rs:311-316`), so this is
+  a `content_changed` version written by `hand_edit`
+  (`ops/status.rs:185-193`). A condition; nothing to grade.
+- "(above the threshold, `tm status --hash` does)": as in B1b. True.
+- "the flag says a newer version exists": `stands_for` stops at the first
+  later version not labelled equal (`read/flags.rs:257-266`), and every
+  live claim citing the earlier version gets "newer version exists: <file>
+  is at <version>" (`:289-297`). True.
+- "superseding the claim with one citing the new version clears it": a
+  superseded claim is final (`claim.rs:98-100`), and `evidence_moved`
+  skips a final claim (`read/flags.rs:278-280`). The replacement cites the
+  latest version, which has no newer one and whose fingerprint the stat
+  cache holds (`ops/status.rs:249-255`), so neither arm fires. True.
+- "as does retracting the claim": a retracted claim is final too
+  (`claim.rs:98-100`). True.
+- "restoring the bytes does not": the edit's version stays in the list,
+  and `stands_for` still stops at it (`read/flags.rs:257-266`), before the
+  next scan and after it. That scan compares the restored file with the
+  latest version, the edit's, and records one more
+  (`ops/status.rs:154-157`, `:187-193`). True.
+- "though with the bytes back `tm claim check` runs the assertion again":
+  `locate` hashes the disk at check time, and on a match with the cited
+  fingerprint the Checker reads the file on disk (`claim_check.rs:69-74`,
+  `:82-83`). True.
+
+The decisions line (`:2839`) was read, not graded. Its first clause, "the
+scan records the edit as a new version (`hand_edit`), whose reason on the
+flag is "newer version exists"", carries B11's generality. The builder
+prompt asks B11's line to say so.
+
+### The runbook row, clause by clause
+
+- "5.6's clearing column for `evidence moved` (design :529) ... offer
+  "restoring the bytes"": design `:529`'s last cell is "`tm claim accept`,
+  a rerun, or restoring the bytes". True.
+- "and the flag table's next (tm-claims/src/flags.rs:107)": the same three
+  (`flags.rs:107`). True.
+- "which does not clear the reason a gate A edit raises": the reason is
+  "newer version exists", which a restore leaves (B5 above). True.
+- "the next scan records the edit as a new version (for a file above
+  `hashing.inline_threshold`, the next `tm status --hash`; plain `tm
+  status` records none)": as in B1b, of an edit the scan sees. True.
+- "so the flag says a newer version exists": **false** for an edit the
+  scan labels `metadata only` (B11).
+- "and a restored file is one more version (ops/status.rs, hand_edit;
+  read/flags.rs, stands_for)": as in B5's "restoring the bytes does not".
+  True.
+- "The guides state the code (re-audit addendum 2, B5, 2026-12-18).":
+  `claims.md:187-192` and `getting-started.md:381-383`; Addendum 2, dated
+  2026-12-18, raised B5. True.
+- Surfaces at, "Gate A acceptance, before the sign-off (owner ruling,
+  2026-12-18).": the ruling Addendum 3 records (`:1047-1049`). True.
+- Fix when it does: a plan. "The guides' B5 sentences" are the two named
+  above. Nothing false.
+
+### Files, order, boundaries
+
+Three files changed (`git diff --name-only f35db75..HEAD`), all on the
+allowed list:
+
+- `docs/user/claims.md`: B1b + B10 (f433381) and B5 (d93db67).
+- `docs/decisions.md`: the addendum 4 entry with B1b's and B10's lines
+  (`:2845-2849`; f433381), and B5's line under the entry at `:2831`
+  (`:2839`; d93db67).
+- `docs/design/runbook-to-p1.md`: B5's row (`:170`; d93db67).
+
+This review is untouched since f35db75. No code, test,
+`toulmin_v1_design.md`, `docs/spec/`, or conformance file changed: `git
+diff --name-only f35db75..HEAD` is empty for `crates/`, `tests/`,
+`conformance/`, `docs/spec/`, `docs/design/toulmin_v1_design.md`,
+`docs/errors.md`, `scripts/`, `app/`, `reference/`, `fixtures/`, `dev/`,
+`.github/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`,
+`rust-toolchain.toml`, and `clippy.toml` [Certain]. There is one commit
+per item, with B10 in B1b's commit as asked, and each message names its
+items. `git diff --check f35db75..HEAD` is clean. `claims.md:178-192`
+holds two lines of 74 characters (`:185`, `:190`), the same width as three
+earlier prose lines (`:42`, `:149`, `:158`). This clone's `origin/p8-keep`
+is d93db67.
+
+### Corrections to Addendum 4
+
+- My B5 wording said the scan's new version makes the flag say a newer
+  version exists, which is false for a `metadata only` one. The owner
+  caught it and ruled the condition. My runbook row says the same thing,
+  and the owner's ruling took the row as written (B11).
+
+### Punch list (the pre-acceptance branch's guide audit)
+
+Items 1 to 6 of Addendum 2's list, 7 and 8 of Addendum 3's, and 9 to 12 of
+Addendum 4's, as ruled. Seen this pass outside the graded clauses, not
+graded:
+
+13. `tm file hash F --again` records an edit as a new version at any size
+    (`file_hash.rs:67-73`; `main.rs:208-216`; design `:652`), so the flag
+    follows it with no `tm status`. The guides name only `tm status` and
+    `tm status --hash`. It passes no tables to `equivalence`
+    (`file_hash.rs:63-66`), so it labels a re-sorted kept table
+    `content_changed` and flags the citing claims, where `tm status`
+    labels the same edit `metadata only` (`ops/status.rs:158-193`). Item
+    45 states the three equivalences for every next version, the second
+    decided while the previous version's bytes are available (design
+    `:1539`); 5.6 names only `tm status` as deciding it (`:529`). Decide
+    which governs, then say it in the guides, and in the code if item 45
+    governs.
+14. Item 9's line is printed, and no flag follows, in a third case: the
+    cited version's file holds a later version already recorded as
+    `metadata only` (a claim citing `F1@v1`, given `tm claim update-text`
+    after a re-sort was recorded as `F1@v2`). `locate` compares the disk
+    with `F1@v1`'s fingerprint alone (`claim_check.rs:72-74`), so
+    `disk_differs` lists it (`:449-453`). But `stands_for` takes `F1@v2`
+    as `F1@v1` (`read/flags.rs:257-266`), so no scan flags the claim. The
+    guide sentence holds: the flag would have followed the scan after the
+    re-sort, and that scan labelled the version `metadata only`.
+15. `evidence moved`'s disk-differs arm (`read/flags.rs:299-313`) has no
+    gate A path I found [likely, read; not run]. Every fingerprint the
+    stat cache is given is the file's latest version's
+    (`ops/status.rs:233-262`, `file_hash.rs:77-115`,
+    `file_register.rs:182-193`, `audit.rs:534-543`; a rename moves a row,
+    `file_attrs.rs:436-445`). With no newer version, the latest is in
+    `stands_for`'s list. "Upstream changed" is gate C's. So in gate A the
+    flag's one reason is "newer version exists", and 5.6's "restoring the
+    bytes" fits only the disk-differs reason. That bears on the owner's
+    ruling at the sign-off (`runbook-to-p1.md:170`).
+16. Runbook section 6's new row ends each cell with a period and starts
+    its third cell with a lowercase "the". The section's other rows do
+    neither. My text, landed as ruled.
+
+### Builder prompt
+
+```
+Addendum 5 to the p8-keep re-audit (reviews/2026-12-16-p8-keep-reaudit.md,
+"## Addendum 5"). B1b + B10 (f433381) and B5 (d93db67) landed as ruled
+and are closed; every clause of both claims.md sentences is true. The
+runbook row landed as ruled, and one clause of it is false (B11): it is
+the reviewer's text from Addendum 4. The owner rules on B11 before you
+start: the fix below (the reviewer's, built from the owner's B5 words),
+the convergence rule's delete, or the row stands as written. Docs only:
+no code, test, toulmin_v1_design.md, docs/spec/, or conformance change.
+One commit, named for B11.
+
+B11  docs/design/runbook-to-p1.md:170, first cell. Replace
+    "the next scan records the edit as a new version (for a file above
+    `hashing.inline_threshold`, the next `tm status --hash`; plain
+    `tm status` records none), so the flag says a newer version exists,
+    and a restored file is one more version"
+    with
+    "once the next scan has recorded the edit as a new version that is
+    not `metadata only` (for a file above `hashing.inline_threshold`,
+    the next `tm status --hash`; plain `tm status` records none), the
+    flag says a newer version exists, and a restored file is one more
+    version"
+    Nothing else in the row changes. Why: a version the scan labels
+    `metadata only` (a kept table re-sorted in place, or a .gz or .bgz
+    whose decompressed content is unchanged) raises no flag
+    (ops/status.rs, hand_edit; read/flags.rs, stands_for; the unit test
+    a_metadata_only_version_is_the_version_it_equals), the owner's
+    correction to the claims guide's B5 sentence.
+    If the owner rules the convergence delete instead: remove from
+    ": the next scan records" through "one more version", so the cell
+    reads "..., which does not clear the reason a gate A edit raises
+    (ops/status.rs, hand_edit; read/flags.rs, stands_for). The guides
+    state the code (...)".
+    Decisions: a new entry, "## 2026-12-18 P8 (p8-keep) re-audit
+    addendum 5: the runbook row takes the B5 condition (B11)", one
+    line. It says the row said every recorded edit makes the flag say a
+    newer version exists, while a metadata-only version raises no flag
+    (B10). So the row takes the condition the owner ruled for the claims
+    guide's B5 sentence. B5's line at decisions.md:2839 ("the scan
+    records the edit as a new version") reads with the same condition.
+
+Punch list: Addendum 2's items 1 to 6, Addendum 3's 7 and 8, Addendum
+4's 9 to 12, and Addendum 5's 13 to 16 go to the pre-acceptance branch,
+with its guide audit.
+
+Report: the diff; confirm that git diff --name-only d93db67..HEAD lists
+only docs/design/runbook-to-p1.md and docs/decisions.md; and name the
+commit this round's CI run passed on (the request for Addendum 5 left
+"[PASTE THE HEAD HASH]" blank again).
+```
