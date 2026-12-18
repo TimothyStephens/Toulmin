@@ -822,12 +822,6 @@ fn assertion_words(a: &Value) -> String {
     }
 }
 
-/// The reason shown beside an assertion check recorded `not_checkable`
-/// with `observed` `null`, the Checker not run because a cited table's
-/// pinned bytes were unavailable (7.2; 11.20; item 48).
-pub const BYTES_UNAVAILABLE: &str =
-    "the cited table's pinned bytes are unavailable; `tm file keep` keeps a version's bytes";
-
 /// The `claim.checked` body's `assertion.observed` in words.
 fn observed_text(o: &Value) -> String {
     if let Some(c) = o.get("cell") {
@@ -867,7 +861,7 @@ fn observed_text(o: &Value) -> String {
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-fn verdict_view(v: &Value) -> VerdictView {
+fn verdict_view(v: &Value, unavailable: Option<&str>) -> VerdictView {
     let body = &v["body"];
     let error = body.get("error").filter(|e| !e.is_null());
     let error_code = error.and_then(|e| e["code"].as_str());
@@ -907,8 +901,8 @@ fn verdict_view(v: &Value) -> VerdictView {
         evidence_detail: opt_text(&evidence["detail"]),
         assertion_html: outcome_html("assertion", assertion["outcome"].as_str(), error_code),
         assertion_text: (!assertion.is_null()).then(|| {
-            if assertion["outcome"] == "not_checkable" && assertion["observed"].is_null() {
-                return BYTES_UNAVAILABLE.to_owned();
+            if let Some(reason) = unavailable {
+                return reason.to_owned();
             }
             let expected = if assertion["expected"].is_null() {
                 "nothing".to_owned()
@@ -1327,6 +1321,25 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         .rev()
         .find(|v| v["body"]["revision"] == revision)
         .cloned();
+    // The reason beside a not-checkable assertion is a pure function of
+    // the verdict body and the `against` versions' files.show entries,
+    // fetched here once per file and recorded as calls (11.20; M1).
+    let unavailable_reason = match verdict_json.as_ref().and_then(|v| v["body"].as_object()) {
+        Some(body) => {
+            let mut shows = Vec::new();
+            for file in claims::against_files(body) {
+                let show = files::files_show(core, &file.to_string())?;
+                calls.push(Call {
+                    query: "files.show",
+                    params: json!({"file": file.to_string()}),
+                    result: Ok(show.clone()),
+                });
+                shows.push(show);
+            }
+            claims::bytes_unavailable_reason(body, &shows)
+        }
+        None => None,
+    };
     // Other claims citing these rows: the first `limit` rows another claim
     // cites, with the true count (11.20's bound).
     let citing_json = claims::claims_citing_rows(core, claim_ref, Some(limit))?;
@@ -1425,7 +1438,9 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
             .as_object()
             .map(|_| assertion_words(&show["current"]["assertion"])),
         revision: revision.clone(),
-        verdict: verdict_json.as_ref().map(verdict_view),
+        verdict: verdict_json
+            .as_ref()
+            .map(|v| verdict_view(v, unavailable_reason.as_deref())),
         evidence_error,
         steps,
         no_steps_text,

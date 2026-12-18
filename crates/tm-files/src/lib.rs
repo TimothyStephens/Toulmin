@@ -50,8 +50,15 @@ pub enum Error {
     Engine(tm_duckdb::Error),
     /// Arrow refused.
     Arrow(arrow::error::ArrowError),
-    /// Parquet refused.
-    Parquet(parquet::errors::ParquetError),
+    /// The Parquet reader refused the file at `path` (a Parquet table or
+    /// a parse-cache file): a fault inside the reader, or, before item 47's
+    /// classification turns it into `E3102`, bytes that are not Parquet.
+    Parquet {
+        /// The file read.
+        path: PathBuf,
+        /// The reader's error.
+        source: parquet::errors::ParquetError,
+    },
     /// SQLite refused (the fold).
     Index(tm_index::Error),
 }
@@ -62,6 +69,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Error {
         Error::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
+    pub(crate) fn parquet(
+        path: impl Into<PathBuf>,
+        source: parquet::errors::ParquetError,
+    ) -> Error {
+        Error::Parquet {
             path: path.into(),
             source,
         }
@@ -92,7 +109,7 @@ impl fmt::Display for Error {
             Error::Format(e) => write!(f, "{e}"),
             Error::Engine(e) => write!(f, "DuckDB: {e}"),
             Error::Arrow(e) => write!(f, "Arrow: {e}"),
-            Error::Parquet(e) => write!(f, "Parquet: {e}"),
+            Error::Parquet { path, source } => write!(f, "Parquet: {}: {source}", path.display()),
             Error::Index(e) => write!(f, "index: {e}"),
         }
     }
@@ -124,12 +141,6 @@ impl From<tm_duckdb::Error> for Error {
 impl From<arrow::error::ArrowError> for Error {
     fn from(e: arrow::error::ArrowError) -> Self {
         Error::Arrow(e)
-    }
-}
-
-impl From<parquet::errors::ParquetError> for Error {
-    fn from(e: parquet::errors::ParquetError) -> Self {
-        Error::Parquet(e)
     }
 }
 

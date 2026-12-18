@@ -484,17 +484,21 @@ mod tests {
                 assert_file: None,
                 kind: Kind::Qualitative,
                 qualifiers: None,
+                keep_confirmed: false,
             },
         )
         .unwrap();
         assert_eq!(evidence_moved_flags(&mut fx), Vec::<Flag>::new());
 
         // The second equivalence is decided only from F1@v1's pinned bytes,
-        // which the re-sort takes off disk, so v1 is kept first.
-        let kept = file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", false, false).unwrap();
-        assert!(
-            matches!(kept, file_attrs::Keep::Kept { .. }),
-            "looked for F1@v1 kept before the re-sort; found {kept:?}"
+        // which the re-sort takes off disk; the add kept them (7.1: an
+        // owner claim's add is its first promotion), so an owner keep now
+        // is refused as already kept.
+        let e = file_attrs::keep(&mut fx.core, &fx.cap, "F1@v1", false, false).unwrap_err();
+        assert_eq!(
+            crate::testutil::code_of(&e),
+            Some(crate::Code::E3201),
+            "looked for F1@v1 already kept by C1's add; got {e}"
         );
 
         // Re-sorted: the same table by key (item 45's second equivalence).

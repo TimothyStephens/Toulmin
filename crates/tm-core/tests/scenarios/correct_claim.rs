@@ -55,7 +55,10 @@ fn update_text_clears_the_drift_and_keeps_the_history() {
         "the reason names the span (T1:<line>:<pos>); got {}",
         drifted[0].reason
     );
-    let updated = claim_update_text::update_text(&mut fx.core, &fx.cap, r("C3")).unwrap();
+    let updated = claim_update_text::update_text(&mut fx.core, &fx.cap, r("C3"), false)
+        .unwrap()
+        .into_updated()
+        .expect("no keep asked for confirmation");
     assert_eq!(updated.sentence, "Eight genes are up-regulated");
     assert_eq!(
         updated.check.event.body()["assertion"]["outcome"],
@@ -121,7 +124,7 @@ fn retract_keeps_the_claim_visible_and_flags_its_span() {
         Some(Code::E6202),
         "a second retract is E6202; got {e}"
     );
-    let e = claim_update_text::update_text(&mut fx.core, &fx.cap, r("C9")).unwrap_err();
+    let e = claim_update_text::update_text(&mut fx.core, &fx.cap, r("C9"), false).unwrap_err();
     assert_eq!(
         e.catalog_code(),
         Some(Code::E6202),
@@ -135,7 +138,10 @@ fn supersede_creates_a_new_ref_that_points_back() {
     let mut args = fx.claim_args(6);
     args.expected_ref = Some(r("C11"));
     args.sentence = "Exactly three genes pass padj below 0.01".into();
-    let added = claim_supersede::supersede(&mut fx.core, &fx.cap, r("C6"), &args).unwrap();
+    let added = claim_supersede::supersede(&mut fx.core, &fx.cap, r("C6"), &args)
+        .unwrap()
+        .into_added()
+        .expect("no keep asked for confirmation");
     assert_eq!(added.claim_ref, r("C11"), "the next C<n>");
     assert_eq!(added.check.event.body()["assertion"]["outcome"], "holds");
     let old = claims_show(&mut fx.core, r("C6"), None).unwrap();

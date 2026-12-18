@@ -248,9 +248,9 @@ pub fn same_table_by_key(
 }
 
 /// Decide how `candidate` relates to `previous`. `tables` carries the
-/// previous version's parsed table (from the parse cache) and the
-/// candidate's, with the identity's spec, when the identity has one; the
-/// decompressed fingerprints are the two values' own.
+/// previous version's parsed table (parsed from its kept bytes; status's
+/// `hand_edit`) and the candidate's, with the identity's spec, when the
+/// identity has one; the decompressed fingerprints are the two values' own.
 ///
 /// # Errors
 /// As [`same_table_by_key`].

@@ -6,17 +6,19 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use tm_core::api::{Kind, ReviewOutcome};
+use tm_core::api::{Kind, ReviewOutcome, VersionHandle};
 use tm_core::ops::{
     claim_add, claim_check, claim_retract, claim_review, claim_supersede, claim_update_text,
 };
 use tm_core::read::Flag;
 use tm_core::read::claims::{
-    ListFilter, claims_citing_rows, claims_evidence, claims_history, claims_list_json, claims_show,
+    ListFilter, against_files, bytes_unavailable_reason, claims_citing_rows, claims_evidence,
+    claims_history, claims_list_json, claims_show,
 };
+use tm_core::read::files::files_show;
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, flags_text, open, owner_done, query, verdict_json, verdict_text};
+use super::{Run, confirmed, flags_text, open, owner_done, query, verdict_json, verdict_text};
 use crate::{ClaimAddArgs, ClaimCmd, KindArg, OutcomeArg};
 
 fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
@@ -33,12 +35,92 @@ fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
             KindArg::Mixed => Kind::Mixed,
         },
         qualifiers: a.qualifiers.clone(),
+        keep_confirmed: false,
+    }
+}
+
+/// The reason beside a not-checkable assertion, as the claim page states
+/// it (11.20): `files.show` for each file the verdict's `against` names,
+/// handed to the read interface's pure function.
+fn unavailable_reason(
+    core: &mut tm_core::Core,
+    body: &serde_json::Map<String, Value>,
+) -> tm_core::Result<Option<String>> {
+    let mut shows = Vec::new();
+    for file in against_files(body) {
+        shows.push(files_show(core, &file.to_string())?);
+    }
+    Ok(bytes_unavailable_reason(body, &shows))
+}
+
+/// Run an add or a supersede, asking the confirmation `tm file keep` asks
+/// when a cited version is above `keep.warn_mib` (section 9's `claim.add`
+/// row): a `y` on standard input confirms; a decline, or a question that
+/// cannot be asked (standard input ended or did not read), is `E3204`,
+/// nothing recorded (owner ruling D1). `tm file keep`'s own decline is
+/// unchanged.
+/// 7.3 (owner ruling m2, 2026-12-16): for each cited version whose file
+/// on disk differed from the pinned version at check time, one line on
+/// standard error, since the `evidence moved` flag follows the next scan;
+/// standard output and `--json` are unchanged.
+fn warn_disk_differs(checked: &claim_check::Checked) {
+    for v in &checked.disk_differs {
+        eprintln!(
+            "{v}: the file on disk differs from the pinned version; tm status will flag the citing claims"
+        );
+    }
+}
+
+/// Ask the size confirmation `tm file keep` asks for keeping `version`
+/// with a claim; `E3204` when it is declined or cannot be answered (D1).
+fn confirm_keep(version: VersionHandle, size: u64, warn_mib: u64) -> tm_core::Result<()> {
+    let ok = confirmed(&format!(
+        "{version} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?"
+    ));
+    if ok {
+        Ok(())
+    } else {
+        Err(claim_add::size_confirmation_refused(
+            version, size, warn_mib,
+        ))
+    }
+}
+
+fn add_confirming(
+    core: &mut tm_core::Core,
+    mut args: claim_add::Args,
+    run: impl Fn(&mut tm_core::Core, &claim_add::Args) -> tm_core::Result<claim_add::Outcome>,
+) -> Run {
+    let mut outcome = run(core, &args)?;
+    if let claim_add::Outcome::NeedsConfirmation {
+        version,
+        size,
+        warn_mib,
+    } = &outcome
+    {
+        confirm_keep(*version, *size, *warn_mib)?;
+        args.keep_confirmed = true;
+        outcome = run(core, &args)?;
+    }
+    match outcome {
+        claim_add::Outcome::Added(a) => {
+            warn_disk_differs(&a.check);
+            let unavailable = unavailable_reason(core, a.check.event.body())?;
+            added(core, &a, unavailable.as_deref())
+        }
+        claim_add::Outcome::NeedsConfirmation {
+            version,
+            size,
+            warn_mib,
+        } => Err(claim_add::size_confirmation_refused(
+            version, size, warn_mib,
+        )),
     }
 }
 
 /// What an add or a supersede prints: the ref, the two events, the
-/// verdict, the flags, the spans found.
-fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
+/// versions kept, the verdict, the flags, the spans found.
+fn added(core: &tm_core::Core, added: &claim_add::Added, unavailable: Option<&str>) -> Run {
     let body = added.check.event.body();
     let flags: Vec<Value> = added.flags.iter().map(Flag::to_json).collect();
     let mut text = String::new();
@@ -47,7 +129,14 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
         "{} added ({} spans in the report)",
         added.claim_ref, added.spans
     );
-    text.push_str(&verdict_text(body));
+    for k in &added.kept {
+        let _ = writeln!(
+            text,
+            "kept {} ({} bytes compressed): the first claim citing it",
+            k.version, k.compressed_size
+        );
+    }
+    text.push_str(&verdict_text(body, unavailable));
     text.push_str(&flags_text(&flags));
     owner_done(
         core,
@@ -55,6 +144,11 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
             "ref": added.claim_ref.to_string(),
             "event": added.event.as_str(),
             "checked_event": added.checked_event.as_str(),
+            "kept": added.kept.iter().map(|k| json!({
+                "version": k.version.to_string(),
+                "compressed_size": k.compressed_size,
+                "event": k.event.as_str(),
+            })).collect::<Vec<_>>(),
             "verdict": verdict_json(body),
             "flags": flags,
             "spans": added.spans,
@@ -67,13 +161,13 @@ fn added(core: &tm_core::Core, added: &claim_add::Added) -> Run {
 pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
     let mut core = open()?;
     match cmd {
-        ClaimCmd::Add(a) => {
-            let r = claim_add::add(&mut core, cap, &add_args(&a))?;
-            added(&core, &r)
-        }
+        ClaimCmd::Add(a) => add_confirming(&mut core, add_args(&a), |core, args| {
+            claim_add::add(core, cap, args)
+        }),
         ClaimCmd::Supersede { old, add } => {
-            let r = claim_supersede::supersede(&mut core, cap, old, &add_args(&add))?;
-            added(&core, &r)
+            add_confirming(&mut core, add_args(&add), |core, args| {
+                claim_supersede::supersede(core, cap, old, args)
+            })
         }
         ClaimCmd::Show {
             r#ref: claim_ref,
@@ -109,8 +203,9 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::Check { r#ref: claim_ref } => {
             let r = claim_check::recheck(&mut core, cap, claim_ref)?;
             let body = r.checked.event.body();
+            let unavailable = unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} checked again ({})\n", r.event);
-            text.push_str(&verdict_text(body));
+            text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
                 &core,
                 json!({"ref": claim_ref.to_string(), "checked_event": r.event.as_str(), "verdict": verdict_json(body)}),
@@ -135,10 +230,41 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
             )
         }
         ClaimCmd::UpdateText { r#ref: claim_ref } => {
-            let u = claim_update_text::update_text(&mut core, cap, claim_ref)?;
+            // The add's confirmation pattern (D1): ask once, call again.
+            let mut outcome = claim_update_text::update_text(&mut core, cap, claim_ref, false)?;
+            if let claim_update_text::Outcome::NeedsConfirmation {
+                version,
+                size,
+                warn_mib,
+            } = outcome
+            {
+                confirm_keep(version, size, warn_mib)?;
+                outcome = claim_update_text::update_text(&mut core, cap, claim_ref, true)?;
+            }
+            let u = match outcome {
+                claim_update_text::Outcome::Updated(u) => *u,
+                claim_update_text::Outcome::NeedsConfirmation {
+                    version,
+                    size,
+                    warn_mib,
+                } => {
+                    return Err(claim_add::size_confirmation_refused(
+                        version, size, warn_mib,
+                    ));
+                }
+            };
+            warn_disk_differs(&u.check);
             let body = u.check.event.body();
+            let unavailable = unavailable_reason(&mut core, body)?;
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
-            text.push_str(&verdict_text(body));
+            for k in &u.kept {
+                let _ = writeln!(
+                    text,
+                    "kept {} ({} bytes compressed): the first revision citing it with its bytes at hand",
+                    k.version, k.compressed_size
+                );
+            }
+            text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
                 &core,
                 json!({
@@ -146,6 +272,11 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
                     "sentence": u.sentence,
                     "revised": u.revised.as_str(),
                     "checked_event": u.checked_event.as_str(),
+                    "kept": u.kept.iter().map(|k| json!({
+                        "version": k.version.to_string(),
+                        "compressed_size": k.compressed_size,
+                        "event": k.event.as_str(),
+                    })).collect::<Vec<_>>(),
                     "verdict": verdict_json(body),
                 }),
                 text.trim_end().to_owned(),

@@ -98,7 +98,8 @@ fn a_review_ticked_in_the_static_view_lands_on_the_chain_through_apply() {
         ),
     )
     .unwrap();
-    claim_update_text::update_text(&mut fx.core, &fx.cap, ClaimRef::parse("C1").unwrap()).unwrap();
+    claim_update_text::update_text(&mut fx.core, &fx.cap, ClaimRef::parse("C1").unwrap(), false)
+        .unwrap();
     let e = apply::plan(&mut fx.core, &path).unwrap_err();
     assert_eq!(
         e.catalog_code(),

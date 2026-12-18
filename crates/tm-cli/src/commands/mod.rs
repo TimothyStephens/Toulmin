@@ -192,8 +192,10 @@ pub fn verdict_json(body: &Map<String, Value>) -> Value {
 }
 
 /// The verdict as text: each check with its outcome, then the per-step row
-/// counts (CUJ 6).
-pub fn verdict_text(body: &Map<String, Value>) -> String {
+/// counts (CUJ 6). `unavailable` is the reason beside an assertion check
+/// the Checker did not run (`tm_core::read::claims::bytes_unavailable_reason`,
+/// the claim page's clause), `None` for any other body.
+pub fn verdict_text(body: &Map<String, Value>, unavailable: Option<&str>) -> String {
     let mut out = String::new();
     let evidence = body.get("evidence").and_then(|e| e.get("outcome"));
     let _ = write!(out, "evidence exists: {}", outcome_word(evidence));
@@ -208,12 +210,10 @@ pub fn verdict_text(body: &Map<String, Value>) -> String {
     match body.get("assertion") {
         Some(Value::Object(a)) => {
             let _ = write!(out, "assertion: {}", outcome_word(a.get("outcome")));
-            if a.get("outcome") == Some(&Value::String("not_checkable".into()))
-                && a.get("observed").is_some_and(Value::is_null)
-            {
+            if let Some(reason) = unavailable {
                 // The Checker did not run (7.2; 11.20): the reason, as the
                 // claim page states it.
-                let _ = write!(out, " ({})", tm_core::view::pages::BYTES_UNAVAILABLE);
+                let _ = write!(out, " ({reason})");
             } else if let Some(obs) = a.get("observed") {
                 let _ = write!(out, " (observed {obs}");
                 if let Some(exp) = a.get("expected").filter(|e| !e.is_null()) {

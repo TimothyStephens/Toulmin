@@ -1,6 +1,8 @@
 //! `claim.add` (section 9; CUJ 6; items 64 and 74): allocate `C<n>` under
 //! the lock, write the claim straight into the main chain, run both checks,
-//! store the verdict, and rescan the report for the ref's spans.
+//! store the verdict, keep each cited version not yet kept (an owner
+//! claim's add is its first promotion, 7.1; D4) in the same batch, and
+//! rescan the report for the ref's spans.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +15,7 @@ use tm_formats::id::{ClaimRef, EventId, VersionHandle};
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::claim_check::{Checked, check, require_citable};
+use crate::ops::file_attrs::{KeepPlan, KeptCited, PlannedKeep, keep_planned, plan_cited_keeps};
 use crate::ops::report_check::rescan;
 use crate::ops::{Core, Locked, owner, report_by_handle_or_path, spec_of};
 use crate::read::Flag;
@@ -38,6 +41,10 @@ pub struct Args {
     pub kind: Kind,
     /// `--qualifiers Q`.
     pub qualifiers: Option<String>,
+    /// The owner confirmed keeping a cited version above `keep.warn_mib`
+    /// (the CLI asks, as `tm file keep` does, and calls again with this
+    /// set); not a flag of item 83's spelling.
+    pub keep_confirmed: bool,
 }
 
 /// What `claim.add` did.
@@ -51,10 +58,59 @@ pub struct Added {
     pub checked_event: EventId,
     /// The check: verdict, per-step tables, evidence.
     pub check: Checked,
+    /// The cited versions this add kept (reason `promotion`), in `cited`
+    /// order; empty when every cited version was kept already or could
+    /// not be kept (section 9's `claim.add` row).
+    pub kept: Vec<KeptCited>,
     /// The claim's flags after the add.
     pub flags: Vec<Flag>,
     /// Spans of the ref found in the report.
     pub spans: usize,
+}
+
+/// What `claim.add` or `claim.supersede` decided.
+#[derive(Debug, Clone)]
+pub enum Outcome {
+    /// The claim was added (boxed: the check's tables make it large).
+    Added(Box<Added>),
+    /// A cited version is above `keep.warn_mib` and `keep_confirmed` was
+    /// not given: nothing written, no ref allocated; the CLI asks the
+    /// confirmation `tm file keep` asks and calls again, and a decline or
+    /// a question that cannot be asked is [`size_confirmation_refused`]
+    /// (section 9's `claim.add` row).
+    NeedsConfirmation {
+        /// The version.
+        version: VersionHandle,
+        /// Its size in bytes.
+        size: u64,
+        /// The threshold in MiB.
+        warn_mib: u64,
+    },
+}
+
+/// The `E3204` of a size confirmation at a claim's first keep of `version`
+/// that was declined or could not be asked (section 9's `claim.add` row;
+/// owner ruling D1, 2026-12-15): nothing was recorded, and the message
+/// names the ways on.
+#[must_use]
+pub fn size_confirmation_refused(version: VersionHandle, size: u64, warn_mib: u64) -> Error {
+    Error::code(
+        Code::E3204,
+        format!(
+            "keeping {version} ({size} bytes, above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not), keep the version as its fingerprint only first (`tm file keep {version} --fingerprint-only`), or raise the threshold (`tm settings set keep.warn_mib N`)"
+        ),
+    )
+}
+
+impl Outcome {
+    /// The add, when one happened.
+    #[must_use]
+    pub fn into_added(self) -> Option<Added> {
+        match self {
+            Outcome::Added(a) => Some(*a),
+            Outcome::NeedsConfirmation { .. } => None,
+        }
+    }
 }
 
 /// Read a `--steps` or `--assert` file as I-JSON (11.1).
@@ -356,16 +412,47 @@ pub fn allocate(locked: &mut Locked<'_>) -> Result<ClaimRef> {
     Err(Error::code(Code::E2103, "ref allocation did not settle"))
 }
 
-/// The locked half of an add: allocate, check the expectation, write
-/// `claim.added` and `claim.checked` (and `extra` after them), rescan the
-/// report. Shared with `claim.supersede`.
+/// The keep plan of an add's cited versions, decided before the lock
+/// ([`plan_cited_keeps`]): `Err(outcome)` carries the confirmation the
+/// owner has not given.
+///
+/// # Errors
+/// As [`plan_cited_keeps`].
+pub fn plan_keeps(
+    core: &mut Core,
+    content: &Content,
+    keep_confirmed: bool,
+) -> Result<std::result::Result<Vec<PlannedKeep>, Outcome>> {
+    Ok(
+        match plan_cited_keeps(core, &content.cited, keep_confirmed)? {
+            KeepPlan::Ready(planned) => Ok(planned),
+            KeepPlan::NeedsConfirmation {
+                version,
+                size,
+                warn_mib,
+            } => Err(Outcome::NeedsConfirmation {
+                version,
+                size,
+                warn_mib,
+            }),
+        },
+    )
+}
+
+/// The locked half of an add: allocate, check the expectation, run the
+/// check, keep the planned cited versions, write `claim.added`,
+/// `claim.checked`, the `file.kept` events, and `extra`, in that order in
+/// one batch (the claim's two IDs are previewed as the batch's first
+/// events), then rescan the report. Shared with `claim.supersede`. The
+/// keep happens whatever the verdict; a keep whose own hash finds the
+/// file changed refuses with `E3203` and nothing is written.
 ///
 /// # Errors
 /// `E6201` when `expected` is not the allocated ref; the check's codes;
-/// the append's.
+/// `E3203` from the keep; the append's.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the claim's parts before its ref is allocated, plus the supersede link"
+    reason = "the claim's parts before its ref is allocated, the keep plan, plus the supersede link"
 )]
 pub fn add_locked(
     locked: &mut Locked<'_>,
@@ -375,6 +462,7 @@ pub fn add_locked(
     report: tm_formats::id::ReportHandle,
     supersedes: Option<ClaimRef>,
     content: Content,
+    keeps: Vec<PlannedKeep>,
     extra: impl FnOnce(ClaimRef) -> Result<Vec<KnownEvent>>,
 ) -> Result<Added> {
     let claim_ref = allocate(locked)?;
@@ -406,10 +494,21 @@ pub fn add_locked(
         &claim.content,
         limit,
     )?;
+    let kept_now = keep_planned(locked, keeps)?;
     let mut events = vec![added, checked.event.clone()];
+    events.extend(kept_now.iter().map(|(_, _, ev)| ev.clone()));
     events.extend(extra(claim_ref)?);
     let committed = locked.commit(&actor, &events)?;
     let own = committed.own();
+    let kept = kept_now
+        .iter()
+        .enumerate()
+        .map(|(i, (version, compressed_size, _))| KeptCited {
+            version: *version,
+            compressed_size: *compressed_size,
+            event: own[2 + i].clone(),
+        })
+        .collect();
     let spans = rescan(locked.core)?
         .iter()
         .filter(|s| s.claim_ref == claim_ref)
@@ -420,19 +519,26 @@ pub fn add_locked(
         event: own[0].clone(),
         checked_event: own[1].clone(),
         check: checked,
+        kept,
         flags,
         spans,
     })
 }
 
-/// `tm claim add`.
+/// `tm claim add`: the claim, its check, and the keep of each cited
+/// version not yet kept (section 9's `claim.add` row).
 ///
 /// # Errors
-/// Section 9's `claim.add` codes; the lock's and the append's.
-pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Added> {
+/// Section 9's `claim.add` codes (`E3202` and the keep's `E3203` among
+/// them); the lock's and the append's.
+pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Outcome> {
     let report = report_by_handle_or_path(core, &args.report)?;
     let content = build_content(core, args)?;
     validate(core, &content)?;
+    let keeps = match plan_keeps(core, &content, args.keep_confirmed)? {
+        Ok(k) => k,
+        Err(outcome) => return Ok(outcome),
+    };
     let mut locked = core.lock(cap, |_, _| {})?;
     let added = add_locked(
         &mut locked,
@@ -442,8 +548,9 @@ pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Added> {
         report.report,
         None,
         content,
+        keeps,
         |_| Ok(Vec::new()),
     )?;
     locked.release()?;
-    Ok(added)
+    Ok(Outcome::Added(Box::new(added)))
 }

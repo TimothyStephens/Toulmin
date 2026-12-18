@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tm_claims::claim::{Content, Kind, State};
 use tm_formats::citation::Citation;
 use tm_formats::events::{EventType, KnownEvent};
-use tm_formats::id::{ClaimRef, ReportHandle, VersionHandle};
+use tm_formats::id::{ClaimRef, FileHandle, ReportHandle, VersionHandle};
 use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param, Row};
 
@@ -741,4 +741,271 @@ pub fn claims_evidence(
 #[must_use]
 pub fn is_claim_added(k: &KnownEvent) -> bool {
     k.ty() == EventType::ClaimAdded
+}
+
+/// The reason shown beside an assertion check recorded `not_checkable`
+/// with `observed` `null`, the Checker not run because a cited table's
+/// pinned bytes were unavailable (7.2; 11.20; item 48).
+pub const BYTES_UNAVAILABLE: &str = "the cited table's pinned bytes are unavailable";
+
+/// The files a `claim.checked` body's `against` names, each once, in
+/// `against` order: the `files.show` entries [`bytes_unavailable_reason`]
+/// reads, which a page records as calls and a verb fetches itself.
+#[must_use]
+pub fn against_files(body: &serde_json::Map<String, Value>) -> Vec<FileHandle> {
+    let mut out = Vec::new();
+    for h in body
+        .get("against")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().and_then(VersionHandle::parse))
+    {
+        if !out.contains(&h.file) {
+            out.push(h.file);
+        }
+    }
+    out
+}
+
+/// 7.3's `evidence.detail` reasons that say a citation's pinned bytes were
+/// unavailable at check time; the others (`a cited key is absent`, `page
+/// beyond the page count`, `panel not registered`, `reserved citation
+/// kind`) say nothing about the bytes.
+const UNAVAILABLE_REASONS: [&str; 4] = [
+    "disk differs, bytes not kept",
+    "missing, not kept",
+    "removable and deleted, not kept",
+    "fingerprint only and missing",
+];
+
+/// The versions a `claim.checked` body shows had their bytes unavailable
+/// at check time (11.20): each `evidence.detail` clause `<i> <version>:
+/// <reason>` (7.3) whose reason is one of [`UNAVAILABLE_REASONS`], and the
+/// one version `against` names when it names one alone, since the not-run
+/// assertion says some cited table's bytes were unavailable (7.2). A kept
+/// version whose object is gone beside another cited version is not among
+/// them: its evidence holds, and the body records the Checker's list of
+/// unavailable tables nowhere.
+fn shown_unavailable(
+    body: &serde_json::Map<String, Value>,
+    against: &[VersionHandle],
+) -> Vec<VersionHandle> {
+    let mut out: Vec<VersionHandle> = body
+        .get("evidence")
+        .and_then(|e| e.get("detail"))
+        .and_then(Value::as_str)
+        .into_iter()
+        .flat_map(|d| d.split("; "))
+        .filter_map(|clause| {
+            let (subject, reason) = clause.split_once(": ")?;
+            let (_, version) = subject.split_once(' ')?;
+            UNAVAILABLE_REASONS
+                .contains(&reason)
+                .then(|| VersionHandle::parse(version))
+                .flatten()
+        })
+        .collect();
+    if let [only] = against {
+        out.push(*only);
+    }
+    out
+}
+
+/// The clause the claim page and `tm claim check` show beside an
+/// assertion check the Checker did not run (11.20; 7.2), a pure function
+/// of the verdict body and the `files.show` results for the files
+/// [`against_files`] names (section 10; the view reads nothing else):
+/// `None` unless `body`'s assertion is the not-run form (`not_checkable`
+/// with `observed` `null`), else [`BYTES_UNAVAILABLE`] followed by the way
+/// back for each `against` version the body shows was unavailable
+/// ([`shown_unavailable`]), by its entry's `kept` state (6.2): a version
+/// the owner kept as its fingerprint only wants its bytes back at its
+/// path, and `tm file keep` is not named for it (5.6: no upgrade); a kept
+/// version's bytes were not available at check time, and `tm claim check`
+/// again is the way back, with nothing said of the object: the kept state
+/// is read now and the verdict is from then (a keep or a restored object
+/// since the check), and another cited table may still be unavailable at
+/// the re-check; a version never kept wants its bytes back, and
+/// `tm file keep` is named as what then keeps them, except a directory
+/// version, which is put back at its path (`tm file keep` is refused for
+/// one, item 74). A version the body does
+/// not show, or with no entry among `shows`, is named in no clause; with
+/// no clause at all the text says `tm claim check` runs the check again.
+#[must_use]
+pub fn bytes_unavailable_reason(
+    body: &serde_json::Map<String, Value>,
+    shows: &[Value],
+) -> Option<String> {
+    let assertion = body.get("assertion").and_then(Value::as_object)?;
+    if assertion.get("outcome").and_then(Value::as_str) != Some("not_checkable")
+        || !assertion.get("observed").is_some_and(Value::is_null)
+    {
+        return None;
+    }
+    let against: Vec<VersionHandle> = body
+        .get("against")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().and_then(VersionHandle::parse))
+        .collect();
+    let unavailable = shown_unavailable(body, &against);
+    let mut ways = Vec::new();
+    for v in against.iter().filter(|v| unavailable.contains(v)) {
+        let Some(show) = shows
+            .iter()
+            .find(|s| s["file"].as_str() == Some(v.file.to_string().as_str()))
+        else {
+            continue;
+        };
+        let Some(entry) = show["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|e| e["version"].as_str() == Some(v.to_string().as_str()))
+        else {
+            continue;
+        };
+        let path = show["path"].as_str().unwrap_or("its path");
+        match entry["kept"].as_str() {
+            Some("fingerprint_only") => ways.push(format!(
+                "{v} is kept as its fingerprint only (the owner's choice): put its bytes back at {path}"
+            )),
+            Some("bytes") => ways.push(format!(
+                "{v} is kept; its bytes were not available at check time: run `tm claim check` again"
+            )),
+            _ if entry["directory"] == Value::Bool(true) => {
+                ways.push(format!("{v} is a directory version: put it back at {path}"));
+            }
+            _ => ways.push(format!(
+                "{v} is not kept: put its bytes back at {path}, and `tm file keep {v}` keeps them"
+            )),
+        }
+    }
+    Some(if ways.is_empty() {
+        format!("{BYTES_UNAVAILABLE} at check time; `tm claim check` runs the check again")
+    } else {
+        format!("{BYTES_UNAVAILABLE}; {}", ways.join("; "))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn show(file: &str, path: &str, kept: &str) -> Value {
+        json!({
+            "file": file,
+            "path": path,
+            "versions": [{"version": format!("{file}@v1"), "kept": kept, "directory": false}],
+        })
+    }
+
+    /// A directory version's `files.show` entry (section 10): never kept
+    /// (`tm file keep` refuses one, item 74), `directory` true.
+    fn dir_show(file: &str, path: &str) -> Value {
+        json!({
+            "file": file,
+            "path": path,
+            "versions": [{"version": format!("{file}@v1"), "kept": "no", "directory": true}],
+        })
+    }
+
+    fn not_run_body(against: &[&str], evidence: &Value) -> serde_json::Map<String, Value> {
+        json!({
+            "against": against,
+            "evidence": evidence,
+            "assertion": {"outcome": "not_checkable", "observed": null, "expected": 2},
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    }
+
+    /// The parity fixture's C4 (F1 and F3) with F1 kept and its object
+    /// present and F3 kept as its fingerprint only and its file gone: the
+    /// body's detail names F3 (7.3's "fingerprint only and missing"), so
+    /// the reason names F3 and says nothing of F1 (owner ruling F2,
+    /// 2026-12-16; 11.20).
+    #[test]
+    fn a_fingerprint_only_version_beside_a_kept_one_names_the_fingerprint_only_version_alone() {
+        let body = not_run_body(
+            &["F1@v1", "F3@v1"],
+            &json!({"outcome": "not_checkable", "detail": "1 F3@v1: fingerprint only and missing"}),
+        );
+        let shows = [
+            show("F1", "de.tsv", "bytes"),
+            show("F3", "counts.tsv", "fingerprint_only"),
+        ];
+        let reason = bytes_unavailable_reason(&body, &shows).unwrap();
+        assert_eq!(
+            reason,
+            format!(
+                "{BYTES_UNAVAILABLE}; F3@v1 is kept as its fingerprint only (the owner's choice): put its bytes back at counts.tsv"
+            )
+        );
+        assert!(!reason.contains("F1@v1"), "{reason}");
+    }
+
+    /// Two kept versions, one object gone: both are in 7.3's kept column,
+    /// so evidence holds with no detail, and the body shows neither as
+    /// unavailable; no version is named, and the text falls back to
+    /// running the check again (11.20).
+    #[test]
+    fn two_kept_versions_with_one_object_gone_name_neither() {
+        let body = not_run_body(
+            &["F1@v1", "F3@v1"],
+            &json!({"outcome": "holds", "detail": null}),
+        );
+        let shows = [
+            show("F1", "de.tsv", "bytes"),
+            show("F3", "counts.tsv", "bytes"),
+        ];
+        let reason = bytes_unavailable_reason(&body, &shows).unwrap();
+        assert_eq!(
+            reason,
+            format!("{BYTES_UNAVAILABLE} at check time; `tm claim check` runs the check again")
+        );
+        assert!(!reason.contains("@v1"), "{reason}");
+    }
+    /// A directory version the body shows missing (7.3's "missing, not
+    /// kept"), beside a kept F1 the body does not show: the clause says to
+    /// put the directory back at its path and names no `tm file keep`,
+    /// which is refused for a directory version (item 74; n3), and F1 is
+    /// not named.
+    #[test]
+    fn a_missing_directory_version_is_put_back_at_its_path_and_no_keep_is_named() {
+        let body = not_run_body(
+            &["F1@v1", "F6@v1"],
+            &json!({"outcome": "not_checkable", "detail": "1 F6@v1: missing, not kept"}),
+        );
+        let shows = [show("F1", "de.tsv", "bytes"), dir_show("F6", "raw")];
+        let reason = bytes_unavailable_reason(&body, &shows).unwrap();
+        assert_eq!(
+            reason,
+            format!("{BYTES_UNAVAILABLE}; F6@v1 is a directory version: put it back at raw")
+        );
+        assert!(!reason.contains("tm file keep"), "{reason}");
+        assert!(!reason.contains("F1@v1"), "{reason}");
+    }
+
+    /// The one cited version a directory marked removable and deleted
+    /// (7.3's "removable and deleted, not kept"): the directory clause, by
+    /// the entry's `directory` before the never-kept clause's `tm file
+    /// keep`, which the single `against` version takes otherwise.
+    #[test]
+    fn a_removable_deleted_directory_version_takes_the_directory_clause() {
+        let body = not_run_body(
+            &["F6@v1"],
+            &json!({"outcome": "not_checkable", "detail": "0 F6@v1: removable and deleted, not kept"}),
+        );
+        let reason = bytes_unavailable_reason(&body, &[dir_show("F6", "raw")]).unwrap();
+        assert_eq!(
+            reason,
+            format!("{BYTES_UNAVAILABLE}; F6@v1 is a directory version: put it back at raw")
+        );
+        assert!(!reason.contains("tm file keep"), "{reason}");
+    }
 }

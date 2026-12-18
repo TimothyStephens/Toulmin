@@ -175,12 +175,16 @@ tm claim add --report report.md --ref C1 \
   --kind quantitative
 ```
 
-The command writes the claim into the record, runs both checks (the
-evidence exists; the assertion holds), and prints the verdict with the
-row count after each step:
+The command writes the claim into the record, keeps the cited version's
+bytes in the same batch when no earlier claim or `tm file keep` did (an
+owner's claim is promoted on arrival, and the first promotion citing a
+version keeps it; section 8), runs both checks (the evidence exists; the
+assertion holds), and prints the verdict with the row count after each
+step:
 
 ```text
 C1 added (1 spans in the report)
+kept F1@v1 (... bytes compressed): the first claim citing it
 evidence exists: holds
 assertion: holds (observed {"position":5}, expected {"t":"int","v":"5"})
 step 1: filter -> 8 rows (Keep rows where padj < 0.05 ...)
@@ -317,14 +321,15 @@ tm audit --out reports/
 
 A changed byte in a segment, a removed line, a changed kept file, or a
 table edited by hand is reported by name (and the command exits 4 when
-the chain's integrity failed). A table edited or deleted by hand whose
-version was not kept also moves every assertion checked over it to
-`not checkable`: its pinned bytes are gone, and the audit never takes a
-verdict from the parse cache alone. `tm file keep F1@v1` before the edit
-prevents that: a kept version's bytes stay in the record, every check
-runs over them, and an edit that changes only the bytes (a re-sort in
-place) is labeled `metadata only` and flags no claim. With the bytes
-still there, the audit
+the chain's integrity failed). A cited version is kept when the first
+claim citing it is added (section 8), so a table edited or deleted by
+hand afterwards leaves every check running over the kept bytes, and an
+edit that changes only the bytes (a re-sort in place) is labeled
+`metadata only` and flags no claim. A version the owner kept as its
+fingerprint only (`tm file keep F2 --fingerprint-only` before the claim)
+has no kept bytes: editing or deleting its file moves every assertion
+checked over it to `not checkable`, since the audit never takes a verdict
+from the parse cache alone. With the bytes available, the audit
 parses each cited table from them, compares the result with the parse
 cache, and reports a cache that differs under `E3402` after rewriting
 it. The report is written as `audit.json` and `audit.html` under the
@@ -332,27 +337,55 @@ record's `audit/` directory, or under `DIR/audit/` with `--out`.
 
 ## 8. Keeping files, settings, and the lock
 
-The first promotion of a claim copies the cited version into the record;
-before that you can keep a version yourself, or keep its fingerprint only:
+The first claim citing a version keeps it: `tm claim add` (and
+`tm claim supersede`, and `tm claim update-text`, which keeps a cited
+version an earlier add could not because the file differed or was
+missing, once the file is back) copies each cited version's bytes into
+the record, compressed and content-addressed, in the claim's own batch,
+the way a promotion does.
+Above `keep.warn_mib` (1024 MiB by default) the command
+asks before copying, as `tm file keep` does; a decline, or no answer
+(standard input ended), refuses the add with `E3204` and records nothing:
+answer `y` (a `y` line on standard input confirms, terminal or not), keep
+the version as its fingerprint only first, or raise `keep.warn_mib`. When the copy would pass `keep.budget_mib` the
+add is refused with `E3202`, and the message names the two ways on: keep
+the version as its fingerprint only first, or raise the budget. You can also keep a version
+before any claim cites it, or keep its fingerprint only; a fingerprint-only
+version stays so (no later add upgrades it, and the claims citing it carry
+`evidence not kept`). `F6` below is a file registered after the claims of
+section 4: every version those claims cite is already kept, and keeping
+it again is refused.
 
 ```sh
-tm file keep F2@v1
-tm file keep F3 --fingerprint-only
+tm file keep F6@v1
+tm file keep F6 --fingerprint-only
+tm settings set keep.budget_mib 4096
 tm file removable F3
 tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
 
-Until a version is kept, its bytes live only in your working copy. Edit
-or delete the file and every claim citing that version loses its
-assertion check (`not checkable`, since nothing holds the table the
-check ran over) and carries the `evidence moved` flag until you restore
-the bytes or supersede the claim with one citing the new version (unless
-the file is a `.gz` or `.bgz` whose decompressed content is unchanged:
-that version is `metadata only`, decided from the recorded decompressed
-fingerprint and never from the parse cache, and flags nothing); a
-`cells` citation's evidence check goes `not checkable` too. A kept version keeps
-both checks running whatever happens to the file.
+A version that is not kept, because no claim cites it yet or because the
+owner kept only its fingerprint, lives only in your working copy. Edit
+the file and every assertion checked over that version goes
+`not checkable`, since nothing holds the table the check ran over, and a
+`cells` or `page` citation of it goes `not checkable` in the evidence
+check too; the next `tm status` records the edit as a new version (for a
+file above `hashing.inline_threshold`, plain `tm status` lists it as
+possibly changed (unconfirmed), and `tm status --hash` records the
+version), and from then the claims citing the old one carry the
+`evidence moved` flag (a newer version exists) until you supersede them
+with ones citing the new version or retract them (unless the file is a
+`.gz` or `.bgz` whose decompressed content is unchanged: that version is
+`metadata only`, decided from the recorded decompressed fingerprint and
+never from the parse cache, and flags nothing). Restoring the bytes
+brings the assertion check back at the next `tm claim check` but not the
+flag, since the edit's version is still newer than the cited one. Delete
+the file and every assertion checked over it goes `not checkable`, every
+citation of it goes `not checkable` in the evidence check, and
+`tm status` lists the file as missing (`expected-missing` when the file
+is marked removable). A kept version keeps both checks running whatever
+happens to the file.
 
 Settings are recorded as events, so every reader sees them:
 

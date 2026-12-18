@@ -1,12 +1,12 @@
 //! `claim.supersede` (section 9; CUJ 5c; item 74): as `claim.add` for the
-//! replacement, then `claim.superseded` linking the old ref to it, in one
-//! batch (11.16).
+//! replacement, the keep of its cited versions included, then
+//! `claim.superseded` linking the old ref to it, in one batch (11.16).
 
 use tm_claims::claim::superseded_event;
 use tm_formats::id::ClaimRef;
 use tm_owner_cap::OwnerCap;
 
-use crate::ops::claim_add::{Added, Args, add_locked, build_content, validate};
+use crate::ops::claim_add::{Args, Outcome, add_locked, build_content, plan_keeps, validate};
 use crate::ops::{Core, report_by_handle_or_path};
 use crate::read::claims::claim_row;
 use crate::{Code, Error, Result};
@@ -18,7 +18,7 @@ use crate::{Code, Error, Result};
 /// `E6201` unknown old ref; `E6202` an old ref already retracted or
 /// superseded; `claim.add`'s codes; the
 /// lock's and the append's.
-pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) -> Result<Added> {
+pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) -> Result<Outcome> {
     {
         let mut tx = core.tx()?;
         let row = claim_row(&mut tx, old)?
@@ -37,6 +37,10 @@ pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) ->
     let report = report_by_handle_or_path(core, &args.report)?;
     let content = build_content(core, args)?;
     validate(core, &content)?;
+    let keeps = match plan_keeps(core, &content, args.keep_confirmed)? {
+        Ok(k) => k,
+        Err(outcome) => return Ok(outcome),
+    };
     let mut locked = core.lock(cap, |_, _| {})?;
     let added = add_locked(
         &mut locked,
@@ -46,8 +50,9 @@ pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) ->
         report.report,
         Some(old),
         content,
+        keeps,
         |new| Ok(vec![superseded_event(old, new)?]),
     )?;
     locked.release()?;
-    Ok(added)
+    Ok(Outcome::Added(Box::new(added)))
 }
