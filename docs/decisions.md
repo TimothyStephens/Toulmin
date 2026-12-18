@@ -2782,6 +2782,8 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 
 **Why.** Re-audit N1 (`reviews/2026-12-16-p8-keep-reaudit.md`): the file was untouched by F2 and m2.
 
+**Added 2026-12-18 (re-audit addendum B1).** The flag sentence said the operation that found the difference says so on standard error; `tm claim check` finds it and prints no line (the CLI calls `warn_disk_differs` for add, supersede, and update-text only, as 7.3's paragraph scopes it), so the sentence now names `tm claim add`, `supersede`, and `update-text` and says `tm claim check` does not.
+
 ## 2026-12-18 P8 (p8-keep) re-audit N5: the guide names `tm claim update-text` among the operations that keep a cited version
 
 **What.** Docs only. Section 8 of `docs/user/getting-started.md` named `tm claim add` and `tm claim supersede`; it now names `tm claim update-text` beside them, as the operation that keeps a cited version an earlier add could not because the file differed, once the file is back (m1).

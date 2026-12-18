@@ -174,7 +174,8 @@ fixture so the view has something to show.
   again. A `cells` citation's evidence check is `not checkable` as well.
   When the file differs from the cited version, the `evidence moved` flag
   follows the next `tm status` scan, not the operation that found the
-  difference, which says so on standard error; restoring the bytes, or
+  difference; `tm claim add`, `supersede`, and `update-text` say so on
+  standard error, and `tm claim check` does not. Restoring the bytes, or
   superseding the claim with one citing the new version, clears the flag.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
