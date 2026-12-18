@@ -2790,6 +2790,8 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 
 **Why.** Re-audit N5: the sentence predates m1.
 
+**Added 2026-12-18 (re-audit addendum L1).** The N5 edit left a 126-character line in section 8; it is wrapped, the text unchanged.
+
 ## 2026-12-18 P8 (p8-keep) re-audit N2: the second unshown case, a whole-file citation whose file differs with the bytes not kept
 
 **What.** Docs only. The runbook's later-gate row (section 6) and the F2 paragraph under the M1 entry enumerated one version the `claim.checked` body does not show, a kept version whose object is gone; they now also name a whole-file citation whose file differs with the bytes not kept (never kept, or fingerprint only), which 7.3's whole-file cell holds in the disk-differs column, so beside another cited version it gets no clause either, and there `tm audit` names nothing: the signals are m2's standard-error line and `evidence moved` after the next `tm status`. The later gate's format version covers both.
