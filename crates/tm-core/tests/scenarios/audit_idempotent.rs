@@ -79,8 +79,8 @@ fn two_audits_after_the_adds_are_clean_and_the_kept_objects_are_re_hashed() {
         .expect("a not-run assertion has a reason");
     assert_eq!(
         reason,
-        "the cited table's pinned bytes are unavailable; F1@v1 is kept; its object was not in the record at check time, which `tm audit` reports",
-        "the kept-object clause, stated from the kept state alone (M1)"
+        "the cited table's pinned bytes are unavailable; F1@v1 is kept; its bytes were not available at check time: run `tm claim check` again, and if the outcome is the same `tm audit` names a kept object that is missing",
+        "the kept clause, stated from the kept state alone (M1; worded for a keep after the check, W1)"
     );
     // The bytes restored, before a re-check: the recorded verdict is the
     // same verdict and the clause stays the kept-object one (the pure

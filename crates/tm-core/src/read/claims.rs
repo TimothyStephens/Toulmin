@@ -822,9 +822,12 @@ fn shown_unavailable(
 /// ([`shown_unavailable`]), by its entry's `kept` state (6.2): a version
 /// the owner kept as its fingerprint only wants its bytes back at its
 /// path, and `tm file keep` is not named for it (5.6: no upgrade); a kept
-/// version's object was not in the record at check time, which `tm audit`
-/// reports (a kept version whose object is present is never not-run, so
-/// this is said only of the one version `against` names); a version never
+/// version's bytes were not available at check time, so `tm claim check`
+/// again is the way back, and `tm audit` names a kept object that is
+/// missing if the outcome is the same (said only of the one version
+/// `against` names; the kept state is read now and the verdict is from
+/// then, so a keep or a restored object since the check makes the re-check
+/// hold); a version never
 /// kept wants its bytes back, and `tm file keep` is named as what then
 /// keeps them, except a directory version, which is put back at its path
 /// (`tm file keep` is refused for one, item 74). A version the body does
@@ -871,7 +874,7 @@ pub fn bytes_unavailable_reason(
                 "{v} is kept as its fingerprint only (the owner's choice): put its bytes back at {path}"
             )),
             Some("bytes") => ways.push(format!(
-                "{v} is kept; its object was not in the record at check time, which `tm audit` reports"
+                "{v} is kept; its bytes were not available at check time: run `tm claim check` again, and if the outcome is the same `tm audit` names a kept object that is missing"
             )),
             _ if entry["directory"] == Value::Bool(true) => {
                 ways.push(format!("{v} is a directory version: put it back at {path}"));
