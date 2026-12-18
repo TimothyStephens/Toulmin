@@ -160,26 +160,27 @@ fixture so the view has something to show.
   not hold is listed first wherever the two are summarized. The assertion
   is `not checkable` when the cited table's pinned bytes are unavailable,
   so nothing can run the check. Adding a claim keeps the versions it
-  cites, so this happens for a version the owner kept as its fingerprint
-  only (`tm file keep --fingerprint-only`), for a kept object missing from
-  the record, or for a claim added while the file already differed from
-  the cited version or was missing; the page says so beside the word and
-  names the way back for a cited version only where the recorded verdict
-  shows its bytes were unavailable (its evidence detail names the version,
-  or it is the one version cited): the bytes back at the file's path for a
-  fingerprint-only version (nothing upgrades it to kept bytes),
-  `tm claim check` again for a kept version, `tm file keep` once the bytes
-  are back for a file version never kept, and the directory back at its
-  path for a directory version, which `tm file keep` refuses. A version
-  the verdict does not show, such as a kept one whose object is gone
-  beside another cited version, is not named, and, when no version is
-  named, the text says `tm claim check` runs the check again. A `cells`
-  citation's evidence check is `not checkable` as well. When the file
-  differs from the cited version, the `evidence moved` flag follows the
-  next `tm status` scan, not the operation that found the difference;
-  `tm claim add`, `supersede`, and `update-text` say so on standard error,
-  and `tm claim check` does not. Restoring the bytes, or superseding the
-  claim with one citing the new version, clears the flag.
+  cites, a directory version excepted, so this happens for a version the
+  owner kept as its fingerprint only (`tm file keep --fingerprint-only`),
+  for a kept object missing from the record, or for a claim added while
+  the file already differed from the cited version or was missing; the
+  page says so beside the word and names the way back for a cited version
+  only where the recorded verdict shows its bytes were unavailable (its
+  evidence detail names the version, or it is the one version cited): the
+  bytes back at the file's path for a fingerprint-only version (nothing
+  upgrades it to kept bytes), `tm claim check` again for a kept version,
+  `tm file keep` once the bytes are back for a file version never kept,
+  and the directory back at its path for a directory version, which
+  `tm file keep` refuses. A version the verdict does not show, such as a
+  kept one whose object is gone beside another cited version, is not
+  named, and, when no version is named, the text says `tm claim check`
+  runs the check again. A `cells` citation's evidence check is
+  `not checkable` as well. When the file differs from the cited version,
+  the `evidence moved` flag follows the next `tm status` scan, not the
+  operation that found the difference; `tm claim add`, `supersede`, and
+  `update-text` say so on standard error, and `tm claim check` does not.
+  Restoring the bytes, or superseding the claim with one citing the new
+  version, clears the flag.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's
