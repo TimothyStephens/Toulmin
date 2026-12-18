@@ -2804,13 +2804,15 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 
 **Why.** Re-audit N2: 11.20's "such as" covered the case; the two enumerations did not, and the row said `tm audit` names the missing object where none is missing.
 
-## 2026-12-18 P8 (p8-keep) re-audit N3: `directory` is asserted in `tm file show --json`, and the directory clause by unit tests, since it cannot arise in gate A
+## 2026-12-18 P8 (p8-keep) re-audit N3: `directory` is asserted in `tm file show --json`, and the directory clause by unit tests; a CLI test of the clause is owed
 
-**What.** No design change. The CLI test `a_directory_version_shows_directory_true_and_the_reason_names_no_keep` registers a directory and asserts `directory` true on its version entry and false on `F1@v1`'s; it asserts the member only. The reason's directory clause ("is a directory version: put it back at", no `tm file keep`) cannot arise for a directory citation in gate A: the Checker is not run only when a `steps.tables` version has no bytes (7.2; `run_checker`), a directory has no parse spec and so is never a steps table, and a claim citing a directory whole is qualitative over it with no assertion check, so `bytes_unavailable_reason` returns `None`. Two unit tests of the function pin the clause instead: a missing directory beside a kept, unshown F1 (the directory clause alone, no `tm file keep`, F1 not named), and a removable-and-deleted directory as the one cited version.
+**What.** No design change. The CLI test `a_directory_version_shows_directory_true_and_the_reason_names_no_keep` registers a directory and asserts `directory` true on its version entry and false on `F1@v1`'s; it asserts the member only. The reason's directory clause ("is a directory version: put it back at", no `tm file keep`) arises in gate A for a quantitative claim that cites a directory whole beside its steps table: the Checker is not run only when a `steps.tables` version has no bytes (7.2; `run_checker`), and a directory has no parse spec, so steps over it are refused (`E6002`, `Steps::check`), but kind is per claim and `claim.add` takes every `--cited` version into `cited` beside the steps tables, refusing none the steps do not read; with the steps table unavailable and the directory missing, the detail names the directory (`missing, not kept`) and the clause is given. Two unit tests of the function pin the clause: a missing directory beside a kept, unshown F1 (the directory clause alone, no `tm file keep`, F1 not named), the reachable shape; and a removable-and-deleted directory as the one cited version, a shape no claim reaches, since one cited directory with an assertion needs steps over it. A CLI test of the clause through that quantitative claim is owed at gate A acceptance (runbook section 6).
 
 **Why.** Re-audit N3: n3 landed with no test of the member or the clause.
 
 **Unverified in the sandbox.** The CLI test and the `tm-core` unit tests link DuckDB.
+
+**Corrected 2026-12-18 (re-audit addendum N3c).** The entry and the CLI test's doc comment said the directory clause cannot arise in gate A, on the false link that a claim citing a directory whole is qualitative over it; both now say how it arises, and the runbook's section 6 lists the CLI test of the clause, and one of the never-kept route into 7.3's "Removable and deleted, not kept" column, as owed at gate A acceptance.
 
 ## 2026-12-18 P8 (p8-keep) re-audit N4: a CLI test reaches 7.3's "Removable and deleted, not kept" column
 

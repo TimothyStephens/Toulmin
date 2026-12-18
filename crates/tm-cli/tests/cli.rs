@@ -1241,13 +1241,14 @@ fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
 
 /// Section 10's `files.show` row (n3): the version entry's `directory` is
 /// true for a directory version and false for a file's, in `tm file show
-/// --json`. The reason's directory clause ("is a directory version: put it
-/// back at", never `tm file keep`) cannot arise in gate A: the Checker is
-/// not run only when a `steps.tables` version has no bytes (7.2), and a
-/// directory has no parse spec, so it is never a steps table; a claim
-/// citing a directory whole is qualitative over it and has no assertion
-/// check. The clause is pinned by the unit tests of
-/// `read::claims::bytes_unavailable_reason` instead.
+/// --json`. This test asserts the member only. The reason's directory
+/// clause ("is a directory version: put it back at", never `tm file keep`)
+/// arises for a quantitative claim that cites a directory whole beside its
+/// steps table, with the steps table unavailable and the directory gone
+/// (steps over the directory itself are refused, `E6002`); it is pinned by
+/// the unit tests of `read::claims::bytes_unavailable_reason`, and a CLI
+/// test through that claim is owed at gate A acceptance (runbook section
+/// 6).
 #[test]
 fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
     let p = Project::fixture();
