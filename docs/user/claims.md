@@ -172,14 +172,14 @@ fixture so the view has something to show.
   are back for a file version never kept, and the directory back at its
   path for a directory version, which `tm file keep` refuses. A version
   the verdict does not show, such as a kept one whose object is gone
-  beside another cited version, is not named, and the text says
-  `tm claim check` runs the check again. A `cells` citation's evidence
-  check is `not checkable` as well. When the file differs from the cited
-  version, the `evidence moved` flag follows the next `tm status` scan,
-  not the operation that found the difference; `tm claim add`,
-  `supersede`, and `update-text` say so on standard error, and
-  `tm claim check` does not. Restoring the bytes, or superseding the claim
-  with one citing the new version, clears the flag.
+  beside another cited version, is not named, and, when no version is
+  named, the text says `tm claim check` runs the check again. A `cells`
+  citation's evidence check is `not checkable` as well. When the file
+  differs from the cited version, the `evidence moved` flag follows the
+  next `tm status` scan, not the operation that found the difference;
+  `tm claim add`, `supersede`, and `update-text` say so on standard error,
+  and `tm claim check` does not. Restoring the bytes, or superseding the
+  claim with one citing the new version, clears the flag.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's

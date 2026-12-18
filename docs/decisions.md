@@ -2831,3 +2831,5 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 ## 2026-12-18 P8 (p8-keep) re-audit addendum 2: guide clauses the code does not bear out (B5 to B8)
 
 **B6.** `docs/user/claims.md` named `tm file keep` as the way back for every version never kept; a directory version is never kept (item 74: `keep_transition` refuses one, and `plan_cited_keeps` skips one) and its clause in the not-checkable reason is "is a directory version: put it back at <path>" (`read/claims.rs`, `bytes_unavailable_reason`), so the guide names `tm file keep` for a file version never kept and the directory back at its path for a directory version.
+
+**B8.** `docs/user/claims.md` said that beside a version the verdict does not show the text says `tm claim check` runs the check again; `bytes_unavailable_reason` (`read/claims.rs`) writes that fallback only when no version gets a clause, and beside a shown version names that one alone, so the guide says "when no version is named".
