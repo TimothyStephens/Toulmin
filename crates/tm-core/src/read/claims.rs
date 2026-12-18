@@ -904,6 +904,16 @@ mod tests {
         })
     }
 
+    /// A directory version's `files.show` entry (section 10): never kept
+    /// (`tm file keep` refuses one, item 74), `directory` true.
+    fn dir_show(file: &str, path: &str) -> Value {
+        json!({
+            "file": file,
+            "path": path,
+            "versions": [{"version": format!("{file}@v1"), "kept": "no", "directory": true}],
+        })
+    }
+
     fn not_run_body(against: &[&str], evidence: &Value) -> serde_json::Map<String, Value> {
         json!({
             "against": against,
@@ -960,5 +970,43 @@ mod tests {
             format!("{BYTES_UNAVAILABLE} at check time; `tm claim check` runs the check again")
         );
         assert!(!reason.contains("@v1"), "{reason}");
+    }
+    /// A directory version the body shows missing (7.3's "missing, not
+    /// kept"), beside a kept F1 the body does not show: the clause says to
+    /// put the directory back at its path and names no `tm file keep`,
+    /// which is refused for a directory version (item 74; n3), and F1 is
+    /// not named.
+    #[test]
+    fn a_missing_directory_version_is_put_back_at_its_path_and_no_keep_is_named() {
+        let body = not_run_body(
+            &["F1@v1", "F6@v1"],
+            &json!({"outcome": "not_checkable", "detail": "1 F6@v1: missing, not kept"}),
+        );
+        let shows = [show("F1", "de.tsv", "bytes"), dir_show("F6", "raw")];
+        let reason = bytes_unavailable_reason(&body, &shows).unwrap();
+        assert_eq!(
+            reason,
+            format!("{BYTES_UNAVAILABLE}; F6@v1 is a directory version: put it back at raw")
+        );
+        assert!(!reason.contains("tm file keep"), "{reason}");
+        assert!(!reason.contains("F1@v1"), "{reason}");
+    }
+
+    /// The one cited version a directory marked removable and deleted
+    /// (7.3's "removable and deleted, not kept"): the directory clause, by
+    /// the entry's `directory` before the never-kept clause's `tm file
+    /// keep`, which the single `against` version takes otherwise.
+    #[test]
+    fn a_removable_deleted_directory_version_takes_the_directory_clause() {
+        let body = not_run_body(
+            &["F6@v1"],
+            &json!({"outcome": "not_checkable", "detail": "0 F6@v1: removable and deleted, not kept"}),
+        );
+        let reason = bytes_unavailable_reason(&body, &[dir_show("F6", "raw")]).unwrap();
+        assert_eq!(
+            reason,
+            format!("{BYTES_UNAVAILABLE}; F6@v1 is a directory version: put it back at raw")
+        );
+        assert!(!reason.contains("tm file keep"), "{reason}");
     }
 }

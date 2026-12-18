@@ -2793,3 +2793,11 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **What.** Docs only. The runbook's later-gate row (section 6) and the F2 paragraph under the M1 entry enumerated one version the `claim.checked` body does not show, a kept version whose object is gone; they now also name a whole-file citation whose file differs with the bytes not kept (never kept, or fingerprint only), which 7.3's whole-file cell holds in the disk-differs column, so beside another cited version it gets no clause either, and there `tm audit` names nothing: the signals are m2's standard-error line and `evidence moved` after the next `tm status`. The later gate's format version covers both.
 
 **Why.** Re-audit N2: 11.20's "such as" covered the case; the two enumerations did not, and the row said `tm audit` names the missing object where none is missing.
+
+## 2026-12-18 P8 (p8-keep) re-audit N3: `directory` is asserted in `tm file show --json`, and the directory clause by unit tests, since it cannot arise in gate A
+
+**What.** No design change. The CLI test `a_directory_version_shows_directory_true_and_the_reason_names_no_keep` registers a directory and asserts `directory` true on its version entry and false on `F1@v1`'s; it asserts the member only. The reason's directory clause ("is a directory version: put it back at", no `tm file keep`) cannot arise for a directory citation in gate A: the Checker is not run only when a `steps.tables` version has no bytes (7.2; `run_checker`), a directory has no parse spec and so is never a steps table, and a claim citing a directory whole is qualitative over it with no assertion check, so `bytes_unavailable_reason` returns `None`. Two unit tests of the function pin the clause instead: a missing directory beside a kept, unshown F1 (the directory clause alone, no `tm file keep`, F1 not named), and a removable-and-deleted directory as the one cited version.
+
+**Why.** Re-audit N3: n3 landed with no test of the member or the clause.
+
+**Unverified in the sandbox.** The CLI test and the `tm-core` unit tests link DuckDB.

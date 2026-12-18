@@ -1170,6 +1170,44 @@ fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
     assert_eq!(last["body"]["evidence"]["outcome"], "holds", "{show}");
 }
 
+/// Section 10's `files.show` row (n3): the version entry's `directory` is
+/// true for a directory version and false for a file's, in `tm file show
+/// --json`. The reason's directory clause ("is a directory version: put it
+/// back at", never `tm file keep`) cannot arise in gate A: the Checker is
+/// not run only when a `steps.tables` version has no bytes (7.2), and a
+/// directory has no parse spec, so it is never a steps table; a claim
+/// citing a directory whole is qualitative over it and has no assertion
+/// check. The clause is pinned by the unit tests of
+/// `read::claims::bytes_unavailable_reason` instead.
+#[test]
+fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
+    let p = Project::fixture();
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(
+        v6["directory"],
+        json!(true),
+        "a directory version's entry carries directory true (section 10); got {v6}"
+    );
+    let v1 = version_entry(&p, "F1", "F1@v1");
+    assert_eq!(
+        v1["directory"],
+        json!(false),
+        "a file version's entry carries directory false; got {v1}"
+    );
+}
+
 /// Register `name`, de.tsv's table with one row more (a file no claim
 /// cites yet, whose bytes differ from every fixture file's: the object
 /// store is content-addressed, 11.21, so a byte-identical copy would share
