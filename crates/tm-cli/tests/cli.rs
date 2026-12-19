@@ -1914,7 +1914,7 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "F6@v1: the file on disk differs from the pinned version; tm status will flag the citing claims"
+            "F6@v1: the file on disk differs from the pinned version; the next tm status records it as a new version, labeled metadata only if that scan finds its content unchanged from F6@v1 (for a file above hashing.inline_threshold, tm status --hash)"
         ),
         "looked for the disk-differs line on standard error; got {stderr}"
     );
@@ -1929,6 +1929,117 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     assert!(
         moved.contains(&"C11".to_owned()),
         "looked for evidence moved on C11 after tm status scanned the edit (7.3; item 66); got {moved:?}"
+    );
+}
+
+/// The lines on standard error of a claim's add or update-text, for a
+/// cited version whose file on disk differs (owner ruling on punch list
+/// items 9 and 14, 2026-12-19).
+fn disk_differs_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|l| l.contains("on disk differs from the pinned version"))
+        .collect()
+}
+
+/// Owner ruling on punch list items 9 and 14 (2026-12-19): the line says
+/// only what the next scan does and promises no flag. Item 14's case: the
+/// re-sort of a kept table is recorded as F1@v2, `metadata only`, so a
+/// claim citing F1@v1 meets a disk that differs from F1@v1 and holds
+/// F1@v2, and the next scan records nothing; no `evidence moved` follows.
+/// A directory whose file inside was edited: the scan compares the
+/// directory's own stat, which the edit leaves unchanged, so the line
+/// states the difference alone. (A file the next `tm status` versions is
+/// the R4 test's line.)
+#[test]
+fn the_disk_differs_line_says_only_what_the_next_scan_does() {
+    let p = Project::fixture();
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&text)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v2"]), "{v}");
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v2")["content_label"],
+        "metadata_only"
+    );
+    let out = p
+        .tm()
+        .args([
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "The table lists twelve genes",
+            "--cited",
+            "F1@v1",
+            "--kind",
+            "qualitative",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        disk_differs_lines(&stderr),
+        vec![
+            "F1@v1: the file on disk differs from the pinned version; it holds F1@v2, already recorded, so the next scan records no new version"
+        ],
+        "looked for item 14's line; got {stderr}"
+    );
+    let added: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(added["ref"], "C11", "{added}");
+    p.ok(&["status"]);
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        !moved.contains(&"C11".to_owned()),
+        "a metadata_only version stands for F1@v1: no flag follows; got {moved:?}"
+    );
+
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    std::fs::write(p.repo.join("raw/a.txt"), "alphA\n").unwrap();
+    let out = p
+        .tm()
+        .args([
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "The raw reads were deposited",
+            "--cited",
+            "F6@v1",
+            "--kind",
+            "qualitative",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        disk_differs_lines(&stderr),
+        vec!["F6@v1: the directory on disk differs from the pinned version"],
+        "looked for the directory's line with no claim about the next scan; got {stderr}"
     );
 }
 
