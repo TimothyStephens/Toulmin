@@ -2986,3 +2986,9 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 - A 91-character line in the numbers paragraph is rewrapped, the text unchanged.
 
 **Why.** Part 3 of the p8-prep brief.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `README.md`, the statements gate A's code does not bear out
+
+**What.** Docs only (`docs/design/guide-audit-2026-12.md`). The README describes V1; three of its sentences named, as Toulmin's, things gate A does not build: "the history of the analysis runs that made the file" (runs are gate C), the threat stance's "changes not carried downstream" and "a script edited until a claim passes" (staleness and code versions, gate C) and "isolation keeps agents out of the record, and unisolated work is labeled" (sessions, gate B); each now says the gate it arrives with, and the opening says this release is gate A, hand-written claims on registered tables (the Gate exit criteria table). "It is built first for reports drafted by sandboxed AI agents" says agent sessions arrive in gate B. "Links every claim to ... the declared query steps" now says when the claim has steps. "`git` on the path is the only runtime dependency": no gate A code runs `git`; `tm init` checks for `.git` (`project_init.rs`, `E2009`). The threat stance stays three sentences (item 96).
+
+**Why.** Part 3 of the p8-prep brief.
