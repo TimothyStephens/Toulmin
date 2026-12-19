@@ -1,10 +1,11 @@
 # Writing claims
 
-A claim is a sentence in your report, the file versions it rests on, the
-query steps that produce the cells it rests on, and an assertion about
-those cells. Toulmin checks two things about every claim and records both
-outcomes: that the cited evidence exists, and, for a quantitative claim,
-that the assertion holds. It never judges whether the sentence is good
+A claim is a sentence in your report and the file versions it rests on;
+a quantitative or mixed claim adds an assertion about cells of those
+versions and, when it has them, the query steps that produce the cells.
+Toulmin checks two things about every claim and records both outcomes:
+that the cited evidence exists, and, for a claim with an assertion, that
+the assertion holds. It never judges whether the sentence is good
 science; that stays with you and your reviewers.
 
 Every command here is run against the fixture under `fixtures/` by the
@@ -18,9 +19,10 @@ Write the sentence in the Markdown report as a span with the claim's ref:
 [G05 has the fifth highest fold change among significant genes]{.claim ref=C1}.
 ```
 
-The ref is `C<n>` for a claim you add yourself. The span's text is the
-sentence Toulmin records; when you edit it later, `tm status` flags the
-claim `text drifted` until `tm claim update-text C1` records the new text
+The ref is `C<n>` for a claim you add yourself. Toulmin records the
+sentence you give `tm claim add` and compares it with the span's text:
+when they differ, as after you edit the span, `tm status` flags the claim
+`text drifted` until `tm claim update-text C1` records the span's text
 and re-runs the checks. A span inside a fenced code block is not a span;
 a span whose text holds inline code is recorded but its drift is not
 checkable.
@@ -90,8 +92,11 @@ Expressions use the column names (in backticks when they hold spaces or
 punctuation), numbers (`0.05`, `1e-3`), strings in double quotes, `and`,
 `or`, `not`, and the comparison operators. Every number is exact decimal
 arithmetic except `log`, `log2`, `log10`, `exp`, `mean`, and `median`,
-which are computed as doubles and rounded to 15 significant digits so the
-result is the same on every machine.
+which are computed as doubles and rounded to 15 significant digits, below
+the digit where two maths libraries' last-bit difference shows; the
+static binary carries its own maths library, so it gives the same result
+on every machine, and the glibc build may differ in the last digit
+(`docs/user/getting-started.md`, Install).
 
 `tm table describe --steps claims/1/steps.json` validates a steps file
 and describes each step in a sentence without reading any table;
@@ -109,9 +114,9 @@ result whose exponent passes 6144 is an overflow, recorded as verdict
 `error` with `E5002`. A column of very small or very large measurements,
 such as p-values, is declared `float64` in the parse spec; each value
 enters the steps as the shortest decimal that reads back as the same
-double (`3.2e-15` becomes `0.0000000000000032`; an integral double has no
-fraction), and the operations above apply to them unchanged. See the column-type section of
-`docs/user/getting-started.md` for the choice.
+double (`3.2e-15` becomes `0.0000000000000032`; an integral double has
+no fraction), and the operations above apply to them unchanged. See the
+column-type section of `docs/user/getting-started.md` for the choice.
 
 ## The assertion file: `--assert`
 
@@ -185,13 +190,14 @@ fixture so the view has something to show.
   kept table in place, or a `.gz` or `.bgz` whose decompressed content is
   unchanged), which raises no flag; above `hashing.inline_threshold` that
   scan is `tm status --hash`, since plain `tm status` lists the file as
-  `possibly changed (unconfirmed)` and records no version.
-  `tm file hash F1 --again` also records the changed file as a new
-  version, at any size, but labels it `metadata only` only for a `.gz` or
-  `.bgz` whose decompressed content is unchanged, so a re-sorted table it
-  records is `content changed` and raises the flag. `tm claim add`,
-  `supersede`, and `update-text` say so on standard error, and
-  `tm claim check` does not. Once the scan has recorded the changed file
+  `possibly changed (unconfirmed)` and records no version. `tm claim add`,
+  `supersede`, and `update-text` say on standard error that the file
+  differs, and what the next scan does with it where that can be said, and
+  `tm claim check` does not. `tm file hash F1 --again` also records the
+  changed file as a new version, at any size, but labels it
+  `metadata only` only for a `.gz` or `.bgz` whose decompressed content is
+  unchanged, so a re-sorted table it records is `content changed` and
+  raises the flag. Once the scan has recorded the changed file
   as a new version that is not `metadata only` (above the threshold,
   `tm status --hash` does), the flag says a newer version exists:
   superseding the claim with one citing the new version clears it, as does

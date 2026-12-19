@@ -2975,3 +2975,14 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 - "The report is written as `audit.json` and `audit.html`": `write_report` names the two files by the report's hash (`audit.rs`).
 
 **Why.** Part 3 of the p8-prep brief: one full audit of what the owner reads during gate A acceptance.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `docs/user/claims.md`, the false and unbacked statements
+
+**What.** Docs only; every sentence read against the code (`docs/design/guide-audit-2026-12.md`). Fixed:
+- The opening said a claim is a sentence, versions, steps, and an assertion, and that the assertion check is a quantitative claim's; a qualitative claim has neither steps nor an assertion and a mixed claim has an assertion (`build_content`, `Kind::has_assertion_check`), so it now says so.
+- "The span's text is the sentence Toulmin records": `tm claim add` records its `--sentence`, which drift compares with the span's text (11.22; `report_check::drifts`), and `tm claim update-text` records the span's text (`claim_update_text.rs`); the sentence now says that.
+- "rounded to 15 significant digits so the result is the same on every machine": the glibc build takes `log` and `exp` from the host's maths library and may differ in the last digit (design, Risks and Portability; the getting-started guide's Install section says so), so the sentence names the static binary.
+- The sentence naming `tm file hash F1 --again` (punch list item 13, 2299060) had been put between the standard-error sentence's subject and its "say so", which then pointed at it; the standard-error sentence now comes first and says what the line says (items 9 and 14: the difference, and what the next scan does where that can be said).
+- A 91-character line in the numbers paragraph is rewrapped, the text unchanged.
+
+**Why.** Part 3 of the p8-prep brief.
