@@ -783,10 +783,14 @@ const UNAVAILABLE_REASONS: [&str; 4] = [
 /// at check time (11.20): each `evidence.detail` clause `<i> <version>:
 /// <reason>` (7.3) whose reason is one of [`UNAVAILABLE_REASONS`], and the
 /// one version `against` names when it names one alone, since the not-run
-/// assertion says some cited table's bytes were unavailable (7.2). A kept
-/// version whose object is gone beside another cited version is not among
-/// them: its evidence holds, and the body records the Checker's list of
-/// unavailable tables nowhere.
+/// assertion says some cited table's bytes were unavailable (7.2). Beside
+/// another cited version three are not among them, since the body records
+/// the Checker's list of unavailable tables nowhere: a kept version whose
+/// object is gone (a whole-file citation of it holds, a panel citation
+/// runs its label test, and a `cells` or `page` citation's check is
+/// refused with `E3203` and records no body); a whole-file citation whose
+/// file differs with the bytes not kept, which 7.3's cell holds; and a
+/// steps table no `--cited` names, which has no citation and so no clause.
 fn shown_unavailable(
     body: &serde_json::Map<String, Value>,
     against: &[VersionHandle],
