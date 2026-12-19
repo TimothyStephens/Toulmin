@@ -187,9 +187,8 @@ The command writes the claim into the record, keeps the cited version's
 bytes in the same batch when no earlier claim or `tm file keep` did and
 it can (an owner's claim is promoted on arrival, and the first promotion
 citing a version keeps it; section 8 names the versions it cannot keep),
-runs both checks (the evidence exists; the
-assertion holds), and prints the verdict with the row count after each
-step:
+runs both checks (the evidence exists; the assertion holds), and prints
+the verdict with the row count after each step:
 
 ```text
 C1 added (1 spans in the report)
@@ -294,18 +293,19 @@ event, and `tm claim show` lists them all.
 ## 6. The static view and the review round trip
 
 `tm view --out DIR` writes one page per claim, file, and report, plus an
-index, the open flags, and the last completed audit, into an empty directory:
+index, the open flags, and the last completed audit, into an empty
+directory:
 
 ```sh
 tm view --out review/
 ```
 
-Open `review/index.html`. Each claim page shows the sentence, every step's
-table (the cited rows highlighted in the final step), the assertion and
-its verdict, the
-flags, the reviews, the other claims citing the same rows, and the
-analysis tree. Each page embeds the data it was built from in a
-`tm-data` block, the same JSON `tm ... --json` prints.
+Open `review/index.html`. Each claim page shows the sentence, every
+step's table (the cited rows highlighted in the final step), the
+assertion and its verdict, the flags, the reviews, the other claims
+citing the same rows, and the analysis tree. Each page embeds the data
+it was built from in a `tm-data` block, the same JSON `tm ... --json`
+prints.
 
 Tick "confirm", "dispute", or "question" on the claim pages; the page's
 script assembles an action file and offers it as a download. Save it and
