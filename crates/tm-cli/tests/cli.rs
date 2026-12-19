@@ -1657,6 +1657,45 @@ fn a_never_kept_version_marked_removable_and_deleted_is_not_checkable_with_its_7
     );
 }
 
+/// The guide audit's ways on: `tm table spec` on a file whose latest
+/// version is not kept and whose file on disk differs is `E3203`, with the
+/// version's own state (`ops::bytes_missing`) and the scan that versions
+/// the file; after that `tm status` the spec is set on the new version.
+#[test]
+fn table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let spec = [
+        "table",
+        "spec",
+        "extra.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ];
+    let (exit, obj) = p.refused(&spec);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("extra.tsv on disk does not hash to")
+            && message.contains("its bytes are not kept")
+            && message.contains("run `tm status` to version the file first"),
+        "looked for the file's state and the scan that versions it; got {message}"
+    );
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F6@v2"]), "{v}");
+    p.ok(&spec);
+}
+
 /// Re-audit addendum 2's punch list, item 6: a `cells` citation of a kept
 /// version whose object is gone from the record and whose file no longer
 /// matches is refused by `tm claim check` with `E3203` through the pinned

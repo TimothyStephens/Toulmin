@@ -3,9 +3,9 @@
 //! record `file.parse_spec_set`.
 //!
 //! The file parsed is the latest version's bytes: the file on disk when it
-//! still matches that version's fingerprint, else the kept object; a file
-//! on disk that differs from the latest version is `E3203` with the advice
-//! to run `tm status`, which versions it (item 74, P7).
+//! still matches that version's fingerprint, else the kept object; when
+//! neither is there it is `E3203`, and when a file on disk differs, the
+//! message adds the scan that versions it (item 74, P7).
 
 use serde_json::{Value, json};
 use tm_formats::events::{EventType, KnownEvent};
@@ -14,7 +14,7 @@ use tm_formats::parse_spec::ParseSpec;
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::{Core, file_by_handle_or_path, latest_version, owner, version_file};
-use crate::{Code, Error, Result};
+use crate::{Code, Error, Result, stat_cache};
 
 /// Item 83's `table spec` flags, as the command parsed them and nothing
 /// more: the Core turns them into the 11.7 draft ([`draft`]), since the
@@ -183,6 +183,32 @@ pub struct SpecSet {
     pub event: EventId,
 }
 
+/// The way on when the latest version's bytes are unavailable and a file
+/// on disk differs from it: a scan records the disk as a new version.
+/// This host's stat cache row holds the fingerprint its snapshot was
+/// confirmed against; when that is the latest version's, or there is none,
+/// the bytes changed since and `tm status`'s stat test finds it (item 30;
+/// `--hash` above `hashing.inline_threshold`); another fingerprint may be
+/// these very bytes, recorded before a later version came through another
+/// index, which only `--refresh` hashes again.
+///
+/// # Errors
+/// `Error::Index`.
+fn version_first(
+    core: &mut Core,
+    identity: &tm_files::Identity,
+    latest: &crate::ops::VersionRow,
+) -> Result<&'static str> {
+    let mut tx = core.tx()?;
+    let cached = stat_cache::get(&mut tx, &identity.path)?.and_then(|e| e.fingerprint);
+    tx.rollback()?;
+    Ok(if cached.is_none_or(|fp| fp == latest.fingerprint) {
+        "run `tm status` to version the file first (`tm status --hash` above `hashing.inline_threshold`)"
+    } else {
+        "run `tm status --refresh --hash` to version the file first"
+    })
+}
+
 /// `tm table spec PATH|HANDLE` with the draft spec as JSON (the CLI builds
 /// it from `--key`, `--types`, `--missing`, ...).
 ///
@@ -218,16 +244,20 @@ pub fn set(
         ));
     }
     let scratch = core.project.parse_cache_dir().join("scratch");
-    let path = version_file(core.env(), &identity, &latest, &scratch).map_err(|e| match e {
-        Error::Format(f) if f.code == Code::E3203 => Error::code(
-            Code::E3203,
-            format!(
-                "{} on disk differs from {} and its bytes are not kept; run `tm status` to version the file first",
-                identity.path, latest.handle
-            ),
-        ),
-        other => other,
-    })?;
+    let path = match version_file(core.env(), &identity, &latest, &scratch) {
+        Ok(path) => path,
+        Err(Error::Format(mut f))
+            if f.code == Code::E3203 && core.project.abs(&identity.path).is_file() =>
+        {
+            f.message = format!(
+                "{}; {}",
+                f.message,
+                version_first(core, &identity, &latest)?
+            );
+            return Err(Error::Format(f));
+        }
+        Err(e) => return Err(e),
+    };
     let table = tm_files::parse::complete_spec(&path, draft, &core.engine_settings())?;
     let fp = table.spec.fingerprint();
     core.parse_cache()
