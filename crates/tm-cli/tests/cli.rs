@@ -539,6 +539,89 @@ fn status_reads_in_scans_and_lists_flags() {
     );
 }
 
+/// Item 30 and the guides (`docs/user/claims.md`, `getting-started.md`
+/// section 8; the flag table's next, punch list item 11): above
+/// `hashing.inline_threshold` plain `tm status` lists a changed file as
+/// `possibly changed (unconfirmed)` and records no version, the flag's
+/// next naming `tm status --hash`; `tm status --hash` records the version,
+/// the flag is gone, and the claim citing the earlier version reads
+/// `evidence moved`; `tm status --refresh --hash` hashes every registered
+/// file again.
+#[test]
+fn above_the_inline_threshold_tm_status_hash_records_what_plain_status_leaves_unconfirmed() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "hashing.inline_threshold", "1"]);
+    assert_eq!(register_big_table(&p), "F6@v1");
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The big table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(p.repo.join("big.tsv"))
+        .unwrap();
+    writeln!(f, "G99999999\t1").unwrap();
+    drop(f);
+    let unconfirmed = |p: &Project| {
+        p.json(&[
+            "status",
+            "--flags",
+            "--name",
+            "possibly changed (unconfirmed)",
+        ])
+    };
+
+    let v = p.json(&["status"]);
+    assert_eq!(
+        (&v["scan"]["new_versions"], &v["scan"]["unconfirmed"]),
+        (&json!([]), &json!(["big.tsv"])),
+        "plain tm status leaves a stat-changed file above the threshold unconfirmed; got {v}"
+    );
+    let flags = unconfirmed(&p);
+    assert!(
+        flags.as_array().unwrap().iter().any(|f| f["subject"] == "F6@v1"
+            && f["next"]
+                == "`tm status --hash`, or `tm status --refresh --hash`, which hashes every registered file again"),
+        "looked for possibly changed (unconfirmed) on F6@v1 with gate A's next; got {flags}"
+    );
+    assert!(
+        !evidence_moved_subjects(&p).contains(&"C11".to_owned()),
+        "no version recorded, so no evidence moved yet"
+    );
+
+    let v = p.json(&["status", "--hash"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F6@v2"]),
+        "tm status --hash records the version; got {v}"
+    );
+    assert_eq!(unconfirmed(&p), json!([]), "the unconfirmed flag is gone");
+    assert!(
+        evidence_moved_subjects(&p).contains(&"C11".to_owned()),
+        "the claim citing F6@v1 reads evidence moved (a newer version exists)"
+    );
+
+    let v = p.json(&["status", "--refresh", "--hash"]);
+    assert_eq!(
+        (
+            &v["scan"]["scanned"],
+            &v["scan"]["hashed"],
+            &v["scan"]["new_versions"]
+        ),
+        (&json!(6), &json!(6), &json!([])),
+        "tm status --refresh --hash hashes every registered file again; got {v}"
+    );
+}
+
 /// The data rows of a TSV in reverse order under the same header: the
 /// same table by key with different bytes (item 45's second equivalence).
 fn re_sorted(text: &str) -> String {

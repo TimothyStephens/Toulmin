@@ -2949,3 +2949,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **What.** Cosmetic. Runbook section 6's row for 5.6's clearing column ended its first two cells with a period and began its third with a lowercase "the"; no other row of the section does either. The periods are gone and the third cell begins "The owner rules". The text is otherwise unchanged; the row's done note is the Part 1 entry's.
 
 **Why.** Re-audit addendum 5's punch list, item 16.
+
+## 2026-12-19 P8 (p8-prep) guide audit: a CLI test runs `tm status --hash` and `tm status --refresh --hash`
+
+**What.** Test only. Both guides say their commands are run against the fixture by the test suite, and both name `tm status --hash` (B1b, B7, Part 1's restore sentences), as now does the `possibly changed (unconfirmed)` flag's next with `tm status --refresh --hash` (item 11); no test ran either flag. `above_the_inline_threshold_tm_status_hash_records_what_plain_status_leaves_unconfirmed` sets `hashing.inline_threshold` to 1 MiB, registers a 1.1 MB table, cites it, appends a row: plain `tm status` records no version and lists the file unconfirmed, the flag carries gate A's next, and no `evidence moved` is raised; `tm status --hash` records F6@v2, the flag is gone, and the citing claim reads `evidence moved`; `tm status --refresh --hash` hashes all six registered files and records nothing.
+
+**Why.** The guide audit (`docs/design/guide-audit-2026-12.md`): "every command here is run by the test suite" was unbacked for these two.
+
+**Unverified in the sandbox.** The test links DuckDB.
