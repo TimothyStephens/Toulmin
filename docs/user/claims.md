@@ -185,7 +185,11 @@ fixture so the view has something to show.
   kept table in place, or a `.gz` or `.bgz` whose decompressed content is
   unchanged), which raises no flag; above `hashing.inline_threshold` that
   scan is `tm status --hash`, since plain `tm status` lists the file as
-  `possibly changed (unconfirmed)` and records no version; `tm claim add`,
+  `possibly changed (unconfirmed)` and records no version.
+  `tm file hash F1 --again` also records the changed file as a new
+  version, at any size, but labels it `metadata only` only for a `.gz` or
+  `.bgz` whose decompressed content is unchanged, so a re-sorted table it
+  records is `content changed` and raises the flag. `tm claim add`,
   `supersede`, and `update-text` say so on standard error, and
   `tm claim check` does not. Once the scan has recorded the changed file
   as a new version that is not `metadata only` (above the threshold,

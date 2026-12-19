@@ -325,8 +325,13 @@ the chain's integrity failed). A cited version is kept when the first
 claim citing it is added (section 8), so a table edited or deleted by
 hand afterwards leaves every check running over the kept bytes, and an
 edit that changes only the bytes (a re-sort in place) is labeled
-`metadata only` and flags no claim. A version the owner kept as its
-fingerprint only (`tm file keep F2 --fingerprint-only` before the claim)
+`metadata only` by the `tm status` that records it and flags no claim.
+`tm file hash F1 --again` records an edit too, at any size, but labels
+it `metadata only` only for a `.gz` or `.bgz` whose decompressed content
+is unchanged, so a re-sort it records is `content changed` and the
+claims citing the earlier version carry `evidence moved`. A version the
+owner kept as its fingerprint only (`tm file keep F2 --fingerprint-only`
+before the claim)
 has no kept bytes: editing or deleting its file moves every assertion
 checked over it to `not checkable`, since the audit never takes a verdict
 from the parse cache alone. With the bytes available, the audit

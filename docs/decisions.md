@@ -2937,3 +2937,9 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **What.** Cosmetic. `docs/user/getting-started.md` section 8 set `possibly changed (unconfirmed)` in plain text inside a parenthesis, so the name's own parenthesis nested in it; it is in code, as the paragraph sets `evidence moved`. The same commit corrects one word of the item 11 entry above ("drops" every row's snapshot: `--refresh` ignores the snapshots, `look` in `ops/status.rs`).
 
 **Why.** Re-audit addendum 4's punch list, item 12.
+
+## 2026-12-19 P8 (p8-prep) punch list item 13: the guides say which command records which label; `tm file hash --again`'s labels wait for a later gate
+
+**What.** Docs only, as the owner ruled: no code change in gate A. `tm file hash F --again` records an edit as a new version at any size (`ops/file_hash.rs`; no stat test, no threshold) and passes no tables to `equivalence`, so it labels `metadata only` only on the third equivalence, a `.gz` or `.bgz` whose decompressed fingerprint is unchanged (`tm_files::version::equivalence`), and a re-sorted kept table is `content changed`, raising `evidence moved` on the claims citing the earlier version (`stands_for`), where `tm status` labels the same edit `metadata only` from the earlier version's kept bytes (`hand_edit`). `docs/user/getting-started.md` section 7 now says the `metadata only` label of a re-sort is the `tm status` that records it, and that `tm file hash F1 --again` labels a re-sort `content changed`; `docs/user/claims.md`'s verdict bullet says the same beside the scan that records the changed file. Runbook section 6 gains a row for a later gate: decide whether item 45 (three equivalences for every next version) or 5.6 (which names `tm status`) governs `file.hash --again`.
+
+**Why.** Re-audit addendum 5's punch list, item 13, as ruled: the direction is conservative (a flag raised, never hidden).
