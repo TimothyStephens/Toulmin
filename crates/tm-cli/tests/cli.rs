@@ -1392,9 +1392,9 @@ fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
 /// arises for a quantitative claim that cites a directory whole beside its
 /// steps table, with the steps table unavailable and the directory gone
 /// (steps over the directory itself are refused, `E6002`); it is pinned by
-/// the unit tests of `read::claims::bytes_unavailable_reason`, and a CLI
-/// test through that claim is owed at gate A acceptance (runbook section
-/// 6).
+/// the unit tests of `read::claims::bytes_unavailable_reason` and by the
+/// CLI test
+/// `a_directory_cited_beside_an_unavailable_steps_table_is_put_back_at_its_path_and_never_kept`.
 #[test]
 fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
     let p = Project::fixture();
@@ -1421,6 +1421,156 @@ fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
         v1["directory"],
         json!(false),
         "a file version's entry carries directory false; got {v1}"
+    );
+}
+
+/// Re-audit N3 and addendum N3c, owed at gate A acceptance (runbook
+/// section 6; addendum 2's punch list, item 1): the not-checkable reason's
+/// directory clause, through the claim that reaches it. A quantitative
+/// claim whose steps read F1@v1, kept as its fingerprint only before the
+/// claims (5.6), cites F1@v1 whole beside a directory, so each has an
+/// evidence clause once both are gone (a steps table no `--cited` names
+/// has none, 11.20); `tm claim check` and the claim page name the
+/// directory with "put it back at" and name no `tm file keep`, which
+/// item 74 refuses for a directory version.
+#[test]
+fn a_directory_cited_beside_an_unavailable_steps_table_is_put_back_at_its_path_and_never_kept() {
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+    });
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "G05 has the fifth highest fold change, from the deposited reads",
+        "--cited",
+        "F1@v1",
+        "--cited",
+        "F6@v1",
+        "--steps",
+        "claims/1/steps.json",
+        "--assert",
+        "claims/1/assert.json",
+        "--kind",
+        "quantitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(
+        added["verdict"]["assertion"]["outcome"], "holds",
+        "de.tsv is on disk and matches F1@v1 at add time; got {added}"
+    );
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    std::fs::remove_dir_all(p.repo.join("raw")).unwrap();
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["evidence"]["detail"],
+            &c["verdict"]["assertion"]["outcome"]
+        ),
+        (
+            &json!("not_checkable"),
+            &json!("0 F1@v1: fingerprint only and missing; 1 F6@v1: missing, not kept"),
+            &json!("not_checkable")
+        ),
+        "both citations in 7.3's unavailable columns and the steps table's bytes gone (7.2); got {c}"
+    );
+    let reason = "the cited table's pinned bytes are unavailable; F1@v1 is kept as its fingerprint only (the owner's choice): put its bytes back at de.tsv; F6@v1 is a directory version: put it back at raw";
+    let text = p.ok(&["claim", "check", "C11"]);
+    assert!(
+        text.contains(&format!("assertion: not checkable ({reason})")),
+        "looked for tm claim check's reason naming the directory with put it back at; got {text}"
+    );
+    assert!(
+        !text.contains("tm file keep"),
+        "looked for no tm file keep in the reason (item 74 refuses a directory version, 5.6 a fingerprint-only one); got {text}"
+    );
+    let out = p.tmp.path().join("dir-gone");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join("claims/C11.html")).unwrap();
+    let span = "<span class=\"verdict assertion not-checkable\">not checkable</span>";
+    let decoded = html_decoded(&page);
+    let following = decoded
+        .find(span)
+        .map(|i| text_after_markup(&decoded[i + span.len()..]));
+    assert!(
+        following.is_some_and(|f| f.starts_with(reason)),
+        "looked for the reason {reason:?} right after the not-checkable assertion span; the page around \"not checkable\": {}",
+        around(&decoded, "not checkable", 400)
+    );
+    assert!(
+        following.is_some_and(|f| !f
+            .get(..reason.len() + 40)
+            .unwrap_or(f)
+            .contains("tm file keep")),
+        "looked for no tm file keep in the reason on C11's page; the page around \"not checkable\": {}",
+        around(&decoded, "not checkable", 400)
+    );
+}
+
+/// Re-audit addendum N3c, owed at gate A acceptance (runbook section 6;
+/// addendum 2's punch list, item 1): the never-kept route into 7.3's
+/// "Removable and deleted, not kept" column. The add left F6@v1 unkept
+/// because its file already differed (section 9's `claim.add` row, R4),
+/// so the version is neither kept nor kept as its fingerprint only; with
+/// the file marked removable and deleted, `tm claim check` records
+/// evidence `not_checkable` with the detail "removable and deleted, not
+/// kept".
+#[test]
+fn a_never_kept_version_marked_removable_and_deleted_is_not_checkable_with_its_7_3_detail() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let registered = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        registered.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(added["kept"], json!([]), "R4: nothing kept; got {added}");
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(
+        v6["kept"], "no",
+        "never kept, not fingerprint only; got {v6}"
+    );
+    let r = p.json(&["file", "removable", "F6"]);
+    assert_eq!(r["file"], "F6", "{r}");
+    std::fs::remove_file(p.repo.join("extra.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        c["verdict"]["evidence"]["outcome"], "not_checkable",
+        "7.3's Removable and deleted, not kept column; got {c}"
+    );
+    assert_eq!(
+        c["verdict"]["evidence"]["detail"],
+        json!("0 F6@v1: removable and deleted, not kept"),
+        "7.3's reason for the column, reached by a version never kept; got {c}"
     );
 }
 
