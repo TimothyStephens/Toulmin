@@ -175,7 +175,10 @@ fixture so the view has something to show.
   kept one whose object is gone beside another cited version, is not
   named, and, when no version is named, the text says `tm claim check`
   runs the check again. A `cells` citation's evidence check is
-  `not checkable` as well. When the file differs from the cited version,
+  `not checkable` as well, except of a kept version whose object is
+  missing from the record: its key test needs the table, so the check is
+  refused with `E3203` and records nothing, as it is for a `page`
+  citation of that version. When the file differs from the cited version,
   the `evidence moved` flag follows the next `tm status` scan, not the
   operation that found the difference, unless that scan labels the new
   version `metadata only` (the same table by key, as after re-sorting a

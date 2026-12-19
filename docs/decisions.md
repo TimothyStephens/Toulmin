@@ -2899,3 +2899,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** Re-audit addendum 2's punch list, item 6, pre-ruled: make the message true of each case it covers.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-19 P8 (p8-prep) punch list item 7: the claims guide says a `cells` citation of a kept version whose object is gone is refused, not `not checkable`
+
+**What.** Docs only. `docs/user/claims.md`'s verdict bullet said "A `cells` citation's evidence check is `not checkable` as well" after a list that names "a kept object missing from the record". For that version, with its file missing or differing, the `cells` cell of 7.3 is a pinned test (the kept column, or "disk differs" with the bytes kept; `evidence_exists.rs`, `Base::Check`), `pinned_test` needs the table, `cited_table` finds no bytes, and the check is refused with `E3203` (`claim_check.rs`, `ops::bytes_missing`), recording nothing; a `page` citation takes the same path. The sentence now states the exception, after item 6's ruling, which kept the refusal and made its message true.
+
+**Why.** Re-audit addendum 3's punch list, item 7.
