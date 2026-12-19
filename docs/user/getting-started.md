@@ -365,9 +365,11 @@ tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
 
-A version that is not kept, because no claim cites it yet or because the
-owner kept only its fingerprint, lives only in your working copy. Edit
-the file and every assertion checked over that version goes
+A version that is not kept is held nowhere outside your working copy: no
+claim cites it yet; the owner kept only its fingerprint; it is a
+directory version, which is never kept; or the claims citing it were
+added, superseded, or revised while the file differed from it or was
+missing. Edit the file and every assertion checked over that version goes
 `not checkable`, since nothing holds the table the check ran over, and a
 `cells` or `page` citation of it goes `not checkable` in the evidence
 check too; the next `tm status` records the edit as a new version (for a

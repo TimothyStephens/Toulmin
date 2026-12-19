@@ -2919,3 +2919,9 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** Re-audit addendum 4's item 9 and addendum 5's item 14, ruled by the owner for this branch.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-19 P8 (p8-prep) punch list item 10: getting-started names the four ways a version stays unkept
+
+**What.** Docs only. `docs/user/getting-started.md` section 8 gave two reasons a version is not kept (no claim cites it yet; the owner kept only its fingerprint); `docs/user/claims.md` names two more, and the code bears out all four: `plan_cited_keeps` (`ops/file_attrs.rs`) skips a fingerprint-only version (no upgrade, 5.6), a directory version (item 74, D3), and a version whose bytes are not on disk matching it at the add, supersede, or update-text (R4, and a missing file, B4). The sentence lists the four and says the version is held nowhere outside the working copy, which is true also where the working copy no longer holds it.
+
+**Why.** Re-audit addendum 4's punch list, item 10: a stale paraphrase.
