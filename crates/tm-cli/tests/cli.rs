@@ -652,6 +652,152 @@ fn a_re_sorted_fingerprint_only_table_is_content_changed_and_flags_the_citing_cl
     );
 }
 
+/// The names of the flags `tm claim show REF --json` lists.
+fn claim_flag_names(p: &Project, claim_ref: &str) -> Vec<String> {
+    let show = p.json(&["claim", "show", claim_ref]);
+    show["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The names of the flags in the `claims.show` entry of a claim page's
+/// `tm-data`, from a fresh export into `out`.
+fn page_flag_names(p: &Project, out: &Path, claim_ref: &str) -> Vec<String> {
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join(format!("claims/{claim_ref}.html"))).unwrap();
+    let entries = tm_data(&page);
+    let show = entries
+        .iter()
+        .find(|e| e["query"] == "claims.show")
+        .expect("the claims.show call is embedded");
+    show["result"]["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The owner's decision of 2026-12-18 (5.6's clearing action "restoring
+/// the bytes"; `read/flags.rs`, `stands_for`): an edit recorded by
+/// `tm status` makes the claim citing F1@v1 read `evidence moved` (a newer
+/// version exists); the original bytes put back are recorded by the next
+/// `tm status` as a version with F1@v1's fingerprint, and the flag is gone
+/// from `tm status --flags`, `tm claim show --json`, and the claim page's
+/// `tm-data`; a second edit raises it again.
+#[test]
+fn restoring_the_cited_bytes_clears_evidence_moved_and_a_second_edit_raises_it_again() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "Differential expression, cold stress",
+        "--description",
+        "Per-gene log2 fold change, adjusted p-value, and base mean",
+    ]);
+    p.ok(&["report", "add", "report.md"]);
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The table lists twelve genes",
+        "--cited",
+        "F1@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C1", "{added}");
+    let moved_flag = "evidence moved".to_owned();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    assert!(original.contains("G10\t-2.40"), "the fixture's G10 row");
+
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "looked for the edit versioned as F1@v2; got {v}"
+    );
+    let flags = p.json(&["status", "--flags", "--name", "evidence moved"]);
+    assert!(
+        flags
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["subject"] == "C1"
+                && f["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.starts_with("newer version exists"))),
+        "looked for evidence moved on C1, reason newer version exists; got {flags}"
+    );
+
+    std::fs::write(p.repo.join("de.tsv"), &original).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v3"]),
+        "looked for the restored bytes versioned as F1@v3; got {v}"
+    );
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v3")["fingerprint"],
+        version_entry(&p, "F1", "F1@v1")["fingerprint"],
+        "F1@v3 holds F1@v1's bytes"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        !moved.contains(&"C1".to_owned()),
+        "looked for no evidence moved on C1 in tm status --flags once the bytes are back; got {moved:?}"
+    );
+    let names = claim_flag_names(&p, "C1");
+    assert!(
+        !names.contains(&moved_flag),
+        "looked for no evidence moved in tm claim show C1 --json; got {names:?}"
+    );
+    let names = page_flag_names(&p, &p.tmp.path().join("restored"), "C1");
+    assert!(
+        !names.contains(&moved_flag),
+        "looked for no evidence moved in the claims.show entry of C1's page; got {names:?}"
+    );
+
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.60"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v4"]),
+        "looked for the second edit versioned as F1@v4; got {v}"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        moved.contains(&"C1".to_owned()),
+        "looked for evidence moved on C1 again after the second edit; got {moved:?}"
+    );
+    let names = claim_flag_names(&p, "C1");
+    assert!(
+        names.contains(&moved_flag),
+        "looked for evidence moved in tm claim show C1 --json after the second edit; got {names:?}"
+    );
+    let names = page_flag_names(&p, &p.tmp.path().join("edited-again"), "C1");
+    assert!(
+        names.contains(&moved_flag),
+        "looked for evidence moved in C1's page after the second edit; got {names:?}"
+    );
+}
+
 /// Item 48 (a) on the hand-edit path: a cache file of another schema under
 /// the previous version is a miss, re-parsed from the kept bytes and
 /// rewritten, never an `E3102` or a Parquet error out of `tm status`; the

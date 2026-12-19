@@ -375,13 +375,16 @@ file above `hashing.inline_threshold`, plain `tm status` lists it as
 possibly changed (unconfirmed), and `tm status --hash` records the
 version), and from then the claims citing the old one carry the
 `evidence moved` flag (a newer version exists) until you supersede them
-with ones citing the new version or retract them (unless the file is a
-`.gz` or `.bgz` whose decompressed content is unchanged: that version is
-`metadata only`, decided from the recorded decompressed fingerprint and
-never from the parse cache, and flags nothing). Restoring the bytes
-brings the assertion check back at the next `tm claim check` but not the
-flag, since the edit's version is still newer than the cited one. Delete
-the file and every assertion checked over it goes `not checkable`, every
+with ones citing the new version, retract them, or put the old bytes
+back and a scan records them (unless the file is a `.gz` or `.bgz` whose
+decompressed content is unchanged: that version is `metadata only`,
+decided from the recorded decompressed fingerprint and never from the
+parse cache, and flags nothing). Restoring the bytes brings the
+assertion check back at the next `tm claim check`; the scan that records
+them (`tm status`, or `tm status --hash` above the threshold) records a
+version with the cited version's fingerprint, and the next version after
+it that is not `metadata only` raises the flag again. Delete the file
+and every assertion checked over it goes `not checkable`, every
 citation of it goes `not checkable` in the evidence check, and
 `tm status` lists the file as missing (`expected-missing` when the file
 is marked removable). A kept version keeps both checks running whatever

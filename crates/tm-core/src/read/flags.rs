@@ -245,20 +245,35 @@ fn equals_previous(label: Option<&str>) -> bool {
 }
 
 /// What a pinned version stands for under 5.6's `evidence moved` row: its
-/// own fingerprint and those of the later versions labeled `metadata_only`
-/// or `carried_forward` up to the first that is not, which is the newer
-/// version when one exists.
+/// own fingerprint and those of the versions labeled `metadata_only` or
+/// `carried_forward` that follow the last version holding the pinned
+/// fingerprint, up to the first that is not, which is the newer version
+/// when one exists. A later version with the pinned fingerprint is the
+/// pinned bytes restored, so the walk starts again from it (5.6's clearing
+/// action "restoring the bytes"; owner decision, 2026-12-18).
 fn stands_for(
     versions: &[VersionRow],
     pinned: &VersionHandle,
 ) -> (Vec<EventId>, Option<VersionHandle>) {
-    let mut fingerprints = Vec::new();
-    let mut newer = None;
-    for vr in versions
+    let later: Vec<&VersionRow> = versions
         .iter()
         .filter(|r| r.handle.version >= pinned.version)
-    {
-        if vr.handle.version == pinned.version || equals_previous(vr.content_label.as_deref()) {
+        .collect();
+    let Some(pinned_fp) = later
+        .iter()
+        .find(|r| r.handle.version == pinned.version)
+        .map(|r| r.fingerprint.clone())
+    else {
+        return (Vec::new(), None);
+    };
+    let restored = later
+        .iter()
+        .rposition(|r| r.fingerprint == pinned_fp)
+        .unwrap_or(0);
+    let mut fingerprints = vec![pinned_fp];
+    let mut newer = None;
+    for vr in &later[restored + 1..] {
+        if equals_previous(vr.content_label.as_deref()) {
             fingerprints.push(vr.fingerprint.clone());
         } else {
             newer = Some(vr.handle);
@@ -272,7 +287,9 @@ fn stands_for(
 /// or whose file on disk differs from the pinned fingerprint. A version
 /// labeled `metadata_only` or `carried_forward` is the version it equals
 /// (5.6): it is not a newer version, and disk holding its bytes is disk
-/// holding the pinned version.
+/// holding the pinned version. A version recorded with the pinned
+/// fingerprint after a newer one is the pinned bytes back, and clears the
+/// first reason ([`stands_for`]).
 fn evidence_moved(tx: &mut IndexTx<'_>, claims: &[ClaimRow], out: &mut Vec<Flag>) -> Result<()> {
     for row in claims {
         if row.state.is_final() {
@@ -564,5 +581,51 @@ mod tests {
         let (fps, newer) = stands_for(&versions, &v(3));
         assert_eq!(fps.len(), 2);
         assert_eq!(newer, None);
+    }
+
+    /// The owner's decision of 2026-12-18 (5.6's "restoring the bytes"):
+    /// for a claim pinned to F1@v1, a later version with F1@v1's
+    /// fingerprint is its bytes back, and a `metadata_only` successor of
+    /// that version stands for F1@v1 as before, so no newer version exists
+    /// and neither version's fingerprint on disk is a difference; the next
+    /// version that is not `metadata_only` is newer again.
+    #[test]
+    fn a_metadata_only_successor_of_the_restored_bytes_raises_no_newer_version() {
+        let fp = |n: u64| EventId::parse(&format!("sha256:{n:064x}")).unwrap();
+        let row = |n: u64, bytes: u64, label: Option<&str>| VersionRow {
+            handle: VersionHandle::parse(&format!("F1@v{n}")).unwrap(),
+            fingerprint: fp(bytes),
+            origin_kind: "registered".into(),
+            origin_run: None,
+            content_label: label.map(str::to_owned),
+            size: 0,
+            kept_object: None,
+            fingerprint_only: false,
+            decompressed_fingerprint: None,
+            event_id: "e".into(),
+        };
+        let v = |n| VersionHandle::parse(&format!("F1@v{n}")).unwrap();
+        // v2 an edit; v3 the bytes of v1 put back; v4 a re-sort of v3.
+        let mut versions = vec![
+            row(1, 1, None),
+            row(2, 2, Some("content_changed")),
+            row(3, 1, Some("content_changed")),
+            row(4, 4, Some("metadata_only")),
+        ];
+        let (fps, newer) = stands_for(&versions[..2], &v(1));
+        assert_eq!(newer, Some(v(2)), "before the restore: {fps:?}");
+        let (fps, newer) = stands_for(&versions, &v(1));
+        assert_eq!(
+            newer, None,
+            "the restored bytes and their metadata_only successor: {fps:?}"
+        );
+        assert_eq!(fps, vec![fp(1), fp(4)]);
+        // A second edit after the re-sort: a newer version again.
+        versions.push(row(5, 5, Some("content_changed")));
+        let (_, newer) = stands_for(&versions, &v(1));
+        assert_eq!(newer, Some(v(5)));
+        // The edit's own version gains nothing from v1's bytes coming back.
+        let (_, newer) = stands_for(&versions, &v(2));
+        assert_eq!(newer, Some(v(3)));
     }
 }

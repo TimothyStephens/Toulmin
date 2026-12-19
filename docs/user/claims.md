@@ -188,8 +188,12 @@ fixture so the view has something to show.
   as a new version that is not `metadata only` (above the threshold,
   `tm status --hash` does), the flag says a newer version exists:
   superseding the claim with one citing the new version clears it, as does
-  retracting the claim; restoring the bytes does not, though with the
-  bytes back `tm claim check` runs the assertion again.
+  retracting the claim, and so does putting the cited version's bytes
+  back, once a scan records them (`tm status`, or `tm status --hash` above
+  the threshold) as one more version with the cited version's
+  fingerprint: from then the flag reads only the versions recorded after
+  that one, and the next that is not `metadata only` raises it again.
+  With the bytes back, `tm claim check` runs the assertion again.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's
