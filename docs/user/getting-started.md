@@ -374,7 +374,7 @@ missing. Edit the file and every assertion checked over that version goes
 `cells` or `page` citation of it goes `not checkable` in the evidence
 check too; the next `tm status` records the edit as a new version (for a
 file above `hashing.inline_threshold`, plain `tm status` lists it as
-possibly changed (unconfirmed), and `tm status --hash` records the
+`possibly changed (unconfirmed)`, and `tm status --hash` records the
 version), and from then the claims citing the old one carry the
 `evidence moved` flag (a newer version exists) until you supersede them
 with ones citing the new version, retract them, or put the old bytes
