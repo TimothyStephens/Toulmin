@@ -2943,3 +2943,9 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **What.** Docs only, as the owner ruled: no code change in gate A. `tm file hash F --again` records an edit as a new version at any size (`ops/file_hash.rs`; no stat test, no threshold) and passes no tables to `equivalence`, so it labels `metadata only` only on the third equivalence, a `.gz` or `.bgz` whose decompressed fingerprint is unchanged (`tm_files::version::equivalence`), and a re-sorted kept table is `content changed`, raising `evidence moved` on the claims citing the earlier version (`stands_for`), where `tm status` labels the same edit `metadata only` from the earlier version's kept bytes (`hand_edit`). `docs/user/getting-started.md` section 7 now says the `metadata only` label of a re-sort is the `tm status` that records it, and that `tm file hash F1 --again` labels a re-sort `content changed`; `docs/user/claims.md`'s verdict bullet says the same beside the scan that records the changed file. Runbook section 6 gains a row for a later gate: decide whether item 45 (three equivalences for every next version) or 5.6 (which names `tm status`) governs `file.hash --again`.
 
 **Why.** Re-audit addendum 5's punch list, item 13, as ruled: the direction is conservative (a flag raised, never hidden).
+
+## 2026-12-19 P8 (p8-prep) punch list item 16: the runbook row for 5.6's clearing column takes the section's cell style
+
+**What.** Cosmetic. Runbook section 6's row for 5.6's clearing column ended its first two cells with a period and began its third with a lowercase "the"; no other row of the section does either. The periods are gone and the third cell begins "The owner rules". The text is otherwise unchanged; the row's done note is the Part 1 entry's.
+
+**Why.** Re-audit addendum 5's punch list, item 16.
