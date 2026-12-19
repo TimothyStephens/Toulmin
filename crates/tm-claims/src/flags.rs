@@ -141,7 +141,7 @@ impl Name {
     /// whose stat cache row has no fingerprint, and `--refresh` adds every
     /// other registered file.
     #[must_use]
-    pub fn next(self) -> &'static str {
+    pub fn next_command(self) -> &'static str {
         match self {
             Name::EvidenceMoved => {
                 "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"
@@ -235,22 +235,22 @@ mod tests {
     fn gate_a_next_names_no_later_gate_command() {
         for n in Name::ALL.iter().filter(|n| n.gate_a() != GateA::NotListed) {
             assert!(
-                !n.next().contains("tm claim accept")
-                    && !n.next().contains("rerun")
-                    && !n.next().contains("tm run"),
+                !n.next_command().contains("tm claim accept")
+                    && !n.next_command().contains("rerun")
+                    && !n.next_command().contains("tm run"),
                 "{}: {}",
                 n.as_str(),
-                n.next()
+                n.next_command()
             );
         }
         assert!(
             Name::PossiblyChangedUnconfirmed
-                .next()
+                .next_command()
                 .starts_with("`tm status --hash`")
         );
         assert!(
             Name::EvidenceMoved
-                .next()
+                .next_command()
                 .starts_with("Restoring the cited bytes")
         );
         assert_eq!(
@@ -258,7 +258,7 @@ mod tests {
             "`tm claim accept`, a rerun, or restoring the bytes"
         );
         assert_eq!(
-            Name::TextDrifted.next(),
+            Name::TextDrifted.next_command(),
             Name::TextDrifted.clearing_action()
         );
     }

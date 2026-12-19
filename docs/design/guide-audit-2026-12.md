@@ -5,7 +5,7 @@ what the owner reads during gate A acceptance. Scope: every sentence of
 `docs/user/getting-started.md` and `docs/user/claims.md`, `README.md`, and
 every text the CLI prints that tells the owner what to do next: the flag
 table's next commands for the names gate A raises (`tm-claims/src/flags.rs`,
-`Name::next`), the line `tm claim add`, `supersede`, and `update-text`
+`Name::next_command`), the line `tm claim add`, `supersede`, and `update-text`
 print on standard error, and the ways on in gate A error messages that
 name a command.
 
@@ -171,7 +171,7 @@ inserted a sentence before it.
 | `docs/user/claims.md:196` | `tm file hash --again` labels a re-sort `content changed` | true | `file_hash.rs` | 2299060 (item 13) |
 | `docs/user/claims.md:200` | Newer version exists; cleared by supersede, retract, or the cited bytes back once scanned | true | `stands_for`; `is_final` | 0f5e6ba (Part 1) |
 | `docs/user/claims.md:210` | Step tables capped, final step emphasized, `tm claim evidence --json` | true | 11.20; `view/pages.rs`; `claims_evidence` | - |
-| `docs/user/claims.md:216` | Flags with their next | true | `Flag::next` (`Name::next`) | - |
+| `docs/user/claims.md:216` | Flags with their next | true | `Flag::next` (`Name::next_command`) | - |
 | `docs/user/claims.md:217` | Citing rows; not applicable after `group` | true | `claims_citing_rows` (`applies`) | - |
 | `docs/user/claims.md:221` | The tree is the registered input in gate A | true | `files.lineage` (one node) | - |
 | `docs/user/claims.md:223` | History lists the events in order | true | `claims_history` | - |
