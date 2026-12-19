@@ -3000,3 +3000,9 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** Part 3 of the p8-prep brief: the ways on in gate A error messages that name a command.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-19 P8 (p8-prep) guide audit: the audit table, `docs/design/guide-audit-2026-12.md`
+
+**What.** The audit of Part 3, as a table: each statement of the two guides and the README, and each CLI text that tells the owner what to do next (the flag table's next commands for the names gate A raises, the standard-error line of `tm claim add`, `supersede`, and `update-text`, and the ways on in gate A error messages that name a command), with its location, its verdict (true, false, or unbacked), the code that decides it, and the commit that fixed it. Counts: 111 true, 18 false fixed, 7 unbacked fixed, none removed, one false and not fixed: `expected-missing`'s next, "Permanent", while the label is computed from the stat cache and goes when the file is back, which needs the owner's decision on its kind (5.6), stopped under the one-condition rule. The file also records that `fixtures/ACCEPTANCE.md` holds item 82a's checklist and that `docs/decisions/musl-spike.md` exists. Commit 6d94cf5, before this one, rewrapped three getting-started paragraphs the audit's edits left ragged, text unchanged.
+
+**Why.** Part 3 of the p8-prep brief.
