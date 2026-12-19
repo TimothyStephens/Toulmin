@@ -1574,6 +1574,53 @@ fn a_never_kept_version_marked_removable_and_deleted_is_not_checkable_with_its_7
     );
 }
 
+/// Re-audit addendum 2's punch list, item 6: a `cells` citation of a kept
+/// version whose object is gone from the record and whose file no longer
+/// matches is refused by `tm claim check` with `E3203` through the pinned
+/// key test, and the message states the version's own kept state and what
+/// is at its path, each true for it (`ops::bytes_missing`).
+#[test]
+fn the_e3203_of_a_kept_version_whose_object_is_gone_says_so_and_what_is_on_disk() {
+    let p = Project::fixture();
+    let v = version_entry(&p, "F2", "F2@v1");
+    assert_eq!(v["kept"], "bytes", "C7 and C10 kept F2@v1; got {v}");
+    let hex = v["fingerprint"].as_str().unwrap()["sha256:".len()..].to_owned();
+    let object = p
+        .tmp
+        .path()
+        .join("record/objects/sha256")
+        .join(&hex[..2])
+        .join(format!("{}.zst", &hex[2..]));
+    std::fs::remove_file(&object).unwrap();
+    let text = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("samples.tsv"),
+        text.replace("S5\ttreated\t2", "S7\ttreated\t2"),
+    )
+    .unwrap();
+    let (exit, obj) = p.refused(&["claim", "check", "C10"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E3203")),
+        "the pinned key test needs the table and its bytes are gone; got {obj}"
+    );
+    assert!(
+        message.contains("samples.tsv on disk does not hash to")
+            && message.contains("its kept object is not in the record")
+            && !message.contains("not kept"),
+        "looked for the file's state and the kept object, and no \"not kept\" of a kept version; got {message}"
+    );
+    std::fs::remove_file(p.repo.join("samples.tsv")).unwrap();
+    let (_, obj) = p.refused(&["claim", "check", "C10"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("samples.tsv is not on disk")
+            && message.contains("its kept object is not in the record"),
+        "looked for the missing file and the kept object; got {message}"
+    );
+}
+
 /// Register `name`, de.tsv's table with one row more (a file no claim
 /// cites yet, whose bytes differ from every fixture file's: the object
 /// store is content-addressed, 11.21, so a byte-identical copy would share

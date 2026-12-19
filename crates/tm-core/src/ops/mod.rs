@@ -865,15 +865,38 @@ pub fn kept_bytes(env: Env<'_>, row: &VersionRow) -> Option<Bytes> {
         .then(|| Bytes::Kept(row.fingerprint.clone()))
 }
 
-/// The `E3203` of a version whose pinned bytes are unavailable.
+/// The `E3203` of a version whose pinned bytes are unavailable: what is at
+/// its path now and its 6.2 kept state, each as it is for that version (a
+/// version kept with its bytes reaches here only when its object is not
+/// in the record, [`kept_bytes`]; a directory is never read as one file,
+/// [`pinned_bytes`], and never kept, item 74).
 #[must_use]
-pub fn bytes_missing(identity: &Identity, row: &VersionRow) -> Error {
+pub fn bytes_missing(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Error {
+    let abs = env.project.abs(&identity.path);
+    let disk = if abs.is_dir() {
+        format!(
+            "{} is a directory, which is never read as one file",
+            identity.path
+        )
+    } else if abs.exists() {
+        format!(
+            "{} on disk does not hash to {}",
+            identity.path, row.fingerprint
+        )
+    } else {
+        format!("{} is not on disk", identity.path)
+    };
+    let kept = match row.kept() {
+        tm_files::Kept::Bytes => "its kept object is not in the record",
+        tm_files::Kept::FingerprintOnly => "only its fingerprint is kept",
+        tm_files::Kept::No => "its bytes are not kept",
+    };
     Error::Format(
         crate::FormatError::new(
             Code::E3203,
             format!(
-                "the bytes of {} are not available: {} does not match {} and they are not kept",
-                row.handle, identity.path, row.fingerprint
+                "the bytes of {} are not available: {disk}, and {kept}",
+                row.handle
             ),
         )
         .with_subject(row.handle.to_string()),
@@ -886,7 +909,7 @@ pub fn bytes_missing(identity: &Identity, row: &VersionRow) -> Error {
 /// # Errors
 /// `E3203` when neither is available; `Error::Io`.
 pub fn locate_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Result<Bytes> {
-    pinned_bytes(env, identity, row)?.ok_or_else(|| bytes_missing(identity, row))
+    pinned_bytes(env, identity, row)?.ok_or_else(|| bytes_missing(env, identity, row))
 }
 
 /// The bytes at a located place.

@@ -142,7 +142,7 @@ fn cited_table(env: Env<'_>, cv: &Cited) -> Result<(RecordBatch, ParseSpec)> {
     let bytes = cv
         .bytes
         .as_ref()
-        .ok_or_else(|| bytes_missing(&cv.file.identity, &cv.row))?;
+        .ok_or_else(|| bytes_missing(env, &cv.file.identity, &cv.row))?;
     let batch = table_of(env, &cv.file.identity, &cv.row, bytes, &spec, &spec_fp)?;
     Ok((batch, spec))
 }
@@ -171,7 +171,7 @@ fn pinned_test(core: &mut Core, c: &Citation, cv: &Cited) -> Result<bool> {
             let bytes = cv
                 .bytes
                 .as_ref()
-                .ok_or_else(|| bytes_missing(&cv.file.identity, &cv.row))?;
+                .ok_or_else(|| bytes_missing(core.env(), &cv.file.identity, &cv.row))?;
             let path = bytes_file(core.env(), &cv.file.identity, bytes, &scratch)?;
             Ok(tm_files::pdf::page_count(&path)? >= *page)
         }
