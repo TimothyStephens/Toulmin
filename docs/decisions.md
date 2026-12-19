@@ -2957,3 +2957,21 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** The guide audit (`docs/design/guide-audit-2026-12.md`): "every command here is run by the test suite" was unbacked for these two.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `docs/user/getting-started.md`, the false and unbacked statements
+
+**What.** Docs only; every sentence of the guide was read against the code (the table is `docs/design/guide-audit-2026-12.md`). Fixed:
+- The opening said every claim is linked to steps, rows, and "the recorded check that the sentence still holds"; a qualitative claim has no steps, and the checks are evidence exists and the assertion (`claim_check::check`), so it now says so.
+- "Every command below is run ... by the test suite" was false for the section 8 block: `tm file keep F6 --fingerprint-only` right after `tm file keep F6@v1` is refused (`keep_transition`, the latest version already kept), and the test keeps a second file, F7, as its fingerprint only; the block and its sentence now use F7, and the opening says the claim covers the `tm` commands of the code blocks, run with the test's own paths and values.
+- "copies into its record only the files that claims cite": `tm file keep` copies a version no claim cites (`file_attrs::keep`).
+- "The only runtime dependency is `git` on the path": no gate A code runs `git` (`Command::new` is used for the doctor's `uname` and `getconf` and the CLI's own re-exec); `tm init` checks for `.git` (`project_init.rs`, `E2009`). Fixed the same way in `README.md`.
+- "a file without them is refused with `E3002`": the CLI's `--title` and `--description` are required arguments, so leaving one out is a usage error, exit 2; `E3002` is an empty or blank one (`tm-files/src/identity.rs`).
+- "The spec is frozen with the file, so every check reads the table the same way": a second `tm table spec` records a new `file.parse_spec_set`, which replaces the file's `parse_specs` row (`tm-files/src/fold.rs`) that later checks read (`spec_on_chain`).
+- "one such value [1e-300] would set the whole column's scale to 300 places and the next smaller one would be refused": the value itself is refused, `E3102`, since its positional form has more than 38 decimal places (`parse_dec_written` with `DEC_DIGITS`, then "a scale above 38"; `tm-files/src/parse.rs`).
+- The add "keeps the cited version's bytes ... when no earlier claim or `tm file keep` did", and section 8's "copies each cited version's bytes": `plan_cited_keeps` skips a fingerprint-only version, a directory version, and one whose bytes are not on disk; both now point at section 8's list.
+- "A qualitative claim cites a whole file, a page, or a panel ...; a mixed claim cites cells by key and asserts on them without steps": nothing restricts a qualitative claim's citation kinds, and a mixed claim may have steps (`build_content`); both are now said of the fixture's claims.
+- "every step's table with the cited rows highlighted": the page emphasizes rows and columns on the final step only (`view/pages.rs`; 11.20).
+- "an edit that changes only the bytes (a re-sort in place) is labeled `metadata only`": `hand_edit` decides the second equivalence only for a table with a parse spec; and "a cited version is kept when the first claim citing it is added" now points at section 8's exceptions.
+- "The report is written as `audit.json` and `audit.html`": `write_report` names the two files by the report's hash (`audit.rs`).
+
+**Why.** Part 3 of the p8-prep brief: one full audit of what the owner reads during gate A acceptance.

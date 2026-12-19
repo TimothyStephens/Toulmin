@@ -1,18 +1,22 @@
 # Getting started with Toulmin
 
-Toulmin links every claim in a report to the exact evidence behind it: a
-registered file version, the declared query steps applied to it, the rows
-those steps produce, and the recorded check that the sentence still holds.
-This guide walks through one small project, the fixture under
-`fixtures/` in the repository: three tables, a two-page PDF, a PNG with
-two panels, and a report with ten claims. Every command below is run
-against that fixture by the test suite (`crates/tm-cli/tests/cli.rs`) or
-by the smoke script (`scripts/ci/smoke.sh`), so what you read here is what
-the binary does.
+Toulmin links every claim in a report to the exact evidence behind it:
+the registered file versions it cites and, for a claim with steps, the
+declared query steps applied to them and the rows those steps produce;
+and it records the checks it can run, that the cited evidence exists and,
+for a claim with an assertion, that the assertion holds. This guide walks
+through one small project, the fixture under `fixtures/` in the
+repository: three tables, a two-page PDF, a PNG with two panels, and a
+report with ten claims. Every `tm` command in the code blocks below is
+run against that fixture by the test suite (`crates/tm-cli/tests/cli.rs`)
+or by the smoke script (`scripts/ci/smoke.sh`), with paths and values of
+the test's own where a block shows an example path or value, so what you
+read here is what the binary does.
 
 Toulmin runs beside git. Git keeps your code and your report text; Toulmin
 fingerprints your data files, records your claims and their checks, and
-copies into its record only the files that claims cite.
+copies into its record only the file versions that claims cite or that
+you keep with `tm file keep`.
 
 ## Install
 
@@ -23,8 +27,9 @@ cp tm-x86_64-linux-musl ~/bin/tm && chmod +x ~/bin/tm
 tm --version
 ```
 
-Nothing else is installed: no daemon, no database server, no root. The
-only runtime dependency is `git` on the path. A second build,
+Nothing else is installed: no daemon, no database server, no root.
+`tm init` wants a git repository (it refuses a directory without `.git`,
+`E2009`), and `tm` never runs `git` itself. A second build,
 `tm-x86_64-linux-gnu2.17`, is for machines where the static binary cannot
 run; it needs glibc 2.17 or newer and takes `log` and `exp` from the
 host's maths library, so a verdict that depends on them may differ in its
@@ -77,7 +82,8 @@ tm file register figure.png --title "Figure 1 panels" --description "Panels A an
 
 Files get handles in registration order: `F1` is `de.tsv`, `F2` is
 `samples.tsv`, and so on; a version is `F1@v1`. A title and a description
-are required (a file without them is refused with `E3002`). For a large
+are required: leaving out `--title` or `--description` is a usage error
+(exit 2), and an empty or blank one is refused with `E3002`. For a large
 file or directory, register the identity now and hash later, inside a
 batch job if you like, and compare a provider's checksum list (GNU or BSD
 form, MD5 or SHA-256) once; had `counts.tsv` been registered that way:
@@ -106,7 +112,8 @@ tm file panels F5 A B
 
 A table is citable by rows once it has a parse spec: a key that is unique
 in the file, a type per column, and the tokens that mean missing. The spec
-is frozen with the file, so every check reads the table the same way:
+is recorded with the file, and running `tm table spec` again records a new
+one, which later checks read the table under:
 
 ```sh
 tm table spec de.tsv --key gene_id \
@@ -145,9 +152,10 @@ Choose each numeric column's type by what the numbers are.
   decimal that reads back as the same double (an integral double without
   a fraction), and `log`, `log2`, `log10`, `exp`, `mean`, and `median` are
   computed as doubles. Had the fixture's `padj` held real genome-wide
-  p-values (`1e-300`), one such value would set the whole column's scale
-  to 300 places and the next smaller one would be refused; that column is
-  declared `float64`.
+  p-values (`1e-300`), one such value would be refused as a `dec`
+  (`E3102`): written in positional notation it needs 300 decimal places,
+  and a `dec` column's scale is at most 38; that column is declared
+  `float64`.
 
 The rule of thumb: counts, fold changes read off a table at two places,
 and identifiers are `dec` or `int`; p-values and other quantities that
@@ -176,9 +184,10 @@ tm claim add --report report.md --ref C1 \
 ```
 
 The command writes the claim into the record, keeps the cited version's
-bytes in the same batch when no earlier claim or `tm file keep` did (an
-owner's claim is promoted on arrival, and the first promotion citing a
-version keeps it; section 8), runs both checks (the evidence exists; the
+bytes in the same batch when no earlier claim or `tm file keep` did and
+it can (an owner's claim is promoted on arrival, and the first promotion
+citing a version keeps it; section 8 names the versions it cannot keep),
+runs both checks (the evidence exists; the
 assertion holds), and prints the verdict with the row count after each
 step:
 
@@ -193,9 +202,9 @@ step 3: take -> 5 rows (Take the first 5 rows ...)
 flag `promoted, not reviewed` on claim C1: ...
 ```
 
-A qualitative claim cites a whole file, a page, or a panel and has no
-steps and no assertion; a mixed claim cites cells by key and asserts on
-them without steps:
+A qualitative claim has no steps and no assertion; the fixture's cite a
+whole file, a page, and a panel. The fixture's mixed claim cites cells by
+key and asserts on them without steps:
 
 ```sh
 tm claim add --report report.md --ref C7 \
@@ -292,7 +301,8 @@ tm view --out review/
 ```
 
 Open `review/index.html`. Each claim page shows the sentence, every step's
-table with the cited rows highlighted, the assertion and its verdict, the
+table (the cited rows highlighted in the final step), the assertion and
+its verdict, the
 flags, the reviews, the other claims citing the same rows, and the
 analysis tree. Each page embeds the data it was built from in a
 `tm-data` block, the same JSON `tm ... --json` prints.
@@ -322,10 +332,11 @@ tm audit --out reports/
 A changed byte in a segment, a removed line, a changed kept file, or a
 table edited by hand is reported by name (and the command exits 4 when
 the chain's integrity failed). A cited version is kept when the first
-claim citing it is added (section 8), so a table edited or deleted by
-hand afterwards leaves every check running over the kept bytes, and an
-edit that changes only the bytes (a re-sort in place) is labeled
-`metadata only` by the `tm status` that records it and flags no claim.
+claim citing it is added (section 8 names the exceptions), so a table
+edited or deleted by hand afterwards leaves every check running over the
+kept bytes, and an edit to a table with a parse spec that changes only
+the bytes (a re-sort in place) is labeled `metadata only` by the
+`tm status` that records it and flags no claim.
 `tm file hash F1 --again` records an edit too, at any size, but labels
 it `metadata only` only for a `.gz` or `.bgz` whose decompressed content
 is unchanged, so a re-sort it records is `content changed` and the
@@ -337,33 +348,37 @@ checked over it to `not checkable`, since the audit never takes a verdict
 from the parse cache alone. With the bytes available, the audit
 parses each cited table from them, compares the result with the parse
 cache, and reports a cache that differs under `E3402` after rewriting
-it. The report is written as `audit.json` and `audit.html` under the
-record's `audit/` directory, or under `DIR/audit/` with `--out`.
+it. The report is written as two files named by its hash,
+`<hash>.json` and `<hash>.html`, under the record's `audit/` directory,
+or under `DIR/audit/` with `--out`.
 
 ## 8. Keeping files, settings, and the lock
 
 The first claim citing a version keeps it: `tm claim add` (and
 `tm claim supersede`, and `tm claim update-text`, which keeps a cited
 version an earlier add could not because the file differed or was
-missing, once the file is back) copies each cited version's bytes into
-the record, compressed and content-addressed, in the claim's own batch,
-the way a promotion does. Above `keep.warn_mib` (1024 MiB by default)
-the command asks before copying, as `tm file keep` does; a decline, or
-no answer (standard input ended), refuses the add with `E3204` and
-records nothing: answer `y` (a `y` line on standard input confirms,
-terminal or not), keep the version as its fingerprint only first, or
-raise `keep.warn_mib`. When the copy would pass `keep.budget_mib` the
-add is refused with `E3202`, and the message names the two ways on: keep
-the version as its fingerprint only first, or raise the budget. You can
-also keep a version before any claim cites it, or keep its fingerprint
-only; a fingerprint-only version stays so (no later add upgrades it, and
-the claims citing it carry `evidence not kept`). `F6` below is a file
-registered after the claims of section 4: every version those claims
-cite is already kept, and keeping it again is refused.
+missing, once the file is back) copies the bytes of each cited version
+not yet kept into the record, compressed and content-addressed, in the
+claim's own batch, the way a promotion does, except for the versions
+listed below that it cannot keep. Above `keep.warn_mib` (1024 MiB by
+default) the command asks before copying, as `tm file keep` does; a
+decline, or no answer (standard input ended), refuses the add with
+`E3204` and records nothing: answer `y` (a `y` line on standard input
+confirms, terminal or not), keep the version as its fingerprint only
+first, or raise `keep.warn_mib`. When the copy would pass
+`keep.budget_mib` the add is refused with `E3202`, and the message names
+the two ways on: keep the version as its fingerprint only first, or
+raise the budget. You can also keep a version before any claim cites it,
+or keep its fingerprint only; a fingerprint-only version stays so (no
+later add upgrades it, and the claims citing it carry
+`evidence not kept`). `F6` and `F7` below are files registered after the
+claims of section 4 (every version those claims cite is already kept,
+and keeping one again is refused): `F6@v1` is kept with its bytes, and
+`F7` as its fingerprint only.
 
 ```sh
 tm file keep F6@v1
-tm file keep F6 --fingerprint-only
+tm file keep F7 --fingerprint-only
 tm settings set keep.budget_mib 4096
 tm file removable F3
 tm file rename F3 raw_counts.tsv
