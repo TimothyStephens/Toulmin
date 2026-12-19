@@ -136,12 +136,18 @@ impl Name {
     /// `evidence moved`: 5.6's `tm claim accept` and rerun arrive with
     /// later gates; the cited bytes put back clear it once a scan records
     /// them, and a supersede or a retract makes the claim final, which the
-    /// flag skips.
+    /// flag skips. `possibly changed (unconfirmed)`: 5.6's next `tm run`
+    /// arrives with gate C; `tm status --hash` hashes the unconfirmed file,
+    /// whose stat cache row has no fingerprint, and `--refresh` adds every
+    /// other registered file.
     #[must_use]
     pub fn next(self) -> &'static str {
         match self {
             Name::EvidenceMoved => {
                 "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"
+            }
+            Name::PossiblyChangedUnconfirmed => {
+                "`tm status --hash`, or `tm status --refresh --hash`, which hashes every registered file again"
             }
             n => n.clearing_action(),
         }
@@ -221,19 +227,27 @@ mod tests {
         assert_eq!(Name::ALL.len(), 42);
     }
 
-    /// Gate A's next command for `evidence moved` names neither 5.6's
-    /// `tm claim accept` nor a rerun, which are later gates' (owner
-    /// ruling, 2026-12-19); `text drifted` carries 5.6's clearing action.
+    /// Gate A's next command names neither 5.6's `tm claim accept`, a
+    /// rerun, nor `tm run`, which are later gates' (owner ruling,
+    /// 2026-12-19; punch list item 11); `text drifted` carries 5.6's
+    /// clearing action.
     #[test]
     fn gate_a_next_names_no_later_gate_command() {
         for n in Name::ALL.iter().filter(|n| n.gate_a() != GateA::NotListed) {
             assert!(
-                !n.next().contains("tm claim accept") && !n.next().contains("rerun"),
+                !n.next().contains("tm claim accept")
+                    && !n.next().contains("rerun")
+                    && !n.next().contains("tm run"),
                 "{}: {}",
                 n.as_str(),
                 n.next()
             );
         }
+        assert!(
+            Name::PossiblyChangedUnconfirmed
+                .next()
+                .starts_with("`tm status --hash`")
+        );
         assert!(
             Name::EvidenceMoved
                 .next()
