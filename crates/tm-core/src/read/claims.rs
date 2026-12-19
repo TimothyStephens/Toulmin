@@ -833,9 +833,9 @@ fn shown_unavailable(
 /// the re-check; a version never kept wants its bytes back, and
 /// `tm file keep` is named as what then keeps them, except a directory
 /// version, which is put back at its path (`tm file keep` is refused for
-/// one, item 74). A version the body does
-/// not show, or with no entry among `shows`, is named in no clause; with
-/// no clause at all the text says `tm claim check` runs the check again.
+/// one, item 74). A version the body does not show, or with no entry
+/// among `shows`, is named in no clause; with no clause at all the text
+/// says `tm claim check` runs the check again.
 #[must_use]
 pub fn bytes_unavailable_reason(
     body: &serde_json::Map<String, Value>,

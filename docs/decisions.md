@@ -2885,3 +2885,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **What.** Doc comment and runbook. `shown_unavailable`'s doc comment gave "its evidence holds" as why a kept version whose object is gone is not shown; that is true of a whole-file citation (7.3's kept column, `evidence_exists.rs`), while a panel citation runs its label test and a `cells` or `page` citation's check is refused with `E3203` through `pinned_test` and records nothing (`claim_check.rs`). The comment, rewritten with item 2's edit as the addendum asks, now says each; runbook section 6's row, which said the cases "have their evidence hold", says the same.
 
 **Why.** Re-audit addendum 3's punch list, item 8.
+
+## 2026-12-19 P8 (p8-prep) punch list item 5: formatting
+
+**What.** Cosmetic, the text unchanged word for word. The paragraph of `docs/user/getting-started.md` section 8 that held a 115-character and a 99-character line (the reviewer's `:350` and `:352`) is rewrapped to 72 columns; the 42-character doc-comment line of `bytes_unavailable_reason` (`read/claims.rs`, the reviewer's `:832`) and the two lines after it are rewrapped.
+
+**Why.** Re-audit addendum 2's punch list, item 5.
