@@ -2859,3 +2859,9 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 **Why.** The owner's decision of 2026-12-18. The alternative the runbook row offered, dropping "restoring the bytes" from 5.6's column and the flag table's next, was not taken.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-19 P8 (p8-prep) the `evidence moved` flag's next names only what gate A can do
+
+**What.** The `next` every flag carries (section 10's `flags.list`, the CLI's `(next: ...)`, the static view's flag lists) was 5.6's clearing column verbatim (`Name::clearing_action`), which for `evidence moved` names `tm claim accept` and a rerun, neither built in gate A. `tm_claims::flags::Name::next` now gives the next command: 5.6's clearing action, except for `evidence moved`, whose gate A next is "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"; `read/flags.rs` builds every flag's `next` from it. `clearing_action` stays 5.6's column, kept for the later gates. The text is computed at read time and stored nowhere (the Claims fold's `flags` rows hold no next), so it varies by gate with the code and no stored value. Each clause was read: the scan records the restored bytes as a version with the cited fingerprint, which clears the reason (`stands_for`, the entry above); `tm status` hashes a stat-changed file at or below `hashing.inline_threshold` and `tm status --hash` above it (`needs_rehash::decide`, `ops/status.rs` `look`); a supersede or a retract makes the claim final, which `evidence_moved` skips (`is_final`). Test: `gate_a_next_names_no_later_gate_command` (`tm-claims`). Runbook section 6's row says so.
+
+**Why.** The owner's brief of 2026-12-19: in gate A the next names only what gate A can do. 5.6's column was not edited: it is the clearing action across the gates, and `tm claim accept` arrives in a later one.

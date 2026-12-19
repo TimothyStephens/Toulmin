@@ -129,6 +129,23 @@ impl Name {
     pub fn parse(s: &str) -> Option<Name> {
         Name::ALL.iter().copied().find(|n| n.as_str() == s)
     }
+
+    /// The next command a flag carries (section 10's `flags.list`): 5.6's
+    /// clearing action, except where that names a command or an event
+    /// gate A does not have, where it names only what gate A can do.
+    /// `evidence moved`: 5.6's `tm claim accept` and rerun arrive with
+    /// later gates; the cited bytes put back clear it once a scan records
+    /// them, and a supersede or a retract makes the claim final, which the
+    /// flag skips.
+    #[must_use]
+    pub fn next(self) -> &'static str {
+        match self {
+            Name::EvidenceMoved => {
+                "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"
+            }
+            n => n.clearing_action(),
+        }
+    }
 }
 
 /// `flags.subject_kind` for a claim (item 70).
@@ -202,6 +219,34 @@ mod tests {
             assert_eq!(Name::parse(n.as_str()), Some(*n));
         }
         assert_eq!(Name::ALL.len(), 42);
+    }
+
+    /// Gate A's next command for `evidence moved` names neither 5.6's
+    /// `tm claim accept` nor a rerun, which are later gates' (owner
+    /// ruling, 2026-12-19); `text drifted` carries 5.6's clearing action.
+    #[test]
+    fn gate_a_next_names_no_later_gate_command() {
+        for n in Name::ALL.iter().filter(|n| n.gate_a() != GateA::NotListed) {
+            assert!(
+                !n.next().contains("tm claim accept") && !n.next().contains("rerun"),
+                "{}: {}",
+                n.as_str(),
+                n.next()
+            );
+        }
+        assert!(
+            Name::EvidenceMoved
+                .next()
+                .starts_with("Restoring the cited bytes")
+        );
+        assert_eq!(
+            Name::EvidenceMoved.clearing_action(),
+            "`tm claim accept`, a rerun, or restoring the bytes"
+        );
+        assert_eq!(
+            Name::TextDrifted.next(),
+            Name::TextDrifted.clearing_action()
+        );
     }
 
     #[test]

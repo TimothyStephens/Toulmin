@@ -37,7 +37,7 @@ fn flag(
         subject_kind: subject_kind.to_owned(),
         subject: subject.into(),
         reason: reason.into(),
-        next: name.clearing_action().to_owned(),
+        next: name.next().to_owned(),
     }
 }
 
