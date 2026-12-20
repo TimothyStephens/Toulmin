@@ -340,31 +340,37 @@ tm audit --since LAST
 tm audit --out reports/
 ```
 
-A changed byte in a segment, a removed line, a changed kept file, or a
-table edited by hand is reported by name (and the command exits 4 when
-the chain's integrity failed). A cited version is kept when the first
-claim citing it is added (section 8 names the exceptions), so a table
-edited or deleted by hand afterwards leaves every check running over the
-kept bytes, and an edit to a table with a parse spec that changes only
-the bytes (a re-sort in place), made while the version before it has
-kept bytes, is labeled `metadata only` by the `tm status` that records
-it and flags no claim; a second re-sort, or one after the cited bytes
-were put back, follows a version `tm status` recorded, which is not kept
-unless a claim or `tm file keep` kept it, so it is `content changed` and
-the claims citing the earlier version carry `evidence moved`.
-`tm file hash F1 --again` records an edit too, at any size, but labels
-it `metadata only` only for a `.gz` or `.bgz` whose decompressed content
-is unchanged, so a re-sort it records is `content changed` and the
-claims citing the earlier version carry `evidence moved`. A version the
-owner kept as its fingerprint only (`tm file keep F2 --fingerprint-only`
-before the claim) has no kept bytes: editing or deleting its file moves
-every assertion checked over it to `not checkable`, since the audit
-never takes a verdict from the parse cache alone. With the bytes
-available, the audit parses each cited table from them, compares the
-result with the parse cache, and reports a cache that differs under
-`E3402` after rewriting it. The report is written as two files named by
-its hash, `<hash>.json` and `<hash>.html`, under the record's `audit/`
-directory, or under `DIR/audit/` with `--out`.
+A changed byte in a segment, a removed line, or a changed kept file is
+reported by name (and the command exits 4 when the chain's integrity
+failed), and so is a table edited by hand that no `tm status` has
+recorded yet. Once `tm status` has recorded the edit it is a new
+version: the audit compares the disk with that version and reports
+nothing, and the edit shows in `tm file versions` and as
+`evidence moved` on the claims citing the earlier version (on none when
+the new version is `metadata only` or no claim cites the earlier
+version). A cited version is kept when the first claim citing it is
+added (section 8 names the exceptions), so a table edited or deleted by
+hand afterwards leaves every check running over the kept bytes, and an
+edit to a table with a parse spec that changes only the bytes (a re-sort
+in place), made while the version before it has kept bytes, is labeled
+`metadata only` by the `tm status` that records it and flags no claim; a
+second re-sort, or one after the cited bytes were put back, follows a
+version `tm status` recorded, which is not kept unless a claim or
+`tm file keep` kept it, so it is `content changed` and the claims citing
+the earlier version carry `evidence moved`. `tm file hash F1 --again`
+records an edit too, at any size, but labels it `metadata only` only for
+a `.gz` or `.bgz` whose decompressed content is unchanged, so a re-sort
+it records is `content changed` and the claims citing the earlier
+version carry `evidence moved`. A version the owner kept as its
+fingerprint only (`tm file keep F2 --fingerprint-only` before the claim)
+has no kept bytes: editing or deleting its file moves every assertion
+checked over it to `not checkable`, since the audit never takes a
+verdict from the parse cache alone. With the bytes available, the audit
+parses each cited table from them, compares the result with the parse
+cache, and reports a cache that differs under `E3402` after rewriting
+it. The report is written as two files named by its hash, `<hash>.json`
+and `<hash>.html`, under the record's `audit/` directory, or under
+`DIR/audit/` with `--out`.
 
 ## 8. Keeping files, settings, and the lock
 

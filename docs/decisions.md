@@ -3196,3 +3196,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. getting-started said `tm report spans T1` lists each span's "current text". `reports.spans` reads the stored spans (`read/reports.rs` through `report_check::drifts` and `stored_spans`), so after an edit to the report and before a rescan it shows the old text and no drift. The sentence now says the text is as of the last rescan, and names the commands that rescan the reports (`rescan` callers in `ops/`): `tm status`, `tm report check`, `tm report add`, and `tm claim add`, `supersede` (through `add_locked`), `update-text`, and `retract`. The reviewer's "or a claim command" was not used: `tm claim check` and `tm claim review` do not rescan.
 
 **Why.** p8-prep review M10.
+
+## 2026-12-20 P8 (p8-prep) review M11: the audit reports a hand edit by name only until `tm status` records it
+
+**What.** Docs only. getting-started section 7 said a table edited by hand is reported by name. The audit's re-hash compares the disk with the file's latest version (`audit.rs`, `rehash_files`, the expected fingerprint read from that version's `file.version_added`): an edit no scan has recorded is a mismatch, reported under `E3401` with its path; once `tm status` has recorded it as a version, the disk matches that version and the audit names nothing, and an uncited or `metadata only` edit appears nowhere in the report. The sentence now says so, and that a recorded edit shows in `tm file versions` and as `evidence moved` on the claims citing the earlier version, on none when the new version is `metadata only` or no claim cites the earlier version. The paragraph is rewrapped.
+
+**Why.** p8-prep review M11.
