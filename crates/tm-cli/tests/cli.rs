@@ -691,6 +691,22 @@ fn re_sorted(text: &str) -> String {
     out
 }
 
+/// The data rows of a TSV with the first moved to the end, under the same
+/// header: the same table by key in an order [`re_sorted`] does not give.
+fn rotated(text: &str) -> String {
+    let mut lines = text.lines();
+    let header = lines.next().unwrap();
+    let mut rows: Vec<&str> = lines.collect();
+    rows.rotate_left(1);
+    let mut out = format!("{header}\n");
+    for r in rows {
+        out.push_str(r);
+        out.push('\n');
+    }
+    assert_ne!(out, text, "the rotation changed the bytes");
+    out
+}
+
 /// `file show`'s entry for one version.
 fn version_entry(p: &Project, file: &str, version: &str) -> Value {
     let show = p.json(&["file", "show", file]);
@@ -1025,6 +1041,96 @@ fn a_directory_restored_in_place_is_recorded_by_tm_status_refresh_alone() {
     assert!(
         !moved.contains(&c1),
         "looked for no evidence moved on C1 once tm status --refresh recorded the restore; got {moved:?}"
+    );
+}
+
+/// M2 (p8-prep review, owner's choice (a); 5.6, owner ruling B): a re-sort
+/// in place is labeled `metadata only` only while the version before it
+/// has kept bytes. The fixture keeps F1@v1 (C1's add). A first re-sort is
+/// F1@v2, `metadata only`, and flags no claim; a second re-sort in a third
+/// order (`rotated`, since `re_sorted` twice gives back F1@v1's bytes,
+/// which is a restore) follows F1@v2, which is not kept, so it is F1@v3,
+/// `content changed`, and every claim citing F1@v1 reads `evidence moved`.
+/// After an edit and the cited bytes put back (F1@v3, a version with
+/// F1@v1's fingerprint, not kept), a re-sort is `content changed` and
+/// raises the flag again.
+#[test]
+fn a_second_re_sort_or_a_re_sort_after_a_restore_is_content_changed_and_flags_the_citing_claims() {
+    let citing: Vec<String> = ["C1", "C2", "C3", "C4", "C5", "C6"]
+        .map(str::to_owned)
+        .to_vec();
+    let moved_sorted = |p: &Project| {
+        let mut m = evidence_moved_subjects(p);
+        m.sort();
+        m.dedup();
+        m
+    };
+
+    let p = Project::fixture();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    let once = re_sorted(&original);
+    std::fs::write(p.repo.join("de.tsv"), &once).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v2"]), "{v}");
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v2")["content_label"],
+        "metadata_only",
+        "the first re-sort is decided from F1@v1's kept bytes"
+    );
+    assert_eq!(
+        moved_sorted(&p),
+        Vec::<String>::new(),
+        "no flag after one re-sort"
+    );
+    let twice = rotated(&once);
+    assert!(
+        twice != original && twice != once,
+        "the second re-sort is a third order"
+    );
+    std::fs::write(p.repo.join("de.tsv"), &twice).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v3"]), "{v}");
+    let v3 = version_entry(&p, "F1", "F1@v3");
+    assert_eq!(
+        (&v3["content_label"], &v3["kept"]),
+        (&json!("content_changed"), &json!("no")),
+        "the second re-sort follows F1@v2, whose bytes are not kept; got {v3}"
+    );
+    assert_eq!(
+        moved_sorted(&p),
+        citing,
+        "every claim citing F1@v1 reads evidence moved after the second re-sort"
+    );
+
+    let p = Project::fixture();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v2"]), "{v}");
+    std::fs::write(p.repo.join("de.tsv"), &original).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v3"]), "{v}");
+    assert_eq!(
+        moved_sorted(&p),
+        Vec::<String>::new(),
+        "the restored bytes clear the flag"
+    );
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&original)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v4"]), "{v}");
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v4")["content_label"],
+        "content_changed",
+        "a re-sort after the restore follows F1@v3, which is not kept"
+    );
+    assert_eq!(
+        moved_sorted(&p),
+        citing,
+        "every claim citing F1@v1 reads evidence moved again"
     );
 }
 

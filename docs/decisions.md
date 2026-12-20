@@ -3152,3 +3152,11 @@ Existing test changed: `a_directory_version_shows_directory_true_and_the_reason_
 **Why.** p8-prep review M1, owner's choice (b) with the reviewer's wording, the runbook row, and the test the item names.
 
 **Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M2: getting-started says a re-sort is `metadata only` only while the version before it has kept bytes
+
+**What.** Guide and test; no code change. getting-started section 7 said a re-sort in place of a table with a parse spec "is labeled `metadata only` by the `tm status` that records it and flags no claim". `hand_edit` decides the same-table equivalence only from the latest version's kept bytes (`kept_bytes`), and a version a scan records is not kept (`tm-files/src/fold.rs`, `version_added`, `kept_object` NULL), not even a restored one whose bytes the record holds as the cited version's object; so a second re-sort, or a re-sort after the cited bytes were put back, is `content changed`, and `stands_for` raises `evidence moved` on the claims citing the earlier version (5.6, owner ruling B). Owner's choice (a): the sentence takes the reviewer's wording, with one clause qualified so it is true when the owner keeps the intermediate version: the later re-sort "follows a version `tm status` recorded, which is not kept unless a claim or `tm file keep` kept it". The paragraph is rewrapped; its other text is unchanged. Test: `a_second_re_sort_or_a_re_sort_after_a_restore_is_content_changed_and_flags_the_citing_claims`, with a helper `rotated` giving a third row order, since `re_sorted` applied twice gives back F1@v1's bytes, which is a restore and clears the flag: a first re-sort is F1@v2 `metadata only` with no flag, a second in another order is F1@v3 `content changed`, not kept, with C1 to C6 flagged; and after an edit and a restore (F1@v3), a re-sort is F1@v4 `content changed` with C1 to C6 flagged again. No existing test's expectation changes.
+
+**Why.** p8-prep review M2, owner's choice (a), with the test the item names.
+
+**Unverified in the sandbox.** The test links DuckDB.
