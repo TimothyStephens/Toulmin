@@ -57,10 +57,12 @@ A Cargo workspace. `crates/tm-cli` is the `tm` binary; `crates/tm-core`
 is the Core every front end calls; the libraries are `tm-record`,
 `tm-files`, `tm-checker`, and `tm-claims`, over the shared `tm-formats`,
 `tm-fsfacts`, `tm-duckdb`, and `tm-index`. `reference/` holds the Python
-reference implementations the conformance suites compare the Rust code
-with; `conformance/` holds the cases; `fixtures/` is the one small
-project every suite shares. `AGENTS.md` describes the sandbox the project
-is developed in.
+reference implementations the checker and formats conformance suites
+compare the Rust code with (the record suite's cases are written by
+`tm-record`'s `gen-chain` example); `conformance/` holds the cases;
+`fixtures/` is the small project the guides walk through, which the CLI,
+Core, Files, and span tests and the smoke script use. `AGENTS.md`
+describes the sandbox the project is developed in.
 
 Code is under the MIT license (`LICENSE`); the specifications under
 `docs/spec/` are dedicated to the public domain (`docs/spec/LICENSE`).

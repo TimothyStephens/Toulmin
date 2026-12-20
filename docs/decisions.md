@@ -3238,3 +3238,27 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** `tm claim add` and `supersede` printed "kept V (N bytes compressed): the first claim citing it" for each version they kept. An add that keeps V after an earlier claim could not (R4: the file differed at that add, `file_attrs.rs`; or the file was missing) is not the first claim citing V. Owner's choice: the clause is dropped; the line is "kept V (N bytes compressed)", and getting-started's example output follows. The JSON's `kept` entries are unchanged, and `update-text`'s line is not in the finding and is unchanged. No test asserted the clause (it appears only in failure messages of tests that read `kept`).
 
 **Why.** p8-prep review M19, owner's choice.
+
+## 2026-12-20 P8 (p8-prep) review M20: one clause each in the guides, the README, and four CLI texts
+
+**What.** Each clause was read against the code first.
+- (a) getting-started's `--json` paragraph named `rows` among the read commands whose JSON is "the same data the static view embeds"; no page calls `files.rows` or `checker.*` (`view/pages.rs`). It now says a read command's JSON is the query's result, and for the queries the pages call it is the data the pages embed.
+- (b) The binding is under `$XDG_CONFIG_HOME/toulmin/projects/` when that variable is set and not empty, else `~/.config/toulmin/projects/` (`Dirs::from_env`); the guide now says so. Item 73's own `<config>` sentence states this rule, while its opening sentence, OQ6, and section 9's `project.init` row name `~/.config/toulmin/projects/` alone: the code follows item 73's `<config>` sentence, and the other three name only the default path. Recorded here as the deviation the review asked to record; those three design passages are not edited.
+- (c) A file's source is optional (`--source`; `Identity::source` is an `Option`, null for four of the guide's five registrations).
+- (d) An `int` or `dec` value wider than 38 digits passes `type_cell` and fails in `to_arrow` with "value wider than 38 digits", naming neither row nor column (`tm-formats/src/typed_value.rs`); the guide says so beside the row-and-column rule.
+- (e) A computed `int` is exact up to 6,145 digits and never rounds (`tm-checker/src/eval.rs`, `int_fits`); only `dec` results round to 34 digits. Both guides now say so.
+- (f) G11's `padj` is 0.0008 (`fixtures/de.tsv`), so the range is 0.0008 to 0.5.
+- (g) getting-started's "since nothing holds the table the check ran over": the parse cache does hold it; the reason is now "since a check never reads a table without its pinned bytes" (`claim_check.rs`; item 48).
+- (h) A bare column name must match `[A-Za-z_][A-Za-z0-9_]*` (`expr.rs`, the tokenizer), and `missing`, `true`, and `false` written bare are literals while `and`, `or`, and `not` are operators (the parser); claims.md now says names outside that pattern, and those six words, take backticks.
+- (i) claims.md's "Every number is exact decimal arithmetic except" the log family: every `dec` result, a division's included (division always gives a `dec`), is rounded to 34 digits (`fix`, `dec_div`); it now says `int` arithmetic is exact and `dec` results round at 34 digits.
+- (j) "a check that does not hold is listed first wherever the two are summarized": the report page has fixed Evidence and Assertion columns and the CLI prints evidence first; 11.20 puts the rule on a cell that lists both checks, the index and the file pages, and claims.md now says that.
+- (k) README: `reference/` holds the checker and formats references (the record suite's cases are written by `tm-record`'s `gen-chain` example), and `fixtures/` is read by the CLI, Core, Files, and span tests and the smoke script, not by every suite (`tm-checker`'s tests and the conformance suites do not read it).
+- (l) `claims.evidence`'s `E3203` said "(not kept, and the file on disk no longer matches or is gone)" of every unavailable version, a kept one whose object is gone included, item 6's falsity in the sibling message. It now states, for each version the Checker found unavailable, what is at its path and its kept state, with `ops::bytes_missing_text`, the text `bytes_missing` now builds its error from (punch list item 6). Code `E3203` unchanged; no test asserted the old message.
+- (m) "No audit has run" (index page and `audit.html`) after audits that all stopped: `audit.last` reads `audit.completed` alone. Both now say "No completed audit".
+- (n) The stopped audit's "no lock was taken" (the report page's summary in `audit::html`, and `tm audit`'s text) is false for the stop under the lock, after the second verification, which releases the lock with its queued events (`audit.rs`). The report records nothing that tells the two stops apart and its format is not changed, so the clause is dropped from both texts; "the re-hash and the re-run did not run" and "no audit.completed recorded" stay, and are true of both.
+
+The paragraphs edited are rewrapped, claims.md's Verdict bullet whole, their other text unchanged. No existing test's expectation changes: the tests that read the audit page assert "the re-hash and the re-run did not run", which stays, and the tests whose messages say "no lock was taken" check `HEAD` themselves.
+
+**Why.** p8-prep review M20.
+
+**Unverified in the sandbox.** The code clauses (l), (m), and (n) are covered by no new test; the crates that hold them link DuckDB.

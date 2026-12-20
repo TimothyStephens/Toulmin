@@ -91,15 +91,20 @@ refused with the field named):
 | `group` | `by`, `aggregates` (a list of `{as, fn, column}`; `fn` in `count`, `sum`, `mean`, `min`, `max`, `median`) | One row per group, with the member count and a fingerprint of the members' keys |
 | `join` | `right`, `on` (a list of `{left, right}`), `kind` (`inner` or `left`) | Joins a second table from `tables`; the pairs must cover the right table's key |
 
-Expressions use the column names (in backticks when they hold spaces or
-punctuation), numbers (`0.05`, `1e-3`), strings in double quotes, `and`,
-`or`, `not`, and the comparison operators. Every number is exact decimal
-arithmetic except `log`, `log2`, `log10`, `exp`, `mean`, and `median`,
-which are computed as doubles and rounded to 15 significant digits, below
-the digit where two maths libraries' last-bit difference shows; the
-static binary carries its own maths library, so it gives the same result
-on every machine, and the glibc build may differ in the last digit
-(`docs/user/getting-started.md`, Install).
+Expressions use the column names, in backticks when a name is not ASCII
+letters, digits, and underscores starting with a letter or an underscore
+(a name with a space, punctuation, a leading digit, or a non-ASCII
+letter) or is one of the words `missing`, `true`, `false`, `and`, `or`,
+and `not`, which written bare are read as literals or operators; numbers
+(`0.05`, `1e-3`), strings in double quotes, `and`, `or`, `not`, and the
+comparison operators. Arithmetic is decimal: `int` arithmetic is exact,
+and every `dec` result, a division's included, is rounded to 34
+significant digits (the next section); `log`, `log2`, `log10`, `exp`,
+`mean`, and `median` are computed as doubles and rounded to 15
+significant digits, below the digit where two maths libraries' last-bit
+difference shows; the static binary carries its own maths library, so it
+gives the same result on every machine, and the glibc build may differ
+in the last digit (`docs/user/getting-started.md`, Install).
 
 `tm table describe --steps claims/1/steps.json` validates a steps file
 and describes each step in a sentence without reading any table;
@@ -108,22 +113,23 @@ step's output without recording anything.
 
 ### Numbers: `dec`, `int`, and `float64`
 
-The steps compute in decimal128: 34 significant digits, with an exponent
-up to 6144, half-even rounding. A `dec` column is read at one scale for
-the whole column (measured by `tm table spec`, the largest number of
-decimal places in the version it reads, and stored with the spec, so
-`1.5` in a scale-4 column is `1.5000`; a later version holding a value
-with more places, other than trailing zeros, does not parse under the
-spec, `E3102`, until `tm table spec` runs again), a `dec` cell holds at
-most 38 digits at that scale, and a computed `int` is bounded like a
-computed `dec`: a result whose exponent passes 6144 is an overflow,
-recorded as verdict `error` with `E5002`. A column of very small or very
-large measurements, such as p-values, is declared `float64` in the parse
-spec; each value enters the steps as the shortest decimal that reads
-back as the same double (`3.2e-15` becomes `0.0000000000000032`; an
-integral double has no fraction), and the operations above apply to them
-unchanged. See the column-type section of `docs/user/getting-started.md`
-for the choice.
+The steps compute `dec` values in decimal128: each result is rounded
+half-even to 34 significant digits, with an exponent up to 6144, and
+`int` arithmetic is exact, up to 6,145 digits. A `dec` column is read at
+one scale for the whole column (measured by `tm table spec`, the largest
+number of decimal places in the version it reads, and stored with the
+spec, so `1.5` in a scale-4 column is `1.5000`; a later version holding
+a value with more places, other than trailing zeros, does not parse
+under the spec, `E3102`, until `tm table spec` runs again), a `dec` cell
+holds at most 38 digits at that scale, and a computed `int` is bounded
+like a computed `dec`: a result whose exponent passes 6144 is an
+overflow, recorded as verdict `error` with `E5002`. A column of very
+small or very large measurements, such as p-values, is declared
+`float64` in the parse spec; each value enters the steps as the shortest
+decimal that reads back as the same double (`3.2e-15` becomes
+`0.0000000000000032`; an integral double has no fraction), and the
+operations above apply to them unchanged. See the column-type section of
+`docs/user/getting-started.md` for the choice.
 
 ## The assertion file: `--assert`
 
@@ -168,57 +174,57 @@ fixture so the view has something to show.
 - **Sentence, kind, qualifiers**, and the ref.
 - **Verdict**: the two checks by name, "Evidence exists" and "Assertion",
   each with its own outcome (`holds`, `fails`, `not checkable`, or `error`
-  with its code). A claim has no single verdict word; a check that does
-  not hold is listed first wherever the two are summarized. The assertion
-  is `not checkable` when the cited table's pinned bytes are unavailable,
-  so nothing can run the check. Adding a claim keeps the versions it
-  cites, a directory version excepted, so this happens for a version the
-  owner kept as its fingerprint only (`tm file keep --fingerprint-only`),
-  for a kept object missing from the record, or for a claim added while
-  the file already differed from the cited version or was missing; the
-  page says so beside the word and names the way back for a cited version
-  only where the recorded verdict shows its bytes were unavailable (its
-  evidence detail names the version, or it is the one version cited): the
-  bytes back at the file's path for a fingerprint-only version (nothing
-  upgrades it to kept bytes), `tm claim check` again for a kept version,
-  `tm file keep` once the bytes are back for a file version never kept,
-  and the directory back at its path for a directory version, which
-  `tm file keep` refuses. A version the verdict does not show, such as a
-  kept one whose object is gone beside another cited version, is not
-  named, and, when no version is named, the text says `tm claim check`
-  runs the check again. A `cells` citation's evidence check is
-  `not checkable` as well, except of a kept version whose object is
-  missing from the record: its key test needs the table, so the check is
-  refused with `E3203` and records nothing, as it is for a `page`
-  citation of that version. When the file differs from the cited version,
-  the `evidence moved` flag follows the next `tm status` scan, not the
-  operation that found the difference, unless that scan labels the new
-  version `metadata only` (the same table by key, as after re-sorting a
-  kept table in place, or a `.gz` or `.bgz` whose decompressed content is
-  unchanged), which raises no flag; above `hashing.inline_threshold` that
-  scan is `tm status --hash`, since plain `tm status` lists the file as
-  `possibly changed (unconfirmed)` and records no version; and for a
-  directory version `tm status` compares the directory's own stat, which
-  changes when an entry is added, removed, or renamed directly in it, so
-  a file rewritten in place inside it is recorded by
-  `tm status --refresh`, not by plain `tm status`. `tm claim add`,
-  `supersede`, and `update-text` say on standard error that the file
-  differs, and what the next scan does with it where that can be said, and
-  `tm claim check` does not. `tm file hash F1 --again` also records the
-  changed file as a new version, at any size, but labels it
-  `metadata only` only for a `.gz` or `.bgz` whose decompressed content is
-  unchanged, so a re-sorted table it records is `content changed` and
-  raises the flag. Once the scan has recorded the changed file
-  as a new version that is not `metadata only` (above the threshold,
+  with its code). A claim has no single verdict word; in a cell that lists
+  both checks (the index and the file pages), a check that does not hold
+  is listed first. The assertion is `not checkable` when the cited table's
+  pinned bytes are unavailable, so nothing can run the check. Adding a
+  claim keeps the versions it cites, a directory version excepted, so this
+  happens for a version the owner kept as its fingerprint only
+  (`tm file keep --fingerprint-only`), for a kept object missing from the
+  record, or for a claim added while the file already differed from the
+  cited version or was missing; the page says so beside the word and names
+  the way back for a cited version only where the recorded verdict shows
+  its bytes were unavailable (its evidence detail names the version, or it
+  is the one version cited): the bytes back at the file's path for a
+  fingerprint-only version (nothing upgrades it to kept bytes),
+  `tm claim check` again for a kept version, `tm file keep` once the bytes
+  are back for a file version never kept, and the directory back at its
+  path for a directory version, which `tm file keep` refuses. A version
+  the verdict does not show, such as a kept one whose object is gone
+  beside another cited version, is not named, and, when no version is
+  named, the text says `tm claim check` runs the check again. A `cells`
+  citation's evidence check is `not checkable` as well, except of a kept
+  version whose object is missing from the record: its key test needs the
+  table, so the check is refused with `E3203` and records nothing, as it
+  is for a `page` citation of that version. When the file differs from the
+  cited version, the `evidence moved` flag follows the next `tm status`
+  scan, not the operation that found the difference, unless that scan
+  labels the new version `metadata only` (the same table by key, as after
+  re-sorting a kept table in place, or a `.gz` or `.bgz` whose
+  decompressed content is unchanged), which raises no flag; above
+  `hashing.inline_threshold` that scan is `tm status --hash`, since plain
+  `tm status` lists the file as `possibly changed (unconfirmed)` and
+  records no version; and for a directory version `tm status` compares the
+  directory's own stat, which changes when an entry is added, removed, or
+  renamed directly in it, so a file rewritten in place inside it is
+  recorded by `tm status --refresh`, not by plain `tm status`.
+  `tm claim add`, `supersede`, and `update-text` say on standard error
+  that the file differs, and what the next scan does with it where that
+  can be said, and `tm claim check` does not. `tm file hash F1 --again`
+  also records the changed file as a new version, at any size, but labels
+  it `metadata only` only for a `.gz` or `.bgz` whose decompressed content
+  is unchanged, so a re-sorted table it records is `content changed` and
+  raises the flag. Once the scan has recorded the changed file as a new
+  version that is not `metadata only` (above the threshold,
   `tm status --hash` does), the flag says a newer version exists:
   superseding the claim with one citing the new version clears it, as does
   retracting the claim, and so does putting the cited version's bytes
   back, once a scan records them (`tm status`, `tm status --hash` above
-  the threshold, or `tm status --refresh` for a directory whose files
-  were rewritten in place) as one more version with the cited version's
+  the threshold, or `tm status --refresh` for a directory whose files were
+  rewritten in place) as one more version with the cited version's
   fingerprint: from then the flag reads only the versions recorded after
-  that one, and the next that is not `metadata only` raises it again.
-  With the bytes back, `tm claim check` runs the assertion again.
+  that one, and the next that is not `metadata only` raises it again. With
+  the bytes back, `tm claim check` runs the assertion again.
 - **Evidence**: step 0, the cited table as the first operation sees it,
   then every step's output, each collapsible, capped at
   `view.rows_per_page` rows with its true count stated. The final step's

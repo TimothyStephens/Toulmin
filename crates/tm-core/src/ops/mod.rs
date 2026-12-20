@@ -868,13 +868,24 @@ pub fn kept_bytes(env: Env<'_>, row: &VersionRow) -> Option<Bytes> {
         .then(|| Bytes::Kept(row.fingerprint.clone()))
 }
 
-/// The `E3203` of a version whose pinned bytes are unavailable: what is at
+/// The `E3203` of a version whose pinned bytes are unavailable, with
+/// [`bytes_missing_text`]'s message.
+#[must_use]
+pub fn bytes_missing(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Error {
+    Error::Format(
+        crate::FormatError::new(Code::E3203, bytes_missing_text(env, identity, row))
+            .with_subject(row.handle.to_string()),
+    )
+}
+
+/// What `E3203` says of one version whose pinned bytes are unavailable:
+/// "the bytes of <v> are not available: <disk>, and <kept>", what is at
 /// its path now and its 6.2 kept state, each as it is for that version (a
 /// version kept with its bytes reaches here only when its object is not
 /// in the record, [`kept_bytes`]; a directory is never read as one file,
 /// [`pinned_bytes`], and never kept, item 74).
 #[must_use]
-pub fn bytes_missing(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Error {
+pub fn bytes_missing_text(env: Env<'_>, identity: &Identity, row: &VersionRow) -> String {
     let abs = env.project.abs(&identity.path);
     let disk = if abs.is_dir() {
         format!(
@@ -894,15 +905,9 @@ pub fn bytes_missing(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Err
         tm_files::Kept::FingerprintOnly => "only its fingerprint is kept",
         tm_files::Kept::No => "its bytes are not kept",
     };
-    Error::Format(
-        crate::FormatError::new(
-            Code::E3203,
-            format!(
-                "the bytes of {} are not available: {disk}, and {kept}",
-                row.handle
-            ),
-        )
-        .with_subject(row.handle.to_string()),
+    format!(
+        "the bytes of {} are not available: {disk}, and {kept}",
+        row.handle
     )
 }
 

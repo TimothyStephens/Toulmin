@@ -871,7 +871,7 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
         "Verification, the re-hash, and the re-run ran.".to_owned()
     } else {
         format!(
-            "Verification ran and found {findings} finding(s); the re-hash and the re-run did not run, no lock was taken, and no audit.completed was recorded."
+            "Verification ran and found {findings} finding(s); the re-hash and the re-run did not run, and no audit.completed was recorded."
         )
     };
     let data = crate::view::script_json(report);

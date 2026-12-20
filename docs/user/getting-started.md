@@ -36,8 +36,9 @@ host's maths library, so a verdict that depends on them may differ in its
 last digit between machines (the static binary carries its own).
 
 Every command accepts `--json`, which prints the result as JSON. For a
-read command (`show`, `list`, `rows`, `evidence`, and the rest) that JSON
-is the query's result, the same data the static view embeds in its pages.
+read command that JSON is the query's result, and for the queries the
+static view's pages call (`show`, `list`, `evidence`, and others) it is
+the same data the pages embed.
 
 ## 1. Initialize the project
 
@@ -52,8 +53,10 @@ tm init --record ~/toulmin-records/cold-stress
 
 This writes `.toulmin/project.json` (commit it: it holds the project ID
 only) and binds this checkout to the record in
-`~/.config/toulmin/projects/`. On a second checkout or another machine,
-bind the same record with `tm init --attach ~/toulmin-records/cold-stress`.
+`$XDG_CONFIG_HOME/toulmin/projects/` (`~/.config/toulmin/projects/` when
+`XDG_CONFIG_HOME` is not set or is empty). On a second checkout or
+another machine, bind the same record with
+`tm init --attach ~/toulmin-records/cold-stress`.
 
 `tm doctor` checks the record directory (atomic create, rename visibility
 across two processes) and the local cache directory, and reports the
@@ -66,8 +69,9 @@ tm doctor
 
 ## 2. Register the input files
 
-A registered file has an identity (its path in the repository), a title, a
-description, and a source. The first version is hashed on the spot:
+A registered file has an identity (its path in the repository), a title,
+a description, and, optionally, a source (`--source`). The first version
+is hashed on the spot:
 
 ```sh
 tm file register de.tsv \
@@ -128,8 +132,10 @@ tm table spec counts.tsv --key gene_id \
 The format comes from the file's extension (`.tsv`, `.csv`, `.parquet`),
 or pass `--format`. `--missing padj:NA` lists the missing tokens of one
 column; `--missing NA` would list them for every column. A duplicate key
-is refused with the offending values (`E3101`); a cell that does not read
-as its column's type is refused naming the row and column (`E3102`).
+is refused with the offending values (`E3101`); a cell that does not
+read as its column's type is refused naming the row and column
+(`E3102`), except an `int` or `dec` value wider than 38 digits, whose
+`E3102` names neither.
 
 ### Column types: `dec` or `float64`
 
@@ -141,14 +147,13 @@ Choose each numeric column's type by what the numbers are.
   the spec, so `1.5` in a column whose other values have four places is
   `1.5000`, and a later version holding a value with more places (other
   than trailing zeros) does not parse under the spec (`E3102`) until
-  `tm table spec` runs again.
-  A `dec` cell holds at most 38 digits at that scale. Arithmetic on
-  `dec` values, and every computed value a claim's steps derive, lives in
-  decimal128: 34 significant digits, with an exponent up to 6144; a
-  computed `int` is bounded the same way. Use `dec` for exact quantities:
-  the fixture's `log2FoldChange` (two places) and `baseMean` (one place),
-  and its `padj`, whose values are between 0.0010 and 0.5 and fit four
-  places.
+  `tm table spec` runs again. A `dec` cell holds at most 38 digits at
+  that scale. Every `dec` value a claim's steps compute is rounded to
+  decimal128: 34 significant digits, with an exponent up to 6144 (a
+  division always gives a `dec`); `int` arithmetic is exact, up to 6,145
+  digits. Use `dec` for exact quantities: the fixture's `log2FoldChange`
+  (two places) and `baseMean` (one place), and its `padj`, whose values
+  are between 0.0008 and 0.5 and fit four places.
 - `float64` is for measurements that span many orders of magnitude or
   are very small or very large: p-values like `3.2e-15`, concentrations,
   anything a pipeline writes in scientific notation. A `float64` column is
@@ -411,33 +416,34 @@ claim cites it yet; the owner kept only its fingerprint; it is a
 directory version, which is never kept; or the claims citing it were
 added, superseded, or revised while the file differed from it or was
 missing. Edit the file and every assertion checked over that version
-goes `not checkable`, since nothing holds the table the check ran over,
-and a `cells` or `page` citation of it goes `not checkable` in the
-evidence check too; the next `tm status` records the edit as a new
-version (for a file above `hashing.inline_threshold`, plain `tm status`
-lists it as `possibly changed (unconfirmed)`, and `tm status --hash`
-records the version; for a directory version `tm status` compares the
-directory's own stat, which changes when an entry is added, removed, or
-renamed directly in it, so a file rewritten in place inside it is
-recorded by `tm status --refresh`, not by plain `tm status`), and from
-then the claims citing the old one carry the `evidence moved` flag (a
-newer version exists) until you supersede them with ones citing the new
-version, retract them, or put the old bytes back and a scan records them
-(unless the file is a `.gz` or `.bgz` whose decompressed content is
-unchanged: that version is `metadata only`, decided from the recorded
-decompressed fingerprint and never from the parse cache, and flags
-nothing). Restoring the bytes brings the assertion check back at the
-next `tm claim check`; the scan that records them (`tm status`,
-`tm status --hash` above the threshold, or `tm status --refresh` for a
-directory whose files were rewritten in place) records a version with
-the cited version's fingerprint, and the next version after it that is
-not `metadata only` raises the flag again. Delete the file and every
-assertion checked over it goes `not checkable`, every citation of it
-goes `not checkable` in the evidence check, and `tm status` lists the
-file as missing (`expected-missing` when the file is marked removable, a
-flag that lasts while the file is missing and goes at the first
-`tm status` that finds it back). A kept version keeps both checks
-running whatever happens to the file.
+goes `not checkable`, since a check never reads a table without its
+pinned bytes, and a `cells` or `page` citation of it goes
+`not checkable` in the evidence check too; the next `tm status` records
+the edit as a new version (for a file above `hashing.inline_threshold`,
+plain `tm status` lists it as `possibly changed (unconfirmed)`, and
+`tm status --hash` records the version; for a directory version
+`tm status` compares the directory's own stat, which changes when an
+entry is added, removed, or renamed directly in it, so a file rewritten
+in place inside it is recorded by `tm status --refresh`, not by plain
+`tm status`), and from then the claims citing the old one carry the
+`evidence moved` flag (a newer version exists) until you supersede them
+with ones citing the new version, retract them, or put the old bytes
+back and a scan records them (unless the file is a `.gz` or `.bgz` whose
+decompressed content is unchanged: that version is `metadata only`,
+decided from the recorded decompressed fingerprint and never from the
+parse cache, and flags nothing). Restoring the bytes brings the
+assertion check back at the next `tm claim check`; the scan that records
+them (`tm status`, `tm status --hash` above the threshold, or
+`tm status --refresh` for a directory whose files were rewritten in
+place) records a version with the cited version's fingerprint, and the
+next version after it that is not `metadata only` raises the flag again.
+Delete the file and every assertion checked over it goes
+`not checkable`, every citation of it goes `not checkable` in the
+evidence check, and `tm status` lists the file as missing
+(`expected-missing` when the file is marked removable, a flag that lasts
+while the file is missing and goes at the first `tm status` that finds
+it back). A kept version keeps both checks running whatever happens to
+the file.
 
 Settings are recorded as events, so every reader sees them:
 

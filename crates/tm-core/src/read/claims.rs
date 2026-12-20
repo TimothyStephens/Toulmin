@@ -629,6 +629,31 @@ pub fn has_group(content: &Content) -> bool {
         })
 }
 
+/// For each version whose pinned bytes the Checker found unavailable,
+/// what is at its path and its kept state (`ops::bytes_missing_text`, the
+/// `E3203` text of punch list item 6), so `claims.evidence`'s refusal says
+/// of each version what is true of it.
+///
+/// # Errors
+/// `Error::Index`.
+fn unavailable_states(core: &mut Core, versions: &[VersionHandle]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for v in versions {
+        let found = {
+            let mut tx = core.index.begin()?;
+            let file = crate::ops::file_by_handle(&mut tx, v.file)?;
+            let row = crate::ops::version_by_handle(&mut tx, v)?;
+            tx.rollback()?;
+            file.zip(row)
+        };
+        out.push(match found {
+            Some((file, row)) => crate::ops::bytes_missing_text(core.env(), &file.identity, &row),
+            None => format!("the bytes of {v} are not available"),
+        });
+    }
+    Ok(out)
+}
+
 /// `claims.evidence`: step 0 and every step's table capped at `limit` with
 /// its true row count and description, the emphasized rows and columns,
 /// the rows beyond the cap, and the assertion result, recomputed from the
@@ -658,12 +683,13 @@ pub fn claims_evidence(
             Checker::NoAssertion => None,
             Checker::Unavailable(versions) => {
                 let names: Vec<String> = versions.iter().map(ToString::to_string).collect();
+                let states = unavailable_states(core, &versions)?;
                 return Err(Error::Format(
                     crate::FormatError::new(
                         Code::E3203,
                         format!(
-                            "the evidence of {claim_ref} cannot be recomputed: the pinned bytes of {} are not available (not kept, and the file on disk no longer matches or is gone)",
-                            names.join(", ")
+                            "the evidence of {claim_ref} cannot be recomputed: {}",
+                            states.join("; ")
                         ),
                     )
                     .with_subject(names.join(", ")),
