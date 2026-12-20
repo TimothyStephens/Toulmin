@@ -3072,3 +3072,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **What.** CUJ 1 said `samples.tsv`'s "frozen parse spec is recorded"; a second `tm table spec` records a new `file.parse_spec_set`, which replaces the file's `parse_specs` row that later checks read (`tm-files/src/fold.rs`, `spec_on_chain`), as getting-started says since the guide audit. CUJ 1 now says "its parse spec is recorded". The guide audit's "Found in passing" note left the word to the owner.
 
 **Why.** Owner ruling R3 in the fix round for reviews/2026-12-20-p8-prep.md.
+
+## 2026-12-20 P8 (p8-prep) review m2: 5.6's `evidence moved` row states the restore rule, and its clearing cell names a supersede and a retract
+
+**What.** Design and code. 5.6's `evidence moved` row now states the owner's restore rule of 2026-12-18 (the Part 1 entry above; `stands_for` in `read/flags.rs`): a version recorded with the pinned fingerprint after a newer one is the pinned bytes back, the first reason is read from the last version holding the pinned fingerprint and raised only when a later version is not `metadata only` or `carried forward`, and the restored bytes count once a scan records them. Its clearing cell, "`tm claim accept`, a rerun, or restoring the bytes", omitted the supersede and the retract that gate A's next names and the code honours (`is_final`); it is now "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract", and `Name::clearing_action` (5.6's column in code) follows. Gate A's next is unchanged.
+
+Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) asserted `Name::EvidenceMoved.clearing_action()` equal to "`tm claim accept`, a rerun, or restoring the bytes"; run after the edit it failed on that line alone, and it now asserts the new column text. Run here: `cargo test -p tm-claims --lib`, 10 passed.
+
+**Why.** p8-prep review m2.

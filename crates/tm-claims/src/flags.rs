@@ -104,7 +104,7 @@ names! {
     OwnInputsChanged => "own inputs changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
     CommandChanged => "command changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
     UpstreamChanged => "upstream changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
-    EvidenceMoved => "evidence moved", Flag, "Claim", "`tm claim accept`, a rerun, or restoring the bytes", ScanDerived;
+    EvidenceMoved => "evidence moved", Flag, "Claim", "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract", ScanDerived;
     CitedFileRetired => "cited file retired", Flag, "Claim", "`tm file restore`, or supersede or retract the claim", NotListed;
     AssertionFails => "assertion fails", Flag, "Claim", "A revision, a supersede, or a retract", ClaimsFold;
     TextDrifted => "text drifted", Flag, "Claim", "`tm claim update-text`, or editing the span back", ScanDerived;
@@ -261,7 +261,7 @@ mod tests {
         );
         assert_eq!(
             Name::EvidenceMoved.clearing_action(),
-            "`tm claim accept`, a rerun, or restoring the bytes"
+            "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract"
         );
         assert_eq!(
             Name::TextDrifted.next_command(),
