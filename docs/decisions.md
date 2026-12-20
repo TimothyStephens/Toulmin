@@ -3274,3 +3274,9 @@ The paragraphs edited are rewrapped, claims.md's Verdict bullet whole, their oth
 **What.** Docs only. "Makes the right setup the default" named no mechanism and is cut from the threat stance, which stays three sentences (item 96). "An assertion loosened" is shown by an agent's revisions, which keep the ref as separate events the history lists (design 5.3's threat table, "Agent loosens an assertion", a session row); gate A has no agent revisions and no way to change an assertion but a supersede, so the README now says "from gate B an assertion loosened". "`docs/decisions.md` logs every deviation" was a process promise no code decides; it now says the file records the decisions and deviations made while building the design. Both paragraphs are rewrapped.
 
 **Why.** p8-prep review m9.
+
+## 2026-12-20 P8 (p8-prep) review m10: `audit.html` names no cause for a report not in the export, and `tm file restore`'s help names its gate
+
+**What.** `audit.html` said a report not in the export "was written elsewhere with `tm audit --out`"; the export also leaves the link out when the record's report JSON is missing or does not hash to its name (`view_export.rs`), and 11.20 says only that the report is not in this export. The parenthesis is now "(the report is not in this export)". `tm file restore`'s help, "Restore a retired file", described a command every gate A call refuses: no file is retired before gate C (item 66), so `restore` is `E3201` for every file (`file_attrs::restore`; `tm-files` `Identity::restore`); the help now says so. No test reads either text.
+
+**Why.** p8-prep review m10.
