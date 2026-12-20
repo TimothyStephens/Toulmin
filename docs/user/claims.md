@@ -107,16 +107,20 @@ step's output without recording anything.
 
 The steps compute in decimal128: 34 significant digits, with an exponent
 up to 6144, half-even rounding. A `dec` column is read at one scale for
-the whole column (the largest number of decimal places seen, so `1.5` in
-a scale-4 column is `1.5000`), a `dec` cell holds at most 38 digits at
-that scale, and a computed `int` is bounded like a computed `dec`: a
-result whose exponent passes 6144 is an overflow, recorded as verdict
-`error` with `E5002`. A column of very small or very large measurements,
-such as p-values, is declared `float64` in the parse spec; each value
-enters the steps as the shortest decimal that reads back as the same
-double (`3.2e-15` becomes `0.0000000000000032`; an integral double has
-no fraction), and the operations above apply to them unchanged. See the
-column-type section of `docs/user/getting-started.md` for the choice.
+the whole column (measured by `tm table spec`, the largest number of
+decimal places in the version it reads, and stored with the spec, so
+`1.5` in a scale-4 column is `1.5000`; a later version holding a value
+with more places, other than trailing zeros, does not parse under the
+spec, `E3102`, until `tm table spec` runs again), a `dec` cell holds at
+most 38 digits at that scale, and a computed `int` is bounded like a
+computed `dec`: a result whose exponent passes 6144 is an overflow,
+recorded as verdict `error` with `E5002`. A column of very small or very
+large measurements, such as p-values, is declared `float64` in the parse
+spec; each value enters the steps as the shortest decimal that reads
+back as the same double (`3.2e-15` becomes `0.0000000000000032`; an
+integral double has no fraction), and the operations above apply to them
+unchanged. See the column-type section of `docs/user/getting-started.md`
+for the choice.
 
 ## The assertion file: `--assert`
 

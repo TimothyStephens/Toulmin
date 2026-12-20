@@ -3176,3 +3176,9 @@ Existing test changed, as the item rules: `gate_a_next_names_no_later_gate_comma
 **Why.** p8-prep review M5, owner's choice.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M6: the guides say a `dec` column's scale is measured by `tm table spec` and stored with the spec
+
+**What.** Docs only. Both guides said a `dec` column is read at "the largest number of decimal places seen". `complete_spec` (`tm-files/src/parse.rs`) measures the scale once, when `tm table spec` runs, from the version it reads, and stores it in the spec (`fixtures/specs/de.json`, `"scale": 4`); a later version holding a value that cannot be written at that scale without changing it is `E3102` "does not fit the spec's scale" (`typed_table`; trailing zeros fit, 11.7, ruling 39) until `tm table spec` runs again. getting-started's column-type bullet and claims.md's numbers paragraph now say so, the latter rewrapped.
+
+**Why.** p8-prep review M6, as the reviewer wrote it, with the trailing-zeros case stated so the clause is true.

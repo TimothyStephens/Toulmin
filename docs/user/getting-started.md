@@ -136,8 +136,12 @@ as its column's type is refused naming the row and column (`E3102`).
 Choose each numeric column's type by what the numbers are.
 
 - `int` and `dec` are exact. A `dec` column is read as decimals at one
-  scale for the whole column, the largest number of decimal places seen,
-  so `1.5` in a column whose other values have four places is `1.5000`.
+  scale for the whole column: `tm table spec` measures it, the largest
+  number of decimal places in the version it reads, and stores it with
+  the spec, so `1.5` in a column whose other values have four places is
+  `1.5000`, and a later version holding a value with more places (other
+  than trailing zeros) does not parse under the spec (`E3102`) until
+  `tm table spec` runs again.
   A `dec` cell holds at most 38 digits at that scale. Arithmetic on
   `dec` values, and every computed value a claim's steps derive, lives in
   decimal128: 34 significant digits, with an exponent up to 6144; a
