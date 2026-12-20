@@ -463,8 +463,8 @@ tm lock break
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Refused by a catalog error; the code (`E6201`, ...) is printed, and `--json` prints the error object |
-| 2 | Usage: a missing or malformed argument |
+| 1 | Refused by a catalog error: the code (`E6201`, ...) is printed, and `--json` prints the error object; a value the command line accepted and `tm` refuses is one too (a malformed citation, `E6007`; a setting value outside its form, `E7002`). Also a failure that carries no catalog code (an I/O, index, or engine error): its message is printed, with no code and no error object |
+| 2 | Usage: an argument missing or not of its form, or arguments that do not go together (no code, no error object) |
 | 3 | The lock was not acquired (a live holder) |
 | 4 | An integrity failure was found (a fork, corruption, or an audit with integrity findings); a torn tail is not one: `tm audit` truncates it, records it, and reports it under `E2101` with exit 0 |
 
