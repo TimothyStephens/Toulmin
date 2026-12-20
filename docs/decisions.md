@@ -3104,3 +3104,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. The row's `E3203` cell named one case of four ("the file on disk differs from the latest version and its bytes are not kept") and "(`tm status` versions it first)", false above `hashing.inline_threshold`. It now states the guide audit's rule as built (`table_spec::set`, `version_first`, `ops::bytes_missing`): the message says what is at the path and the version's kept state, and for a file on disk names `tm status` (`--hash` above the threshold) when this host's stat cache row holds the latest version's fingerprint or none, else `tm status --refresh --hash`; a directory or a missing file gets no scan named. The cases are tested by `table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it` and, for the missing file and `--refresh --hash`, by m5's test.
 
 **Why.** p8-prep review m7.
+
+## 2026-12-20 P8 (p8-prep) review m11: runbook section 6's F2 row takes B1b's and B10's conditions for `evidence moved`
+
+**What.** Docs only. The row (edited on this branch for punch list items 2 and 8) said the signals for a whole-file citation whose file differs with the bytes not kept are the standard-error line and "`evidence moved` after the next `tm status`", false above `hashing.inline_threshold` (plain `tm status` records no version, re-audit addendum 4, B1b) and for a version the scan labels `metadata only` (B10). It now says the flag follows once a scan records the changed file as a new version that is not `metadata only`: the next `tm status`, or `tm status --hash` above the threshold.
+
+**Why.** p8-prep review m11.
