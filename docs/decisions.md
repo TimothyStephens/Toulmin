@@ -3020,3 +3020,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** p8-prep review M4: claims.md's verdict bullet, README's "never as passed", and 11.20's cell rule were false for an errored check.
 
 **Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M7: `tm table spec` takes the format from the registered file's path, so a handle needs no `--format`
+
+**What.** `draft_format` read the extension of the argument as typed, so `tm table spec F1 ...` without `--format` was `E3105` though F1 is `de.tsv`, against getting-started's "the format comes from the file's extension" and `--format`'s help "(default: from the file's extension)". Owner's choice (the reviewer's preference): `table_spec::set_from_flags` resolves the argument with `file_by_handle_or_path` first and drafts over the file's repository path; `draft` and `draft_format` are unchanged (they read the path they are given). An unknown file is now `E3007` before the draft is built, where an unknown path without an extension was `E3105`; with an extension or `--format` it was `E3007` already, at `set`. The guide's sentence and the help text are now true and are not edited. Test: `table_spec_by_handle_takes_the_format_from_the_files_path`. No existing test's expectation changes: the one unregistered-file case (`figure.pdf --format csv`, `E3007`) is unchanged.
+
+**Why.** p8-prep review M7, owner's choice: resolve a handle to its path before `draft_format`.
+
+**Unverified in the sandbox.** The test links DuckDB.

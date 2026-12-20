@@ -2628,6 +2628,45 @@ fn table_spec_preview_and_describe() {
     );
 }
 
+/// M7 (p8-prep review; item 83's draft rule, "the format from the file's
+/// extension"): `tm table spec F1` without `--format` takes the format from
+/// F1's path, `de.tsv`, as `tm table spec de.tsv` does; the handle's own
+/// text has no extension.
+#[test]
+fn table_spec_by_handle_takes_the_format_from_the_files_path() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "D",
+        "--description",
+        "D",
+    ]);
+    let v = p.json(&[
+        "table",
+        "spec",
+        "F1",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    assert_eq!(
+        (&v["spec"]["format"], &v["rows"]),
+        (&json!("tsv"), &json!(12)),
+        "looked for tm table spec F1 to read de.tsv as tsv, 12 rows; got {v}"
+    );
+    let shown = p.json(&["file", "show", "F1"]);
+    assert_eq!(
+        shown["parse_spec"]["spec"]["format"], "tsv",
+        "the recorded spec is tsv; got {shown}"
+    );
+}
+
 // ----------------------------------------------------------------- claim
 
 #[test]

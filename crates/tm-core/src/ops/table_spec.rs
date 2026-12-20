@@ -21,8 +21,9 @@ use crate::{Code, Error, Result, stat_cache};
 /// rule is about 11.7's document and the CLI holds no logic.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Flags<'a> {
-    /// `PATH`: the file, as a handle or a repository path; its extension
-    /// tells the format when `format` is `None`.
+    /// `PATH`: the file, as a handle or a repository path; the extension
+    /// of the path tells the format when `format` is `None`
+    /// ([`set_from_flags`] resolves a handle to its file's path first).
     pub path: &'a str,
     /// `--key COL[,COL]`.
     pub key: &'a [String],
@@ -160,13 +161,19 @@ pub fn draft(flags: &Flags<'_>) -> Result<Value> {
     }))
 }
 
-/// `tm table spec` from its flags: [`draft`], then [`set`] on `flags.path`;
-/// the one Core function the command calls (item 83).
+/// `tm table spec` from its flags: [`draft`] over the registered file's
+/// path, so a handle (`F1`) takes the format from its file's extension as
+/// the path does, then [`set`] on `flags.path`; the one Core function the
+/// command calls (item 83).
 ///
 /// # Errors
-/// [`draft`]'s `E3105`; [`set`]'s codes.
+/// `E3007` unknown file; [`draft`]'s `E3105`; [`set`]'s codes.
 pub fn set_from_flags(core: &mut Core, cap: &OwnerCap, flags: &Flags<'_>) -> Result<SpecSet> {
-    let d = draft(flags)?;
+    let path = file_by_handle_or_path(core, flags.path)?.identity.path;
+    let d = draft(&Flags {
+        path: &path,
+        ..flags.clone()
+    })?;
     set(core, cap, flags.path, &d)
 }
 
