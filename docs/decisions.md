@@ -3232,3 +3232,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. claims.md's bullet said the section lists the rows of this claim's final table "that another claim also cites". `claims.citing_rows` joins `claim_keys` (`read/claims.rs`), which the Claims fold fills from each check's `key_map` (`tm-claims/src/fold.rs`), so a claim with no assertion check, a qualitative claim citing `F1@v1#gene_id=G05` for one, has no key map and is never listed though it cites the row. The bullet now says the rows another claim's checked final table (its key map) also holds, and that a claim with no assertion check is never listed.
 
 **Why.** p8-prep review M18.
+
+## 2026-12-20 P8 (p8-prep) review M19: the add's kept line drops "the first claim citing it"
+
+**What.** `tm claim add` and `supersede` printed "kept V (N bytes compressed): the first claim citing it" for each version they kept. An add that keeps V after an earlier claim could not (R4: the file differed at that add, `file_attrs.rs`; or the file was missing) is not the first claim citing V. Owner's choice: the clause is dropped; the line is "kept V (N bytes compressed)", and getting-started's example output follows. The JSON's `kept` entries are unchanged, and `update-text`'s line is not in the finding and is unchanged. No test asserted the clause (it appears only in failure messages of tests that read `kept`).
+
+**Why.** p8-prep review M19, owner's choice.

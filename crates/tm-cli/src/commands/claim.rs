@@ -156,7 +156,7 @@ fn added(core: &tm_core::Core, added: &claim_add::Added, unavailable: Option<&st
     for k in &added.kept {
         let _ = writeln!(
             text,
-            "kept {} ({} bytes compressed): the first claim citing it",
+            "kept {} ({} bytes compressed)",
             k.version, k.compressed_size
         );
     }

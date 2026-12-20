@@ -196,7 +196,7 @@ the verdict with the row count after each step:
 
 ```text
 C1 added (1 spans in the report)
-kept F1@v1 (... bytes compressed): the first claim citing it
+kept F1@v1 (... bytes compressed)
 evidence exists: holds
 assertion: holds (observed {"position":5}, expected {"t":"int","v":"5"})
 step 1: filter -> 8 rows (Keep rows where padj < 0.05 ...)
