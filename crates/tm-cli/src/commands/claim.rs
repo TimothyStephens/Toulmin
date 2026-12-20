@@ -79,8 +79,10 @@ fn disk_differs_line(d: &claim_check::DiskDiffers) -> String {
 
 /// 7.3 (owner ruling m2, 2026-12-16): one line on standard error for each
 /// cited version whose file on disk differed from the pinned version at
-/// check time, since the `evidence moved` flag follows the next scan;
-/// standard output and `--json` are unchanged.
+/// check time ([`disk_differs_line`]): the difference, and what the next
+/// scan does with it where that can be said, never a flag (owner ruling on
+/// punch list items 9 and 14, 2026-12-19); standard output and `--json`
+/// are unchanged.
 fn warn_disk_differs(checked: &claim_check::Checked) {
     for d in &checked.disk_differs {
         eprintln!("{}", disk_differs_line(d));

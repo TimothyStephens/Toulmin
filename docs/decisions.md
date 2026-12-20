@@ -3086,3 +3086,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. 11.20's `claims/<ref>.html` row gave "since 7.3 holds the first two" as why a kept version whose object is gone and a whole-file citation whose file differs with the bytes not kept get no clause beside another cited version. For the first, 7.3 holds a whole-file citation, a panel citation runs its label test, and a `cells` or `page` citation's check is refused with `E3203` (punch list item 8's correction, made in `shown_unavailable`'s doc comment and the runbook row on this branch but not in 11.20). The clause is now the reviewer's: "since 7.3 holds a whole-file citation of the first and refuses a `cells` or `page` citation of it, and holds the second".
 
 **Why.** p8-prep review m1.
+
+## 2026-12-20 P8 (p8-prep) review m4: 7.3 and two doc comments say what the standard-error line says, not that a flag follows
+
+**What.** Design first, then doc comments; no behaviour change. 7.3's reading paragraph said the operation "says so on its standard error", and the doc comments of `claim_check::Checked::disk_differs` and of the CLI's `warn_disk_differs` gave the flag following the next scan as the line's reason ("so a front end says so"); since punch list items 9 and 14 (b643602) the line says only that the file differs and what the next scan does with it where that can be said, and never promises a flag. 7.3 (design, and its copy in docs/spec/claims.md, which spec-drift keeps equal) now says that, and both doc comments say the same.
+
+**Why.** p8-prep review m4: stale paraphrases left by b643602, which no design edit preceded.

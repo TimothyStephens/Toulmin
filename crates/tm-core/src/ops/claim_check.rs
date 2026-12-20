@@ -46,8 +46,11 @@ pub struct Checked {
     pub evidence: Evidence,
     /// The cited versions whose file on disk differed from the pinned
     /// fingerprint at check time (7.3's "disk differs" column), from the
-    /// check's own hash: `evidence moved` follows the next scan, not this
-    /// check (7.3, item 66), so a front end says so; recorded nowhere.
+    /// check's own hash, each with what can be said of the next scan; a
+    /// front end prints that the file differs and what the next scan does
+    /// with it where that can be said, and never promises a flag (7.3;
+    /// owner ruling on punch list items 9 and 14, 2026-12-19); recorded
+    /// nowhere.
     pub disk_differs: Vec<DiskDiffers>,
 }
 
