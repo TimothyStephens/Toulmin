@@ -3052,3 +3052,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** p8-prep review M16.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review m5: tests for `tm table spec`'s other two cases and two clauses of the `E3203` message
+
+**What.** Tests only. `table_spec_names_no_scan_for_a_missing_file_and_refresh_hash_after_another_indexs_version`: a registered table deleted is `E3203` "... is not on disk, and its bytes are not kept" with no scan named (`table_spec::set` adds the way on only for a file on disk); and a file whose stat cache row on this index holds F7@v1's fingerprint while a second index (a second `XDG_CACHE_HOME` over the one record, 3.4) recorded F7@v2 and the file changed again is `E3203` naming `tm status --refresh --hash` (`version_first`), which records F7@v3, after which the spec is set. `the_e3203_says_only_its_fingerprint_is_kept_and_a_directory_is_never_read_as_one_file`: `tm table preview` of a fingerprint-only version whose file was edited (`files.rows`, through `locate_bytes`) says "only its fingerprint is kept", and `tm file panels` on a directory version says "raw is a directory, which is never read as one file". No code changes; no existing test changes.
+
+**Why.** p8-prep review m5. The regression tests the item also names for M1, M2, M4, and M16 are in those findings' commits.
+
+**Unverified in the sandbox.** Both tests link DuckDB.

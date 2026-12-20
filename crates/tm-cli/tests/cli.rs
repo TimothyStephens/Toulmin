@@ -1796,6 +1796,142 @@ fn the_e3203_of_a_kept_version_whose_object_is_gone_says_so_and_what_is_on_disk(
     );
 }
 
+/// m5 (p8-prep review; the guide audit's `tm table spec` way on): the two
+/// cases `table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it`
+/// does not reach. A missing file is `E3203` with no way on, since no scan
+/// versions a missing file. A file whose stat cache row on this index holds
+/// a fingerprint other than the latest version's, here because a second
+/// index (a second cache root over the one record, 3.4) recorded F6@v2 and
+/// the file changed again, names `tm status --refresh --hash`, after which
+/// the spec is set.
+#[test]
+fn table_spec_names_no_scan_for_a_missing_file_and_refresh_hash_after_another_indexs_version() {
+    let p = Project::fixture();
+    let spec = |path: &str| -> Vec<String> {
+        [
+            "table",
+            "spec",
+            path,
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+            "--missing",
+            "padj:NA",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let refused = |args: &[String]| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.refused(&args)
+    };
+
+    assert_eq!(register_copy(&p, "gone.tsv"), "F6@v1");
+    std::fs::remove_file(p.repo.join("gone.tsv")).unwrap();
+    let (exit, obj) = refused(&spec("gone.tsv"));
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("gone.tsv is not on disk")
+            && message.contains("its bytes are not kept")
+            && !message.contains("tm status"),
+        "looked for the missing file's state and no scan named; got {message}"
+    );
+
+    assert_eq!(register_copy(&p, "extra.tsv"), "F7@v1");
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let second_cache = p.tmp.path().join("cache2");
+    std::fs::create_dir_all(&second_cache).unwrap();
+    let out = p
+        .tm()
+        .env("XDG_CACHE_HOME", &second_cache)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "tm status on the second index: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F7@v2"]),
+        "the second index records the edit; got {v}"
+    );
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.60"),
+    )
+    .unwrap();
+    let (exit, obj) = refused(&spec("extra.tsv"));
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("extra.tsv on disk does not hash to")
+            && message.contains("run `tm status --refresh --hash` to version the file first"),
+        "looked for the --refresh --hash way on, this index's row holding F7@v1's fingerprint; got {message}"
+    );
+    let v = p.json(&["status", "--refresh", "--hash"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F7@v3"]), "{v}");
+    let args = spec("extra.tsv");
+    p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// m5 (p8-prep review; punch list item 6, `ops::bytes_missing`): the two
+/// clauses of the `E3203` message no test reached, each true of its case.
+/// A version kept as its fingerprint only, its file edited, read by
+/// `tm table preview` (`files.rows`): "only its fingerprint is kept". A
+/// directory version, read as one file by `tm file panels`: "is a
+/// directory, which is never read as one file".
+#[test]
+fn the_e3203_says_only_its_fingerprint_is_kept_and_a_directory_is_never_read_as_one_file() {
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F2@v1", "--fingerprint-only"]);
+    });
+    let text = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("samples.tsv"),
+        text.replace("S5\ttreated\t2", "S7\ttreated\t2"),
+    )
+    .unwrap();
+    let (exit, obj) = p.refused(&["table", "preview", "F2@v1", "--limit", "2"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("samples.tsv on disk does not hash to")
+            && message.contains("only its fingerprint is kept"),
+        "looked for the file's state and the fingerprint-only kept state; got {message}"
+    );
+
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    let (exit, obj) = p.refused(&["file", "panels", "F6@v1", "A"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("raw is a directory, which is never read as one file")
+            && message.contains("its bytes are not kept"),
+        "looked for the directory clause; got {message}"
+    );
+}
+
 /// Register `name`, de.tsv's table with one row more (a file no claim
 /// cites yet, whose bytes differ from every fixture file's: the object
 /// store is content-addressed, 11.21, so a byte-identical copy would share
