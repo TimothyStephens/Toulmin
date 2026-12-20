@@ -55,7 +55,7 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
             format!("{rel} is not a file inside the repository"),
         ));
     }
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let existing = {
         let mut tx = locked.core.tx()?;
         let r = reports(&mut tx)?.into_iter().find(|r| r.path == rel);

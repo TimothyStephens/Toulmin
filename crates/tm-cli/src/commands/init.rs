@@ -7,7 +7,7 @@ use tm_core::ops::project_init;
 use tm_core::{Dirs, Error};
 use tm_owner_cap::OwnerCap;
 
-use super::{Run, cwd, owner_done};
+use super::{Run, cwd, on_wait, owner_done};
 use crate::InitArgs;
 
 /// The rename probe's child: this binary, as `tm probe-child` (item 74).
@@ -27,7 +27,7 @@ pub fn run(cap: &OwnerCap, args: &InitArgs) -> Run {
     let (core, init) = match (&args.record, &args.attach) {
         (Some(record), None) => {
             let mut probe = probe_command()?;
-            project_init::init(cap, &root, record, dirs, Some(&mut probe))?
+            project_init::init(cap, &root, record, dirs, Some(&mut probe), on_wait)?
         }
         (None, Some(record)) => project_init::attach(cap, &root, record, dirs)?,
         _ => unreachable!("clap requires exactly one of --record and --attach"),

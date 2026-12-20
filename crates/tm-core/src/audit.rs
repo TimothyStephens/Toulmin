@@ -273,7 +273,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         return stopped(core, args, None, findings);
     }
 
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     locked.core.reload_settings()?;
     let since = match &args.since {
         Some(s) => Some(since_audit(locked.core, s)?),

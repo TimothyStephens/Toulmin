@@ -133,7 +133,7 @@ pub fn update_text(
         }
     };
     let revised = revised_event(claim_ref, &next)?;
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let actor = owner(cap);
     let ids = locked.preview_ids(&actor, std::slice::from_ref(&revised))?;
     let limit = locked.core.settings.rows_per_page();

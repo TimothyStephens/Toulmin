@@ -4526,6 +4526,58 @@ fn exit_code_3_when_the_lock_is_held_by_a_live_holder() {
     assert_eq!(exit, 3, "lock not acquired is exit 3; {obj}");
 }
 
+/// M9 (p8-prep review; 3.1: a command waiting for the lock prints the
+/// holder's host, process ID, and the time until a takeover is allowed):
+/// with a live holder's lock in place, `tm settings set` (opened with the
+/// index catch-up) and `tm audit` (opened without it, and locking after
+/// its first verification) each wait, name the holder on standard error,
+/// and go on once the lock file is gone.
+#[test]
+fn a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it() {
+    let p = Project::initialized();
+    let lock_path = p.tmp.path().join("record/main/lock");
+    let holder_line = |tick: u32| {
+        format!(
+            "{{\"epoch\":7,\"heartbeat\":\"2026-12-20T00:00:{:02}Z\",\"host\":\"login9\",\"pid\":4242,\"started\":\"2026-12-20T00:00:00Z\"}}\n",
+            tick % 60
+        )
+    };
+    let commands: [&[&str]; 2] = [&["settings", "set", "view.rows_per_page", "3"], &["audit"]];
+    for args in commands {
+        std::fs::write(&lock_path, holder_line(0)).unwrap();
+        let beating = {
+            let lock_path = lock_path.clone();
+            std::thread::spawn(move || {
+                for tick in 1..=8 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    std::fs::write(&lock_path, holder_line(tick)).unwrap();
+                }
+                std::fs::remove_file(&lock_path).unwrap();
+            })
+        };
+        let out = p.tm().args(args).output().unwrap();
+        beating.join().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "looked for tm {} to go on once the lock file was gone; got exit {:?} with stderr: {stderr}",
+            args.join(" "),
+            out.status.code()
+        );
+        assert!(
+            stderr.contains(
+                "tm: waiting for the lock held by login9:4242 (heartbeat 2026-12-20T00:00:"
+            ),
+            "looked for tm {} to name the holder while it waited (3.1); got stderr: {stderr}",
+            args.join(" ")
+        );
+        assert!(
+            stderr.contains("takeover allowed in "),
+            "the line gives the time until a takeover is allowed; got stderr: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
     let p = Project::fixture();

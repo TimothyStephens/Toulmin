@@ -421,7 +421,8 @@ tm settings set manifest.ignore "*.log" tmp/
 tm settings unset view.rows_per_page
 ```
 
-Every writing command takes a short lock on the record. A command that
+Every writing command takes a lock on the record; `tm audit` holds it
+while it re-hashes the files and re-runs the checks. A command that
 finds the lock held waits and says who holds it; `tm lock status` shows
 the holder and `tm lock break` takes over a lock whose heartbeat has
 stopped (and refuses one that still beats):

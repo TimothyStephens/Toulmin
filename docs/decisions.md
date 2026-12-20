@@ -3028,3 +3028,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** p8-prep review M7, owner's choice: resolve a handle to its path before `draft_format`.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M9: every writing command says who holds the lock while it waits
+
+**What.** 3.1 says a command waiting for the lock prints the holder's host, process ID, and the time until a takeover is allowed; every writing command passed a no-op to `Core::lock`, and only `tm lock break` passed the CLI's `on_wait`. The Core now carries the front end's wait notice, `Core::on_wait` (a `fn(&LockHolder, Duration)`, a no-op unless set), and `Core::lock(cap)` hands it to the Record's lock; the closure parameter is gone. The CLI sets its `on_wait` in `open` and `open_unsynced` (so `tm audit` too), and `project_init::init` takes it as a parameter and sets it before its one lock, since it builds its own Core. `tm lock break` keeps passing `on_wait` to `ops::lock::break_lock` as before. The line is printed at each poll of the wait (once a second by default), as `tm lock break` already printed it. getting-started's "Every writing command takes a short lock" drops "short" and says that `tm audit` holds the lock while it re-hashes the files and re-runs the checks (`audit.rs`: the lock is taken after the first verification and released after the report is written). Test: `a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it` (`tm settings set` and `tm audit` against a lock whose heartbeat changes, then is removed). No existing test's expectation changes; call sites follow the signatures: the five `fx.core.lock(&fx.cap, |_, _| {})` of `ops/locked_tests.rs` lose the closure, and `testutil.rs` and `tests/scenarios/common.rs` pass a no-op to `project_init::init`.
+
+**Why.** p8-prep review M9, as the reviewer wrote it: code per 3.1, and the guide's "short" dropped with the audit's hold stated.
+
+**Unverified in the sandbox.** The CLI test and the tm-core tests link DuckDB.

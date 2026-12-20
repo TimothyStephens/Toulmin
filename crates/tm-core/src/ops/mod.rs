@@ -70,6 +70,11 @@ pub struct Core {
     /// The working directory paths are given relative to, when not the
     /// repository root.
     pub cwd: Option<PathBuf>,
+    /// Told who holds the main-chain lock and the time until a takeover is
+    /// allowed, at each poll while [`Core::lock`] waits (3.1: a waiting
+    /// command says who holds the lock). A no-op unless the front end sets
+    /// it; the CLI sets its message at open.
+    pub on_wait: fn(&LockHolder, Duration),
 }
 
 impl Core {
@@ -124,6 +129,7 @@ impl Core {
             source: src,
             at: crate::now_at(),
             cwd: None,
+            on_wait: |_, _| {},
         })
     }
 
@@ -193,20 +199,17 @@ impl Core {
     }
 
     /// Take the main-chain lock (3.1) with the settings' heartbeat and
-    /// takeover, waiting for a live holder (`on_wait` is told who holds it
-    /// and the time until a takeover is allowed), and run read-in. `cap` is
-    /// the command's capability: the [`Locked`] it returns writes the
-    /// lock's queued events with it when the command is refused (item 75).
+    /// takeover, waiting for a live holder ([`Core::on_wait`] is told who
+    /// holds it and the time until a takeover is allowed), and run read-in.
+    /// `cap` is the command's capability: the [`Locked`] it returns writes
+    /// the lock's queued events with it when the command is refused (item
+    /// 75).
     ///
     /// # Errors
     /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record.
-    pub fn lock<'a>(
-        &'a mut self,
-        cap: &'a OwnerCap,
-        on_wait: impl FnMut(&LockHolder, Duration),
-    ) -> Result<Locked<'a>> {
+    pub fn lock<'a>(&'a mut self, cap: &'a OwnerCap) -> Result<Locked<'a>> {
         let opts = self.settings.lock_options();
-        let lock = self.project.record.lock(&opts, on_wait)?;
+        let lock = self.project.record.lock(&opts, self.on_wait)?;
         Locked::new(self, cap, lock)
     }
 }
