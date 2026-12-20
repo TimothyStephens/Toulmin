@@ -2197,9 +2197,10 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     let v6 = version_entry(&p, "F6", "F6@v1");
     assert_eq!(v6["kept"], "no", "{v6}");
     assert_eq!(kept_objects(&p), 5);
-    // 7.3 (m2): the add says on standard error that the disk differs,
-    // since the flag follows the next scan; a second claim over the same
-    // version shows the line with the JSON output unchanged.
+    // 7.3 (m2; punch list items 9 and 14): the add says on standard error
+    // that the disk differs and what the next scan does with it; a second
+    // claim over the same version shows the line with the JSON output
+    // unchanged.
     let out = p
         .tm()
         .args([

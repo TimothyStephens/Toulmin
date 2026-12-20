@@ -3138,3 +3138,9 @@ Existing test changed: `a_directory_version_shows_directory_true_and_the_reason_
 **Why.** Owner ruling R1 in the fix round for reviews/2026-12-20-p8-prep.md.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review n3: the R4 test's comment gives the line's content, not the flag, as what it says
+
+**What.** Comment only. In `an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_and_is_recorded`, the comment above the second add said the add prints the line "since the flag follows the next scan", the premise punch list items 9 and 14 replaced; it now says the line gives the difference and what the next scan does with it. The test's assertions are unchanged.
+
+**Why.** p8-prep review n3.
