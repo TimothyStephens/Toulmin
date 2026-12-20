@@ -20,12 +20,15 @@ Write the sentence in the Markdown report as a span with the claim's ref:
 ```
 
 The ref is `C<n>` for a claim you add yourself. Toulmin records the
-sentence you give `tm claim add` and compares it with the span's text:
-when they differ, as after you edit the span, `tm status` flags the claim
-`text drifted` until `tm claim update-text C1` records the span's text
-and re-runs the checks. A span inside a fenced code block is not a span;
-a span whose text holds inline code is recorded but its drift is not
-checkable.
+sentence you give `tm claim add` and compares it with the text of every
+span carrying the ref, in every registered report: when one differs, as
+after you edit the span, `tm status` flags the claim `text drifted`.
+`tm claim update-text C1` records the text of the first span with the
+ref in the claim's report and re-runs the checks; a span with other
+text, such as the same claim tagged in the abstract and in the results
+with different wording, stays drifted until edited to match. A span
+inside a fenced code block is not a span; a span whose text holds inline
+code is recorded but its drift is not checkable.
 
 ## Citations: `--cited`
 

@@ -148,10 +148,17 @@ impl Name {
     /// gate A's one revision, `tm claim update-text`, re-checks the same
     /// assertion over the same pinned bytes, so the fold clears the flag at
     /// the revision and raises it again at the check; a supersede or a
-    /// retract clears it.
+    /// retract clears it. `text drifted`: every span carrying the ref, in
+    /// every registered report, is compared with the recorded sentence,
+    /// and `tm claim update-text` records the first span with the ref in
+    /// the claim's report (`claim_update_text.rs`), so a span with other
+    /// text stays drifted until it is edited to match.
     #[must_use]
     pub fn next_command(self) -> &'static str {
         match self {
+            Name::TextDrifted => {
+                "`tm claim update-text`, which records the first span with the ref in the claim's report, or editing the span to match; each span with the ref is compared, so one with other text stays drifted until edited to match"
+            }
             Name::AssertionFails => {
                 "A supersede, or a retract (`tm claim update-text` re-checks the same assertion)"
             }
@@ -246,7 +253,8 @@ mod tests {
     /// rerun, nor `tm run`, which are later gates' (owner ruling,
     /// 2026-12-19; punch list item 11), and `assertion fails` names no
     /// revision, which clears nothing in gate A (review M3); `text drifted`
-    /// carries 5.6's clearing action.
+    /// says which span `tm claim update-text` records and that the others
+    /// stay drifted (review M8).
     #[test]
     fn gate_a_next_names_no_later_gate_command() {
         for n in Name::ALL.iter().filter(|n| n.gate_a() != GateA::NotListed) {
@@ -279,9 +287,11 @@ mod tests {
             Name::EvidenceMoved.clearing_action(),
             "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract"
         );
-        assert_eq!(
-            Name::TextDrifted.next_command(),
-            Name::TextDrifted.clearing_action()
+        let text_drifted = Name::TextDrifted.next_command();
+        assert!(
+            text_drifted.starts_with("`tm claim update-text`, which records the first span")
+                && text_drifted.contains("stays drifted until edited to match"),
+            "text drifted names the first span and the others: {text_drifted}"
         );
     }
 

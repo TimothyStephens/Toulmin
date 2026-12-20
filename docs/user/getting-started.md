@@ -271,7 +271,11 @@ tm report list
 ```
 
 When you edit a sentence in the report, `tm status` flags that claim
-`text drifted`; record the new text and re-run the checks with:
+`text drifted`: every span carrying the claim's ref, in every registered
+report, is compared with the recorded sentence. `tm claim update-text`
+records the text of the first span with the ref in the claim's report
+and re-runs the checks; a span with other text stays drifted until you
+edit it to match:
 
 ```sh
 tm claim update-text C3
