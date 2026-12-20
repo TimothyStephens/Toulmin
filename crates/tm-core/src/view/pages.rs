@@ -413,7 +413,9 @@ pub struct ClaimPage {
     pub recomputed: Option<String>,
     /// The cap.
     pub rows_per_page: usize,
-    /// The command that reads the rest.
+    /// The command that reads every row of every step: `--limit` the
+    /// largest true row count, since the JSON's default limit is the
+    /// page's own cap (section 10).
     pub evidence_cmd: String,
     /// Flags.
     pub flags: Vec<FlagView>,
@@ -431,7 +433,7 @@ pub struct ClaimPage {
     pub citing_count: String,
     /// More rows than shown.
     pub citing_capped: bool,
-    /// The command that reads the rest.
+    /// The command that reads every such row: `--limit` the true count.
     pub citing_cmd: String,
     /// The analysis trees.
     pub trees: Vec<TreeView>,
@@ -1163,6 +1165,18 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
     })
 }
 
+/// The largest true row count among a `claims.evidence` result's steps:
+/// the `--limit` that returns every row of every step.
+fn largest_row_count(evidence: &Value) -> u64 {
+    evidence["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["row_count"].as_u64())
+        .max()
+        .unwrap_or(0)
+}
+
 /// The `claims.evidence` result as the steps section.
 #[allow(
     clippy::too_many_lines,
@@ -1460,7 +1474,10 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         beyond_cap,
         recomputed,
         rows_per_page: limit,
-        evidence_cmd: format!("tm claim evidence {claim_ref} --json"),
+        evidence_cmd: format!(
+            "tm claim evidence {claim_ref} --limit {} --json",
+            largest_row_count(&evidence)
+        ),
         flags: flag_views(&show["flags"], prefix),
         reviews: show["reviews"]
             .as_array()
@@ -1477,7 +1494,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         citing,
         citing_count: thousands(citing_count),
         citing_capped,
-        citing_cmd: format!("tm claim citing-rows {claim_ref} --json"),
+        citing_cmd: format!("tm claim citing-rows {claim_ref} --limit {citing_count} --json"),
         trees,
         history: history
             .as_array()

@@ -3168,3 +3168,11 @@ Existing test changed: `a_directory_version_shows_directory_true_and_the_reason_
 Existing test changed, as the item rules: `gate_a_next_names_no_later_gate_command` (`tm-claims`) is extended to assert that `assertion fails`' next starts "A supersede, or a retract" and names no revision; its other assertions are unchanged.
 
 **Why.** p8-prep review M3.
+
+## 2026-12-20 P8 (p8-prep) review M5: the claim page names `--limit` in the command that reads every row
+
+**What.** The claim page said `tm claim evidence C --json` and `tm claim citing-rows C --json` return the rest of the capped tables, while both default their `limit` to `view.rows_per_page` (section 10; `read/claims.rs`), the page's own cap, so they returned the rows already shown. Owner's choice: the page names `--limit`, with no section 10 change. The Evidence section now names `tm claim evidence <ref> --limit N --json`, N the largest true row count among the steps of the page's `claims.evidence` result (`largest_row_count`), and the citing-rows line, shown when capped, names `tm claim citing-rows <ref> --limit N --json` with N its true count; each "returns every row" ("returns them all" for the citing rows), which a limit of the largest count makes true. 11.20 names "`tm claim evidence --json`" and "`tm claim citing-rows <ref> --json`" as the way to read the rest; the page's command is that command with `--limit`, which 11.20 does not exclude, and 11.20 is not edited. Test: `the_claim_page_names_the_limit_that_returns_every_row` (`view.rows_per_page` 3; the page names `--limit 12` for claim 1, whose steps hold 12, 8, 8, and 5 rows, and that command returns every row of every step while the default returns 3; the citing-rows command, when shown, returns its stated count). No existing test's expectation changes: no test read the two commands.
+
+**Why.** p8-prep review M5, owner's choice.
+
+**Unverified in the sandbox.** The test links DuckDB.

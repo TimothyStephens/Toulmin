@@ -4309,6 +4309,64 @@ fn with_the_pinned_bytes_unavailable_the_assertion_is_not_checkable_and_the_cach
     );
 }
 
+/// M5 (p8-prep review; owner's choice): the claim page's Evidence section
+/// names `tm claim evidence <ref> --limit N --json` with N the largest
+/// true row count among its steps, since the JSON's default limit is the
+/// page's own cap, and that command returns every row of every step; the
+/// citing-rows line, when capped, names `--limit` with its true count.
+/// With `view.rows_per_page` 3, claim 1's steps hold 12, 8, 8, and 5 rows.
+#[test]
+fn the_claim_page_names_the_limit_that_returns_every_row() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "view.rows_per_page", "3"]);
+    let out = p.tmp.path().join("limited");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+    let named = "<code>tm claim evidence C1 --limit 12 --json</code> returns every row";
+    assert!(
+        page.contains(named),
+        "looked for {named:?} on C1's page; the page around \"tm claim evidence\": {}",
+        around(&page, "tm claim evidence", 200)
+    );
+    let all = p.json(&["claim", "evidence", "C1", "--limit", "12"]);
+    let counts: Vec<(u64, usize)> = all["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["row_count"].as_u64().unwrap(),
+                s["rows"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [(12, 12), (8, 8), (8, 8), (5, 5)],
+        "the named command returns every row of every step; got {counts:?}"
+    );
+    let capped = p.json(&["claim", "evidence", "C1"]);
+    assert_eq!(
+        capped["steps"][0]["rows"].as_array().unwrap().len(),
+        3,
+        "without --limit the JSON stops at the page's cap; got {}",
+        capped["steps"][0]
+    );
+    if let Some(i) = page.find("tm claim citing-rows C1 --limit ") {
+        let rest = &page[i + "tm claim citing-rows C1 --limit ".len()..];
+        let n: usize = rest[..rest.find(' ').unwrap()].parse().unwrap();
+        let rows = p.json(&["claim", "citing-rows", "C1", "--limit", &n.to_string()]);
+        assert_eq!(
+            (
+                rows["row_count"].as_u64(),
+                rows["rows"].as_array().map(Vec::len)
+            ),
+            (Some(n as u64), Some(n)),
+            "the named citing-rows command returns every row; got {rows}"
+        );
+    }
+}
+
 /// 7.2 and 11.20: a claim page for a version whose pinned bytes are gone
 /// shows the recorded assertion check as not checkable, never as holds or
 /// fails, its Evidence section says `claims.evidence` was refused with
