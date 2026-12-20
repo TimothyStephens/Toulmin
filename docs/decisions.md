@@ -3044,3 +3044,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** p8-prep review M14: code per section 9's row.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M16: `tm audit --since` skips only a file its stat cache row confirmed after that audit
+
+**What.** `rehash_files` skipped every file whose stat cache row had `confirmed_at` at or after the `--since` audit, and `stat_cache::put` writes `confirmed_at` on every row, including the row a plain `tm status` writes for a file above `hashing.inline_threshold` it left `possibly changed (unconfirmed)` (a snapshot, no fingerprint) and for a missing file (no snapshot). So a file changed or deleted after the last audit, whose scan confirmed nothing, was neither re-hashed nor listed, against `--since`'s help ("skip re-hashing files confirmed at or after that audit") and 7.3 ("`tm audit --since` is the one check that trusts a confirmation, for the files it skips"). The skip now also needs the row to hold a snapshot and a fingerprint, the reviewer's condition; such a file is re-hashed (a mismatch reported under `E3401`) or, absent, listed with `observed` null. The row's fingerprint is not compared with the latest version's: a row is written with the fingerprint its snapshot was confirmed against, and the condition is the reviewer's as written. The help text and 7.3 are now true and are not edited. Test: `audit_since_rehashes_a_file_left_unconfirmed_and_lists_one_found_missing_after_the_audit` (a 1.1 MB table changed above a 1 MiB threshold and `counts.tsv` deleted after an audit; `tm audit --since LAST` lists both, and `tm audit last` counts one file re-hashed and one mismatch). No existing test's expectation changes: the `--since` audit of `audit_reports_zero_differences_twice_and_audit_last_reads_it_back` runs on rows the first audit confirmed.
+
+**Why.** p8-prep review M16.
+
+**Unverified in the sandbox.** The test links DuckDB.

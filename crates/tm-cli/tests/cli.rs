@@ -3731,6 +3731,70 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
     assert!(text.contains("verdicts re-run 10, changed 7"), "{text}");
 }
 
+/// M16 (p8-prep review; 7.3: `tm audit --since` trusts a confirmation, for
+/// the files it skips; `--since`'s help, "files confirmed at or after that
+/// audit"): after an audit, a file above `hashing.inline_threshold` that a
+/// plain `tm status` left `possibly changed (unconfirmed)`, and a file that
+/// scan found missing, each have a stat cache row written after the audit
+/// but confirming nothing; `tm audit --since LAST` re-hashes the first,
+/// reporting the mismatch, and lists the second as absent, while the files
+/// the audit confirmed are skipped.
+#[test]
+fn audit_since_rehashes_a_file_left_unconfirmed_and_lists_one_found_missing_after_the_audit() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "hashing.inline_threshold", "1"]);
+    assert_eq!(register_big_table(&p), "F6@v1");
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(p.repo.join("big.tsv"))
+        .unwrap();
+    writeln!(f, "G99999999\t1").unwrap();
+    drop(f);
+    std::fs::remove_file(p.repo.join("counts.tsv")).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        (
+            &v["scan"]["new_versions"],
+            &v["scan"]["unconfirmed"],
+            &v["scan"]["missing"]
+        ),
+        (&json!([]), &json!(["big.tsv"]), &json!(["counts.tsv"])),
+        "plain tm status leaves big.tsv unconfirmed and lists counts.tsv missing; got {v}"
+    );
+    let b = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["since"], a["event"], "{b}");
+    let files = b["report"]["files"].as_array().unwrap();
+    let entry = |path: &str| {
+        files.iter().find(|f| f["path"] == path).unwrap_or_else(|| {
+            panic!("looked for {path} among the --since audit's files; got {files:?}")
+        })
+    };
+    let big = entry("big.tsv");
+    assert!(
+        big["version"] == "F6@v1"
+            && big["observed"].is_string()
+            && big["observed"] != big["expected"],
+        "looked for big.tsv re-hashed and reported as differing from F6@v1; got {big}"
+    );
+    let counts = entry("counts.tsv");
+    assert!(
+        counts["observed"].is_null(),
+        "looked for counts.tsv listed as absent, observed null; got {counts}"
+    );
+    assert_eq!(files.len(), 2, "no other file is listed; got {files:?}");
+    let last = p.json(&["audit", "last"]);
+    assert_eq!(
+        (
+            &last["counts"]["files_rehashed"],
+            &last["counts"]["mismatches"]
+        ),
+        (&json!(1), &json!(1)),
+        "big.tsv alone is re-hashed; the files the first audit confirmed are skipped; got {last}"
+    );
+}
+
 // --------------------------------------------------------- doctor, lock, settings
 
 /// Item 48's trust model, part (a) (owner ruling, 2026-12-07; built
