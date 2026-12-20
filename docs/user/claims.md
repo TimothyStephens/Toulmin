@@ -229,7 +229,9 @@ fixture so the view has something to show.
   `E3203` with which that query was refused, instead of the tables.
 - **Flags** with the action that clears each; **Reviews**.
 - **Other claims citing these rows**: the rows of this claim's final
-  table that another claim also cites, with those claims. For a claim
+  table that another claim's checked final table (its key map) also
+  holds, with those claims; a claim with no assertion check, such as a
+  qualitative claim citing a row by key, is never listed. For a claim
   whose steps group rows, the section says the query does not apply,
   since a group's key is not a row key.
 - **Analysis tree**: in gate A, the registered input itself; later gates

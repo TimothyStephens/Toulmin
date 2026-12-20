@@ -3226,3 +3226,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. The kind table's `mixed` row said "`--assert`, with or without `--steps`"; a claim with an assertion, no `--steps`, and no `cells` citation is refused with `E6002` whatever its kind (`claim_add.rs`, `build_content`; 7.2). The row now says "`--assert`, with `--steps` or, without them, a `cells` citation", as the `quantitative` row already does.
 
 **Why.** p8-prep review M17.
+
+## 2026-12-20 P8 (p8-prep) review M18: claims.md says other claims citing these rows are matched through key maps
+
+**What.** Docs only. claims.md's bullet said the section lists the rows of this claim's final table "that another claim also cites". `claims.citing_rows` joins `claim_keys` (`read/claims.rs`), which the Claims fold fills from each check's `key_map` (`tm-claims/src/fold.rs`), so a claim with no assertion check, a qualitative claim citing `F1@v1#gene_id=G05` for one, has no key map and is never listed though it cites the row. The bullet now says the rows another claim's checked final table (its key map) also holds, and that a claim with no assertion check is never listed.
+
+**Why.** p8-prep review M18.
