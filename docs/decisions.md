@@ -3160,3 +3160,11 @@ Existing test changed: `a_directory_version_shows_directory_true_and_the_reason_
 **Why.** p8-prep review M2, owner's choice (a), with the test the item names.
 
 **Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M3: `assertion fails`' next names a supersede and a retract, not a revision
+
+**What.** Gate A's next for `assertion fails` was 5.6's clearing column, "A revision, a supersede, or a retract". Gate A's one revision is `tm claim update-text`, whose batch is `claim.revised` then `claim.checked` with the steps, assertion, and cited versions unchanged (`claim_update_text.rs`): the Claims fold clears the flag at the revision (`fold.rs`, `revised`) and raises it again at the check when the assertion still fails over the same pinned bytes (`checked`). Only `claim.retracted` and `claim.superseded` clear it for good (`fold.rs`). `Name::next_command` now gives the reviewer's text, "A supersede, or a retract (`tm claim update-text` re-checks the same assertion)"; 5.6's column stays as it is for the gates where a revision changes the assertion. getting-started section 5 and claims.md's Flags bullet say each flag is listed with "the action that clears it", not "the command".
+
+Existing test changed, as the item rules: `gate_a_next_names_no_later_gate_command` (`tm-claims`) is extended to assert that `assertion fails`' next starts "A supersede, or a retract" and names no revision; its other assertions are unchanged.
+
+**Why.** p8-prep review M3.

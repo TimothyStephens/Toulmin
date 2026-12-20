@@ -218,7 +218,7 @@ fixture so the view has something to show.
   rows are the cited rows; the row and the column the assertion names
   are emphasized, and a named row beyond the cap is shown with its
   position. `tm claim evidence C1 --json` returns the same tables.
-- **Flags** with the command that clears each; **Reviews**.
+- **Flags** with the action that clears each; **Reviews**.
 - **Other claims citing these rows**: the rows of this claim's final
   table that another claim also cites, with those claims. For a claim
   whose steps group rows, the section says the query does not apply,

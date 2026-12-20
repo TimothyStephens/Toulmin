@@ -144,10 +144,17 @@ impl Name {
     /// other registered file. `expected-missing`: computed from the stat
     /// cache row of a file a scan found missing, so it lasts while the file
     /// is missing; a `tm status` that finds the file back writes a snapshot
-    /// and clears it (owner ruling R2, 2026-12-20).
+    /// and clears it (owner ruling R2, 2026-12-20). `assertion fails`:
+    /// gate A's one revision, `tm claim update-text`, re-checks the same
+    /// assertion over the same pinned bytes, so the fold clears the flag at
+    /// the revision and raises it again at the check; a supersede or a
+    /// retract clears it.
     #[must_use]
     pub fn next_command(self) -> &'static str {
         match self {
+            Name::AssertionFails => {
+                "A supersede, or a retract (`tm claim update-text` re-checks the same assertion)"
+            }
             Name::ExpectedMissing => {
                 "The file back on disk, at the next `tm status`; the flag lasts while the file is missing"
             }
@@ -237,8 +244,9 @@ mod tests {
 
     /// Gate A's next command names neither 5.6's `tm claim accept`, a
     /// rerun, nor `tm run`, which are later gates' (owner ruling,
-    /// 2026-12-19; punch list item 11); `text drifted` carries 5.6's
-    /// clearing action.
+    /// 2026-12-19; punch list item 11), and `assertion fails` names no
+    /// revision, which clears nothing in gate A (review M3); `text drifted`
+    /// carries 5.6's clearing action.
     #[test]
     fn gate_a_next_names_no_later_gate_command() {
         for n in Name::ALL.iter().filter(|n| n.gate_a() != GateA::NotListed) {
@@ -255,6 +263,12 @@ mod tests {
             Name::PossiblyChangedUnconfirmed
                 .next_command()
                 .starts_with("`tm status --hash`")
+        );
+        let assertion_fails = Name::AssertionFails.next_command();
+        assert!(
+            assertion_fails.starts_with("A supersede, or a retract")
+                && !assertion_fails.to_lowercase().contains("revision"),
+            "assertion fails names no revision: {assertion_fails}"
         );
         assert!(
             Name::EvidenceMoved

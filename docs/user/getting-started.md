@@ -247,7 +247,7 @@ change.
 ## 5. Spans, drift, and corrections
 
 `tm status` reads in, scans the registered inputs for changes, rescans
-the report's spans, and lists every open flag with the command that
+the report's spans, and lists every open flag with the action that
 clears it:
 
 ```sh
