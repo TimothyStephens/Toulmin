@@ -488,6 +488,59 @@ fn init_attach_binds_a_second_checkout_to_the_record() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// M14 (p8-prep review; section 9's `project.init` permission, "the
+/// project root is a git repository"): `tm init --attach` in a directory
+/// without `.git` is `E2009`, as `tm init --record` is, and writes neither
+/// a project file nor the directory's root into the binding.
+#[test]
+fn init_attach_refuses_a_directory_without_git_and_writes_nothing() {
+    let p = Project::initialized();
+    let record = p.tmp.path().join("record");
+    let bindings = p.tmp.path().join("config/toulmin/projects");
+    let binding_files = |dir: &Path| -> Vec<(PathBuf, String)> {
+        let mut v: Vec<(PathBuf, String)> = walk(dir)
+            .into_iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(&f).unwrap();
+                (f, text)
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = binding_files(&bindings);
+    assert_eq!(before.len(), 1, "one binding after tm init; got {before:?}");
+    let bare = p.tmp.path().join("no-git");
+    std::fs::create_dir_all(&bare).unwrap();
+    let out = p
+        .tm()
+        .current_dir(&bare)
+        .args(["init", "--attach", record.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "looked for the error object; got stdout {} and stderr {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_eq!(
+        (out.status.code(), v["code"].as_str()),
+        (Some(1), Some("E2009")),
+        "looked for E2009 from tm init --attach without .git; got {v}"
+    );
+    assert!(
+        !bare.join(".toulmin").exists(),
+        "no project file is written in the refused directory"
+    );
+    assert_eq!(
+        binding_files(&bindings),
+        before,
+        "the binding is unchanged by the refused attach"
+    );
+}
+
 // ---------------------------------------------------------------- status
 
 #[test]

@@ -78,6 +78,24 @@ pub fn check_record_filesystem(
     }
 }
 
+/// Section 9's `project.init` permission, for `--record` and `--attach`
+/// alike: the project root is a git repository.
+///
+/// # Errors
+/// `E2009`.
+fn require_git_repository(repo_root: &Path) -> Result<()> {
+    if is_git_repository(repo_root) {
+        return Ok(());
+    }
+    Err(Error::code(
+        Code::E2009,
+        format!(
+            "{} is not a git repository (no .git); Toulmin runs alongside git",
+            repo_root.display()
+        ),
+    ))
+}
+
 /// `tm init --record PATH`. `on_wait` is the front end's lock-wait notice
 /// ([`Core::on_wait`]), set on the Core before it takes the lock.
 ///
@@ -96,15 +114,7 @@ pub fn init(
     on_wait: fn(&LockHolder, Duration),
 ) -> Result<(Core, Initialized)> {
     let repo_root = canonical_path(repo_root)?;
-    if !is_git_repository(&repo_root) {
-        return Err(Error::code(
-            Code::E2009,
-            format!(
-                "{} is not a git repository (no .git); Toulmin runs alongside git",
-                repo_root.display()
-            ),
-        ));
-    }
+    require_git_repository(&repo_root)?;
     if let Some(existing) = ProjectFile::read(&repo_root)? {
         return Err(Error::code(
             Code::E2011,
@@ -176,9 +186,10 @@ pub fn init(
 /// none, and adds this root to the binding; no event.
 ///
 /// # Errors
-/// `E2007` no `record.json`; `E2004` the repository's project file names
-/// another project; `E2006` a binding for the project names another record;
-/// `Error::Io`.
+/// `E2009` the project root is not a git repository (checked first, before
+/// anything is written); `E2007` no `record.json`; `E2004` the
+/// repository's project file names another project; `E2006` a binding for
+/// the project names another record; `Error::Io`.
 pub fn attach(
     _cap: &OwnerCap,
     repo_root: &Path,
@@ -186,6 +197,7 @@ pub fn attach(
     dirs: Dirs,
 ) -> Result<(Core, Initialized)> {
     let repo_root = canonical_path(repo_root)?;
+    require_git_repository(&repo_root)?;
     let record_abs = canonical_path(record_path)?;
     let record = Record::open(&record_abs)?;
     let project_id = record.header().project_id.clone();

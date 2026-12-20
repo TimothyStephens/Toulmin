@@ -3036,3 +3036,11 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 **Why.** p8-prep review M9, as the reviewer wrote it: code per 3.1, and the guide's "short" dropped with the audit's hold stated.
 
 **Unverified in the sandbox.** The CLI test and the tm-core tests link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M14: `tm init --attach` refuses a directory without `.git` (`E2009`)
+
+**What.** Section 9's `project.init` row puts "the project root is a git repository" in the permission, for `--attach` as for `--record`; `attach` had no check, so `tm init --attach` in a directory without `.git` wrote a project file there and added the directory to the binding. `attach` now checks first, before reading the record or writing anything, through the one helper `init` uses (`require_git_repository`, the message unchanged). getting-started's "it refuses a directory without `.git`, `E2009`" and README's "`tm init` wants a git repository" are now true of both forms and are not edited. Test: `init_attach_refuses_a_directory_without_git_and_writes_nothing` (`E2009`, exit 1, no `.toulmin/` written, the binding file unchanged). No existing test's expectation changes: `init_attach_binds_a_second_checkout_to_the_record` attaches a copy that carries `.git`.
+
+**Why.** p8-prep review M14: code per section 9's row.
+
+**Unverified in the sandbox.** The test links DuckDB.
