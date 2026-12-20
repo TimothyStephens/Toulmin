@@ -816,6 +816,26 @@ fn shown_unavailable(
     out
 }
 
+/// The assertion outcome a page or the CLI shows for a recorded verdict
+/// (7.3: `error` is shown with its code; 11.20): the recorded outcome,
+/// else `error` when the verdict's `error` member is set, which is a check
+/// the Checker stopped before the assertion (11.16: `assertion` `null`
+/// beside `error`; a step's `E5002`, or an `E6004` after `tm table spec`
+/// set a cited table's spec again). `None` only for a verdict with
+/// neither, a claim with no assertion check (7.2's "no system check"),
+/// whose `error` is `null` (`not_run_members`). `assertion` is the body's
+/// `assertion.outcome` or a `claims.list` summary's `assertion`, `error`
+/// the member beside it; the index's `assertion_outcome` stays `NULL` for
+/// an errored check, and this is how every reader shows it.
+#[must_use]
+pub fn shown_assertion<'a>(assertion: Option<&'a str>, error: Option<&Value>) -> Option<&'a str> {
+    match assertion {
+        Some(outcome) => Some(outcome),
+        None if error.is_some_and(|e| !e.is_null()) => Some("error"),
+        None => None,
+    }
+}
+
 /// The clause the claim page and `tm claim check` show beside an
 /// assertion check the Checker did not run (11.20; 7.2), a pure function
 /// of the verdict body and the `files.show` results for the files
@@ -898,6 +918,23 @@ pub fn bytes_unavailable_reason(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// M4 (p8-prep review): a check the Checker stopped before the
+    /// assertion records `assertion` `null` beside `error`, and is shown as
+    /// `error`; a claim with no assertion check has `error` `null` and is
+    /// shown as no system check; a recorded outcome is shown as it is.
+    #[test]
+    fn an_errored_check_shows_its_assertion_as_error_and_no_assertion_shows_none() {
+        let error = json!({"code": "E6004", "message": "< on Some(Str) and Some(Dec)"});
+        assert_eq!(shown_assertion(None, Some(&error)), Some("error"));
+        assert_eq!(shown_assertion(None, Some(&Value::Null)), None);
+        assert_eq!(shown_assertion(None, None), None);
+        assert_eq!(
+            shown_assertion(Some("holds"), Some(&Value::Null)),
+            Some("holds")
+        );
+        assert_eq!(shown_assertion(Some("error"), Some(&error)), Some("error"));
+    }
 
     fn show(file: &str, path: &str, kept: &str) -> Value {
         json!({

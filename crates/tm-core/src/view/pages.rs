@@ -618,7 +618,8 @@ fn flag_views(list: &Value, prefix: &str) -> Vec<FlagView> {
 }
 
 /// A verdict summary (`claims.list`) or body (`claim.checked`) as one cell
-/// of outcome spans ([`checks_html`]).
+/// of outcome spans ([`checks_html`]), an errored check's assertion as
+/// `error` ([`claims::shown_assertion`]).
 fn verdict_html(v: &Value) -> String {
     let error_code = v
         .get("error")
@@ -632,7 +633,11 @@ fn verdict_html(v: &Value) -> String {
         .get("assertion")
         .map(|a| a.get("outcome").unwrap_or(a))
         .and_then(Value::as_str);
-    checks_html(evidence, assertion, error_code)
+    checks_html(
+        evidence,
+        claims::shown_assertion(assertion, v.get("error")),
+        error_code,
+    )
 }
 
 fn claim_link(c: &Value, prefix: &str) -> ClaimLink {
@@ -899,7 +904,11 @@ fn verdict_view(v: &Value, unavailable: Option<&str>) -> VerdictView {
     VerdictView {
         evidence_html: outcome_html("evidence", evidence["outcome"].as_str(), error_code),
         evidence_detail: opt_text(&evidence["detail"]),
-        assertion_html: outcome_html("assertion", assertion["outcome"].as_str(), error_code),
+        assertion_html: outcome_html(
+            "assertion",
+            claims::shown_assertion(assertion["outcome"].as_str(), error),
+            error_code,
+        ),
         assertion_text: (!assertion.is_null()).then(|| {
             if let Some(reason) = unavailable {
                 return reason.to_owned();
@@ -1107,7 +1116,11 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
                     let error_code = v["error"]["code"].as_str();
                     (
                         outcome_html("evidence", v["evidence"].as_str(), error_code),
-                        outcome_html("assertion", v["assertion"].as_str(), error_code),
+                        outcome_html(
+                            "assertion",
+                            claims::shown_assertion(v["assertion"].as_str(), v.get("error")),
+                            error_code,
+                        ),
                     )
                 }
                 _ => (

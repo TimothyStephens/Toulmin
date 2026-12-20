@@ -191,10 +191,12 @@ pub fn verdict_json(body: &Map<String, Value>) -> Value {
     })
 }
 
-/// The verdict as text: each check with its outcome, then the per-step row
-/// counts (CUJ 6). `unavailable` is the reason beside an assertion check
-/// the Checker did not run (`tm_core::read::claims::bytes_unavailable_reason`,
-/// the claim page's clause), `None` for any other body.
+/// The verdict as text: each check with its outcome (an errored check's
+/// assertion as `error` with its code, `shown_assertion`), then the
+/// per-step row counts (CUJ 6). `unavailable` is the reason beside an
+/// assertion check the Checker did not run
+/// (`tm_core::read::claims::bytes_unavailable_reason`, the claim page's
+/// clause), `None` for any other body.
 pub fn verdict_text(body: &Map<String, Value>, unavailable: Option<&str>) -> String {
     let mut out = String::new();
     let evidence = body.get("evidence").and_then(|e| e.get("outcome"));
@@ -223,7 +225,15 @@ pub fn verdict_text(body: &Map<String, Value>, unavailable: Option<&str>) -> Str
             }
             out.push('\n');
         }
-        _ => out.push_str("assertion: no system check\n"),
+        _ => match tm_core::read::claims::shown_assertion(None, body.get("error")) {
+            Some(word) => {
+                let code = body
+                    .get("error")
+                    .map_or_else(|| "-".to_owned(), |e| str_of(e, "code"));
+                let _ = writeln!(out, "assertion: {word} ({code})");
+            }
+            None => out.push_str("assertion: no system check\n"),
+        },
     }
     if let Some(Value::Object(e)) = body.get("error") {
         let _ = writeln!(

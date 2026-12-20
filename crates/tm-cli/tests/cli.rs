@@ -3924,6 +3924,121 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
     );
 }
 
+/// M4 (p8-prep review; 7.3: `error` is shown with its code; 11.20): a
+/// check the Checker stops before the assertion records `assertion` `null`
+/// beside `error`. Here `tm table spec` sets de.tsv's spec again with
+/// `padj` a `str`, so claim 1's `padj < 0.05` no longer validates
+/// (`E6004`) at `tm claim check`. The CLI's text, the claim page, the
+/// report page, and the index cell show the assertion as `error (E6004)`,
+/// never as "no system check", and the index cell is not-all-hold with the
+/// error listed first.
+#[test]
+fn an_errored_check_shows_its_assertion_as_error_with_its_code_on_every_reader() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "Differential expression, cold stress",
+        "--description",
+        "Per-gene log2 fold change, adjusted p-value, and base mean",
+    ]);
+    p.ok(&[
+        "table",
+        "spec",
+        "de.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    p.ok(&["report", "add", "report.md"]);
+    let args = p.claim_args(1);
+    let mut full = vec!["claim", "add"];
+    full.extend(args.iter().map(String::as_str));
+    let added = p.json(&full);
+    assert_eq!(
+        (&added["ref"], &added["verdict"]["assertion"]["outcome"]),
+        (&json!("C1"), &json!("holds")),
+        "claim 1 holds under the fixture's spec; got {added}"
+    );
+    p.ok(&[
+        "table",
+        "spec",
+        "de.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:str,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"],
+            &c["verdict"]["error"]["code"]
+        ),
+        (&json!("holds"), &Value::Null, &json!("E6004")),
+        "looked for the check stopped before the assertion: evidence holds, assertion null, error E6004; got {c}"
+    );
+    let text = p.ok(&["claim", "check", "C1"]);
+    assert!(
+        text.contains("assertion: error (E6004)") && !text.contains("no system check"),
+        "looked for tm claim check's text to show the assertion as error (E6004); got {text}"
+    );
+    let out = p.tmp.path().join("errored");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let error_span = "<span class=\"verdict assertion error\">error (E6004)</span>";
+    let page = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+    assert!(
+        page.contains(&format!("<tr><th>Assertion</th><td>{error_span}")),
+        "looked for the claim page's verdict to show the assertion as error (E6004); the page around \"Assertion\": {}",
+        around(&page, "<tr><th>Assertion</th><td><span", 200)
+    );
+    assert!(
+        !page.contains("no system check"),
+        "looked for no \"no system check\" on the page of a claim with an assertion check; the page around it: {}",
+        around(&page, "no system check", 200)
+    );
+    let shown = tm_data(&page)
+        .into_iter()
+        .find(|e| e["query"] == "claims.show")
+        .expect("the claims.show call is embedded");
+    let recorded = shown["result"]["verdicts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(
+        (
+            &recorded["body"]["assertion"],
+            &recorded["body"]["error"]["code"]
+        ),
+        (&Value::Null, &json!("E6004")),
+        "the page shows the recorded errored verdict; got {recorded}"
+    );
+    let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
+    assert!(
+        report.contains(&format!("<td>{error_span}</td>")),
+        "looked for the report page's assertion column to show error (E6004); the page around \"error (\": {}",
+        around(&report, "error (", 200)
+    );
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let cell = format!(
+        "<span class=\"checks not-all-hold\">assertion {error_span}; evidence <span class=\"verdict evidence holds\">holds</span></span>"
+    );
+    assert!(
+        index.contains(&cell),
+        "looked for C1's index cell not-all-hold with the errored assertion first; the index around \"checks\": {}",
+        around(&index, "<span class=\"checks", 300)
+    );
+}
+
 #[test]
 fn doctor_reports_the_directories_and_the_engine() {
     let p = Project::initialized();

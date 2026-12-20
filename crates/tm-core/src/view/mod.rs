@@ -367,7 +367,9 @@ pub fn outcome_html(check: &str, outcome: Option<&str>, error_code: Option<&str>
 /// One cell listing a claim's checks (the index, a report page, a file
 /// page; 11.20): a check that does not hold is listed first, and the cell's
 /// class is `checks all-hold` only when every check holds (a qualitative
-/// claim's one check is its evidence), else `checks not-all-hold`, inside
+/// claim's one check is its evidence: `assertion` is the shown outcome,
+/// `crate::read::claims::shown_assertion`, `None` only for a claim with no
+/// assertion check), else `checks not-all-hold`, inside
 /// which the style sheet withholds the holds color. So a cell neither leads
 /// with "holds" nor shows it in the holds color unless every check holds.
 #[must_use]
