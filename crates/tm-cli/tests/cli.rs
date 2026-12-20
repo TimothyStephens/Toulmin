@@ -1523,7 +1523,7 @@ fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
 
 /// Section 10's `files.show` row (n3): the version entry's `directory` is
 /// true for a directory version and false for a file's, in `tm file show
-/// --json`. This test asserts the member only. The reason's directory
+/// --json`, the member alone, as the name says. The reason's directory
 /// clause ("is a directory version: put it back at", never `tm file keep`)
 /// arises for a quantitative claim that cites a directory whole beside its
 /// steps table, with the steps table unavailable and the directory gone
@@ -1532,7 +1532,7 @@ fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
 /// CLI test
 /// `a_directory_cited_beside_an_unavailable_steps_table_is_put_back_at_its_path_and_never_kept`.
 #[test]
-fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
+fn a_directory_version_shows_directory_true_in_file_show() {
     let p = Project::fixture();
     std::fs::create_dir_all(p.repo.join("raw")).unwrap();
     std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
