@@ -261,8 +261,11 @@ tm status --flags --name "assertion fails"
 ```
 
 `tm report spans T1` lists each span with its recorded sentence, its
-current text, and whether the two drifted; `tm report check` rescans and
-reports drift per span; `tm report list` counts them per report:
+text as of the last rescan of the reports (`tm status`,
+`tm report check`, `tm report add`, and `tm claim add`, `supersede`,
+`update-text`, and `retract` rescan them), and whether the two drifted;
+`tm report check` rescans and reports drift per span; `tm report list`
+counts them per report:
 
 ```sh
 tm report spans T1

@@ -3190,3 +3190,9 @@ Existing test changed, as the item rules: `gate_a_next_names_no_later_gate_comma
 Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) asserted `text drifted`'s next equal to 5.6's clearing action; run after the edit it failed on that line alone, and it now asserts the next names the first span and says the others stay drifted. Run here: `cargo test -p tm-claims --lib`, 10 passed.
 
 **Why.** p8-prep review M8, owner's choice.
+
+## 2026-12-20 P8 (p8-prep) review M10: `tm report spans` shows the text as of the last rescan
+
+**What.** Docs only. getting-started said `tm report spans T1` lists each span's "current text". `reports.spans` reads the stored spans (`read/reports.rs` through `report_check::drifts` and `stored_spans`), so after an edit to the report and before a rescan it shows the old text and no drift. The sentence now says the text is as of the last rescan, and names the commands that rescan the reports (`rescan` callers in `ops/`): `tm status`, `tm report check`, `tm report add`, and `tm claim add`, `supersede` (through `add_locked`), `update-text`, and `retract`. The reviewer's "or a claim command" was not used: `tm claim check` and `tm claim review` do not rescan.
+
+**Why.** p8-prep review M10.
