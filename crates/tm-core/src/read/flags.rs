@@ -196,8 +196,11 @@ fn index_labels(
     Ok(())
 }
 
-/// `expected missing` and `possibly changed (unconfirmed)` from the stat
-/// cache against each file's latest version.
+/// `expected-missing` and `possibly changed (unconfirmed)` from the stat
+/// cache against each file's latest version: a row with no snapshot (the
+/// file missing at the last scan) for `expected-missing`, which a scan that
+/// finds the file back clears by writing one (5.6; owner ruling R2,
+/// 2026-12-20), and a row with a snapshot and no fingerprint for the other.
 fn stat_cache_flags(
     tx: &mut IndexTx<'_>,
     file_rows: &[FileRow],

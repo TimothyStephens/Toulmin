@@ -409,8 +409,9 @@ it that is not `metadata only` raises the flag again. Delete the file
 and every assertion checked over it goes `not checkable`, every
 citation of it goes `not checkable` in the evidence check, and
 `tm status` lists the file as missing (`expected-missing` when the file
-is marked removable). A kept version keeps both checks running whatever
-happens to the file.
+is marked removable, a flag that lasts while the file is missing and
+goes at the first `tm status` that finds it back). A kept version keeps
+both checks running whatever happens to the file.
 
 Settings are recorded as events, so every reader sees them:
 

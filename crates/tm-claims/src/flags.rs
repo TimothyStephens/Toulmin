@@ -98,7 +98,7 @@ names! {
     Restored => "restored", Label, "File identity", "Permanent", FromRows;
     Removable => "removable", Label, "File identity", "Permanent", FromRows;
     EvidenceNotKept => "evidence not kept", Label, "Claim", "Permanent", FromRows;
-    ExpectedMissing => "expected-missing", Label, "File version", "Permanent", ScanDerived;
+    ExpectedMissing => "expected-missing", Flag, "File version", "The file back on disk, at the next `tm status`", ScanDerived;
     RootNotDeclared => "root not declared", Label, "Lineage edge", "Permanent", NotListed;
     OwnCodeChanged => "own code changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
     OwnInputsChanged => "own inputs changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
@@ -139,10 +139,16 @@ impl Name {
     /// flag skips. `possibly changed (unconfirmed)`: 5.6's next `tm run`
     /// arrives with gate C; `tm status --hash` hashes the unconfirmed file,
     /// whose stat cache row has no fingerprint, and `--refresh` adds every
-    /// other registered file.
+    /// other registered file. `expected-missing`: computed from the stat
+    /// cache row of a file a scan found missing, so it lasts while the file
+    /// is missing; a `tm status` that finds the file back writes a snapshot
+    /// and clears it (owner ruling R2, 2026-12-20).
     #[must_use]
     pub fn next_command(self) -> &'static str {
         match self {
+            Name::ExpectedMissing => {
+                "The file back on disk, at the next `tm status`; the flag lasts while the file is missing"
+            }
             Name::EvidenceMoved => {
                 "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"
             }
@@ -260,6 +266,23 @@ mod tests {
         assert_eq!(
             Name::TextDrifted.next_command(),
             Name::TextDrifted.clearing_action()
+        );
+    }
+
+    /// Owner ruling R2 (2026-12-20): `expected-missing` is a flag whose
+    /// clearing action is the file back on disk, and gate A's next says it
+    /// lasts while the file is missing.
+    #[test]
+    fn expected_missing_is_a_flag_cleared_by_the_file_back_on_disk() {
+        assert_eq!(Name::ExpectedMissing.kind(), NameKind::Flag);
+        assert_eq!(
+            Name::ExpectedMissing.clearing_action(),
+            "The file back on disk, at the next `tm status`"
+        );
+        assert!(
+            Name::ExpectedMissing
+                .next_command()
+                .ends_with("the flag lasts while the file is missing")
         );
     }
 

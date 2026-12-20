@@ -143,7 +143,7 @@ pub struct Rule {
     pub base: Base,
     /// Flag `evidence moved` (disk differs).
     pub evidence_moved: bool,
-    /// Label `expected-missing`.
+    /// Flag `expected-missing` (5.6).
     pub expected_missing: bool,
     /// Flag `cited file retired`.
     pub cited_file_retired: bool,
