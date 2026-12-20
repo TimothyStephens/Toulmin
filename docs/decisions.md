@@ -3080,3 +3080,9 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) asserted `Name::EvidenceMoved.clearing_action()` equal to "`tm claim accept`, a rerun, or restoring the bytes"; run after the edit it failed on that line alone, and it now asserts the new column text. Run here: `cargo test -p tm-claims --lib`, 10 passed.
 
 **Why.** p8-prep review m2.
+
+## 2026-12-20 P8 (p8-prep) review m1: 11.20's claim page row says what 7.3 does with a kept version whose object is gone
+
+**What.** Docs only. 11.20's `claims/<ref>.html` row gave "since 7.3 holds the first two" as why a kept version whose object is gone and a whole-file citation whose file differs with the bytes not kept get no clause beside another cited version. For the first, 7.3 holds a whole-file citation, a panel citation runs its label test, and a `cells` or `page` citation's check is refused with `E3203` (punch list item 8's correction, made in `shown_unavailable`'s doc comment and the runbook row on this branch but not in 11.20). The clause is now the reviewer's: "since 7.3 holds a whole-file citation of the first and refuses a `cells` or `page` citation of it, and holds the second".
+
+**Why.** p8-prep review m1.
