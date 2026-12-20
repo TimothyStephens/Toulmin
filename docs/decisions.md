@@ -3280,3 +3280,9 @@ The paragraphs edited are rewrapped, claims.md's Verdict bullet whole, their oth
 **What.** `audit.html` said a report not in the export "was written elsewhere with `tm audit --out`"; the export also leaves the link out when the record's report JSON is missing or does not hash to its name (`view_export.rs`), and 11.20 says only that the report is not in this export. The parenthesis is now "(the report is not in this export)". `tm file restore`'s help, "Restore a retired file", described a command every gate A call refuses: no file is retired before gate C (item 66), so `restore` is `E3201` for every file (`file_attrs::restore`; `tm-files` `Identity::restore`); the help now says so. No test reads either text.
 
 **Why.** p8-prep review m10.
+
+## 2026-12-20 P8 (p8-prep) review Part 3: the guide audit table carries the review's re-grade and each fixing commit
+
+**What.** Docs only, last in the fix round. `docs/design/guide-audit-2026-12.md` gains a section on the re-grade after reviews/2026-12-20-p8-prep.md: the review differed from the table in 43 places (37 false, 6 unbacked) and the owner ruled the stopped row (R2). Each of the 41 rows those places fall in now gives the review's verdict, what the audit had, and the case in a few words, and its Commit cell adds the fixing commit with the finding; the 11 places outside the table are added as rows (two README statements not graded before, nine CLI texts found by the review). The stopped section is now "Stopped, then ruled" (R2), and the found-in-passing notes name R3 and m6. Counts after the re-grade: 79 true, 58 false fixed, 11 unbacked fixed, none stopped, 148 rows, 52 of them re-graded or added by the review; the audit's own counts are kept beside them. Locations stay as in the tree that added the file, which the review's line numbers match.
+
+**Why.** The fix round's last step: every re-graded row carries its fixing commit.
