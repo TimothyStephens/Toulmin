@@ -3220,3 +3220,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Commands find the project root upward (`find_repo_root`), but `tm init` binds its working directory (`commands/init.rs`), so from a subdirectory "run `tm init`" led to `E2009` and "run `tm init --attach ...`" bound the subdirectory and wrote a nested `.toulmin/project.json` (since M14, `E2009` too unless the subdirectory holds `.git`). Owner's choice: no root search; the three messages (`Project::open`: no project file, no binding, and a root the binding does not serve) now end "from the repository root". Codes unchanged; no test asserted the text (the `project.rs` unit tests and `init_attach_binds_a_second_checkout_to_the_record` assert the codes).
 
 **Why.** p8-prep review M15, owner's choice.
+
+## 2026-12-20 P8 (p8-prep) review M17: claims.md's kind table says a mixed claim without steps needs a `cells` citation
+
+**What.** Docs only. The kind table's `mixed` row said "`--assert`, with or without `--steps`"; a claim with an assertion, no `--steps`, and no `cells` citation is refused with `E6002` whatever its kind (`claim_add.rs`, `build_content`; 7.2). The row now says "`--assert`, with `--steps` or, without them, a `cells` citation", as the `quantitative` row already does.
+
+**Why.** p8-prep review M17.

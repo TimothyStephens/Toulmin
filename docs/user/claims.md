@@ -54,7 +54,7 @@ spec.
 | --- | --- | --- |
 | `quantitative` | `--steps` and `--assert` (or `--assert` alone with a `cells` citation) | Evidence exists, and the assertion |
 | `qualitative` | Neither | Evidence exists only; the page shows "no system check" for the assertion |
-| `mixed` | `--assert`, with or without `--steps` | Both, for the quantitative part |
+| `mixed` | `--assert`, with `--steps` or, without them, a `cells` citation | Both, for the quantitative part |
 
 `--qualifiers "in this experiment"` records free text shown beside the
 sentence ("likely", "in this dataset").
