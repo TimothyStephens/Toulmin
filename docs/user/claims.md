@@ -8,8 +8,10 @@ that the cited evidence exists, and, for a claim with an assertion, that
 the assertion holds. It never judges whether the sentence is good
 science; that stays with you and your reviewers.
 
-Every command here is run against the fixture under `fixtures/` by the
-test suite; `docs/user/getting-started.md` walks the fixture end to end.
+The commands named here are run against the fixture under `fixtures/` by
+the test suite, most of them with `--json` or with arguments other than
+the ones shown, so the suite checks their JSON and not the text they
+print; `docs/user/getting-started.md` walks the fixture end to end.
 
 ## The span in the report
 

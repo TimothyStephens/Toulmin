@@ -3262,3 +3262,9 @@ The paragraphs edited are rewrapped, claims.md's Verdict bullet whole, their oth
 **Why.** p8-prep review M20.
 
 **Unverified in the sandbox.** The code clauses (l), (m), and (n) are covered by no new test; the crates that hold them link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review m8: the guides say what the tests run, show claims 2 to 6, and move the file before `tm file rename`
+
+**What.** Docs only; no guide-runner test (owner's choice). getting-started's opening said every `tm` command in its code blocks is run by the test suite or the smoke script "so what you read here is what the binary does", and claims.md said every command it names is run by the test suite; 27 of getting-started's code-block commands run only with `--json` added (`Project::json`), so their text output is in no test, and several commands claims.md names run with other arguments. Both openings now say the commands are run against the fixture, many only with `--json` (claims.md: or with other arguments), so the suite checks their JSON and not the text. Section 4 showed C1's add and then the C7 block, which run in that order is `E6201` (the next ref is C2); it now shows the adds of claims 2 to 6, the arguments of `fixtures/claims/2` to `6/args.txt` (the ones `Project::fixture_after` runs), before the C7 block. Section 8's block ran `tm file rename F3 raw_counts.tsv`, which moves nothing on disk (`file_attrs::rename`: the owner renames the file, before or after), while the test moves the file first; the block now runs `mv counts.tsv raw_counts.tsv` before it, and a sentence after the block says why.
+
+**Why.** p8-prep review m8, owner's choice: reword, show C2 to C6, move the file first.

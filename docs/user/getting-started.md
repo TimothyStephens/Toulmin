@@ -7,11 +7,12 @@ and it records the checks it can run, that the cited evidence exists and,
 for a claim with an assertion, that the assertion holds. This guide walks
 through one small project, the fixture under `fixtures/` in the
 repository: three tables, a two-page PDF, a PNG with two panels, and a
-report with ten claims. Every `tm` command in the code blocks below is
+report with ten claims. The `tm` commands in the code blocks below are
 run against that fixture by the test suite (`crates/tm-cli/tests/cli.rs`)
 or by the smoke script (`scripts/ci/smoke.sh`), with paths and values of
-the test's own where a block shows an example path or value, so what you
-read here is what the binary does.
+the test's own where a block shows an example path or value. Many run
+there only with `--json` added, so the suite checks their JSON and not
+the text they print.
 
 Toulmin runs beside git. Git keeps your code and your report text; Toulmin
 fingerprints your data files, records your claims and their checks, and
@@ -208,6 +209,32 @@ step 1: filter -> 8 rows (Keep rows where padj < 0.05 ...)
 step 2: sort -> 8 rows (Sort by log2FoldChange descending ...)
 step 3: take -> 5 rows (Take the first 5 rows ...)
 flag `promoted, not reviewed` on claim C1: ...
+```
+
+Claims 2 to 6 are added the same way, each with its own steps and
+assertion files, so the next ref is `C7`:
+
+```sh
+tm claim add --report report.md --ref C2 \
+  --sentence "G10 is downregulated 2.5-fold (log2) among the genes with padj below 0.01" \
+  --cited F1@v1 --steps claims/2/steps.json --assert claims/2/assert.json \
+  --kind quantitative
+tm claim add --report report.md --ref C3 \
+  --sentence "Eight genes are upregulated" \
+  --cited F1@v1 --steps claims/3/steps.json --assert claims/3/assert.json \
+  --kind quantitative
+tm claim add --report report.md --ref C4 \
+  --sentence "G01 has lower mean control counts than G11" \
+  --cited F1@v1 --cited F3@v1 --steps claims/4/steps.json \
+  --assert claims/4/assert.json --kind quantitative
+tm claim add --report report.md --ref C5 \
+  --sentence "G10 is the most abundant downregulated gene" \
+  --cited F1@v1 --steps claims/5/steps.json --assert claims/5/assert.json \
+  --kind quantitative
+tm claim add --report report.md --ref C6 \
+  --sentence "Three genes pass padj below 0.01" \
+  --cited F1@v1 --steps claims/6/steps.json --assert claims/6/assert.json \
+  --kind quantitative
 ```
 
 A qualitative claim has no steps and no assertion; the fixture's cite a
@@ -407,9 +434,13 @@ tm file keep F6@v1
 tm file keep F7 --fingerprint-only
 tm settings set keep.budget_mib 4096
 tm file removable F3
+mv counts.tsv raw_counts.tsv
 tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
+
+`tm file rename` records a rename you make on disk and moves nothing
+itself, so the block moves the file first.
 
 A version that is not kept is held nowhere outside your working copy: no
 claim cites it yet; the owner kept only its fingerprint; it is a
