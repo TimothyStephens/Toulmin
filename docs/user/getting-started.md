@@ -312,11 +312,12 @@ tm view --out review/
 ```
 
 Open `review/index.html`. Each claim page shows the sentence, every
-step's table (the cited rows highlighted in the final step), the
-assertion and its verdict, the flags, the reviews, the other claims
-citing the same rows, and the analysis tree. Each page embeds the data
-it was built from in a `tm-data` block, the same JSON `tm ... --json`
-prints.
+step's table (the cited rows highlighted in the final step; when a cited
+table's pinned bytes are unavailable, the `E3203` with which the query
+that reads them was refused instead), the assertion and its verdict, the
+flags, the reviews, the other claims citing the same rows, and the
+analysis tree. Each page embeds the data it was built from in a
+`tm-data` block, the same JSON `tm ... --json` prints.
 
 Tick "confirm", "dispute", or "question" on the claim pages; the page's
 script assembles an action file and offers it as a download. Save it and

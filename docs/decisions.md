@@ -3208,3 +3208,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. getting-started's table said exit 1 is a catalog refusal whose code is printed, with the error object under `--json`, and exit 2 is "a missing or malformed argument". `main.rs` maps every error that is not `E2201` (3) or `E2102`/`E2103` (4) to 1 (`exit_code`), and prints the error object only for a catalog error (`as_format`), so an I/O, index, or engine error also exits 1, with its message and no code or object; and a value the command line accepts as a string and the Core refuses is exit 1, not 2: a malformed citation (`E6007`, `tm-formats` `citation.rs`) or a setting value outside its form (`E7002`). Exit 2 is clap's usage fault (a missing argument, or a value its parser refuses, `a_malformed_argument_is_a_usage_fault_and_an_unknown_one_a_catalog_refusal`) and the CLI's own `exit(2)` for arguments that do not go together (`--start` or `--limit` beside the 11.23 `cells` spelling; `tm apply`'s `--yes-override` gate, unreachable in gate A). The rows for 1 and 2 now say so.
 
 **Why.** p8-prep review M12.
+
+## 2026-12-20 P8 (p8-prep) review M13: the guides say the Evidence section shows the `E3203` refusal when a cited table's bytes are unavailable
+
+**What.** Docs only. getting-started section 6 and claims.md's Evidence bullet said each claim page shows every step's table. With a cited table's pinned bytes unavailable (section 8's own case), `claims.evidence` is refused with `E3203` (`read/claims.rs`, the `Unavailable` arm) and the page's Evidence section says the query was refused with that code instead of showing the tables (`view/pages.rs`; 11.20's rule for a refused query; `a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_checkable`). Both guides now say so.
+
+**Why.** p8-prep review M13.
