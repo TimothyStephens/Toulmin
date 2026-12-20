@@ -389,29 +389,34 @@ A version that is not kept is held nowhere outside your working copy: no
 claim cites it yet; the owner kept only its fingerprint; it is a
 directory version, which is never kept; or the claims citing it were
 added, superseded, or revised while the file differed from it or was
-missing. Edit the file and every assertion checked over that version goes
-`not checkable`, since nothing holds the table the check ran over, and a
-`cells` or `page` citation of it goes `not checkable` in the evidence
-check too; the next `tm status` records the edit as a new version (for a
-file above `hashing.inline_threshold`, plain `tm status` lists it as
-`possibly changed (unconfirmed)`, and `tm status --hash` records the
-version), and from then the claims citing the old one carry the
-`evidence moved` flag (a newer version exists) until you supersede them
-with ones citing the new version, retract them, or put the old bytes
-back and a scan records them (unless the file is a `.gz` or `.bgz` whose
-decompressed content is unchanged: that version is `metadata only`,
-decided from the recorded decompressed fingerprint and never from the
-parse cache, and flags nothing). Restoring the bytes brings the
-assertion check back at the next `tm claim check`; the scan that records
-them (`tm status`, or `tm status --hash` above the threshold) records a
-version with the cited version's fingerprint, and the next version after
-it that is not `metadata only` raises the flag again. Delete the file
-and every assertion checked over it goes `not checkable`, every
-citation of it goes `not checkable` in the evidence check, and
-`tm status` lists the file as missing (`expected-missing` when the file
-is marked removable, a flag that lasts while the file is missing and
-goes at the first `tm status` that finds it back). A kept version keeps
-both checks running whatever happens to the file.
+missing. Edit the file and every assertion checked over that version
+goes `not checkable`, since nothing holds the table the check ran over,
+and a `cells` or `page` citation of it goes `not checkable` in the
+evidence check too; the next `tm status` records the edit as a new
+version (for a file above `hashing.inline_threshold`, plain `tm status`
+lists it as `possibly changed (unconfirmed)`, and `tm status --hash`
+records the version; for a directory version `tm status` compares the
+directory's own stat, which changes when an entry is added, removed, or
+renamed directly in it, so a file rewritten in place inside it is
+recorded by `tm status --refresh`, not by plain `tm status`), and from
+then the claims citing the old one carry the `evidence moved` flag (a
+newer version exists) until you supersede them with ones citing the new
+version, retract them, or put the old bytes back and a scan records them
+(unless the file is a `.gz` or `.bgz` whose decompressed content is
+unchanged: that version is `metadata only`, decided from the recorded
+decompressed fingerprint and never from the parse cache, and flags
+nothing). Restoring the bytes brings the assertion check back at the
+next `tm claim check`; the scan that records them (`tm status`,
+`tm status --hash` above the threshold, or `tm status --refresh` for a
+directory whose files were rewritten in place) records a version with
+the cited version's fingerprint, and the next version after it that is
+not `metadata only` raises the flag again. Delete the file and every
+assertion checked over it goes `not checkable`, every citation of it
+goes `not checkable` in the evidence check, and `tm status` lists the
+file as missing (`expected-missing` when the file is marked removable, a
+flag that lasts while the file is missing and goes at the first
+`tm status` that finds it back). A kept version keeps both checks
+running whatever happens to the file.
 
 Settings are recorded as events, so every reader sees them:
 

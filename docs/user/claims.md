@@ -190,7 +190,11 @@ fixture so the view has something to show.
   kept table in place, or a `.gz` or `.bgz` whose decompressed content is
   unchanged), which raises no flag; above `hashing.inline_threshold` that
   scan is `tm status --hash`, since plain `tm status` lists the file as
-  `possibly changed (unconfirmed)` and records no version. `tm claim add`,
+  `possibly changed (unconfirmed)` and records no version; and for a
+  directory version `tm status` compares the directory's own stat, which
+  changes when an entry is added, removed, or renamed directly in it, so
+  a file rewritten in place inside it is recorded by
+  `tm status --refresh`, not by plain `tm status`. `tm claim add`,
   `supersede`, and `update-text` say on standard error that the file
   differs, and what the next scan does with it where that can be said, and
   `tm claim check` does not. `tm file hash F1 --again` also records the
@@ -202,8 +206,9 @@ fixture so the view has something to show.
   `tm status --hash` does), the flag says a newer version exists:
   superseding the claim with one citing the new version clears it, as does
   retracting the claim, and so does putting the cited version's bytes
-  back, once a scan records them (`tm status`, or `tm status --hash` above
-  the threshold) as one more version with the cited version's
+  back, once a scan records them (`tm status`, `tm status --hash` above
+  the threshold, or `tm status --refresh` for a directory whose files
+  were rewritten in place) as one more version with the cited version's
   fingerprint: from then the flag reads only the versions recorded after
   that one, and the next that is not `metadata only` raises it again.
   With the bytes back, `tm claim check` runs the assertion again.

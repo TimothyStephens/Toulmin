@@ -934,6 +934,100 @@ fn restoring_the_cited_bytes_clears_evidence_moved_and_a_second_edit_raises_it_a
     );
 }
 
+/// M1 (p8-prep review, owner's choice (b); runbook section 6): for a
+/// directory version `tm status` compares the directory's own stat
+/// (`look`; the row's snapshot is the directory's), which a file rewritten
+/// in place inside it leaves unchanged. A claim cites the directory F1@v1.
+/// An in-place edit is recorded by `tm status --refresh` and not by plain
+/// `tm status`, and raises `evidence moved`; the original bytes put back
+/// in place are not recorded by plain `tm status`, so the flag stays;
+/// `tm status --refresh` records them as F1@v3 with F1@v1's fingerprint,
+/// and the flag is gone, each read from `tm status --flags`.
+#[test]
+fn a_directory_restored_in_place_is_recorded_by_tm_status_refresh_alone() {
+    let p = Project::initialized();
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    std::fs::write(p.repo.join("raw/b.txt"), "beta\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of two files",
+    ]);
+    assert_eq!(r["version"]["version"], "F1@v1", "{r}");
+    p.ok(&["report", "add", "report.md"]);
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The raw reads were deposited",
+        "--cited",
+        "F1@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C1", "{added}");
+    let c1 = "C1".to_owned();
+
+    // An in-place edit: no entry added, removed, or renamed.
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha, edited\n").unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "plain tm status compares the directory's own stat and records nothing; got {v}"
+    );
+    assert!(
+        !evidence_moved_subjects(&p).contains(&c1),
+        "nothing recorded, so no evidence moved yet"
+    );
+    let v = p.json(&["status", "--refresh"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "tm status --refresh hashes the directory and records the edit; got {v}"
+    );
+    assert!(
+        evidence_moved_subjects(&p).contains(&c1),
+        "looked for evidence moved on C1 once F1@v2 is recorded"
+    );
+
+    // The original bytes put back in place.
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "plain tm status does not record the in-place restore; got {v}"
+    );
+    assert!(
+        evidence_moved_subjects(&p).contains(&c1),
+        "looked for evidence moved still on C1: the restore is not recorded"
+    );
+    let v = p.json(&["status", "--refresh"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v3"]),
+        "tm status --refresh records the restored directory; got {v}"
+    );
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v3")["fingerprint"],
+        version_entry(&p, "F1", "F1@v1")["fingerprint"],
+        "F1@v3 holds F1@v1's manifest"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        !moved.contains(&c1),
+        "looked for no evidence moved on C1 once tm status --refresh recorded the restore; got {moved:?}"
+    );
+}
+
 /// Item 48 (a) on the hand-edit path: a cache file of another schema under
 /// the previous version is a miss, re-parsed from the kept bytes and
 /// rewritten, never an `E3102` or a Parquet error out of `tm status`; the

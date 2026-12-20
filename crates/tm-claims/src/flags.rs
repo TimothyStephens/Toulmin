@@ -135,8 +135,10 @@ impl Name {
     /// gate A does not have, where it names only what gate A can do.
     /// `evidence moved`: 5.6's `tm claim accept` and rerun arrive with
     /// later gates; the cited bytes put back clear it once a scan records
-    /// them, and a supersede or a retract makes the claim final, which the
-    /// flag skips. `possibly changed (unconfirmed)`: 5.6's next `tm run`
+    /// them, which for a directory version whose files were rewritten in
+    /// place is `tm status --refresh` alone, since the scan compares the
+    /// directory's own stat (runbook section 6); and a supersede or a
+    /// retract makes the claim final, which the flag skips. `possibly changed (unconfirmed)`: 5.6's next `tm run`
     /// arrives with gate C; `tm status --hash` hashes the unconfirmed file,
     /// whose stat cache row has no fingerprint, and `--refresh` adds every
     /// other registered file. `expected-missing`: computed from the stat
@@ -150,7 +152,7 @@ impl Name {
                 "The file back on disk, at the next `tm status`; the flag lasts while the file is missing"
             }
             Name::EvidenceMoved => {
-                "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"
+                "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`, or `tm status --refresh` for a directory whose files were rewritten in place), a supersede, or a retract"
             }
             Name::PossiblyChangedUnconfirmed => {
                 "`tm status --hash`, or `tm status --refresh --hash`, which hashes every registered file again"
