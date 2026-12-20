@@ -298,7 +298,7 @@ impl Project {
             Error::code(
                 Code::E2004,
                 format!(
-                    "no .toulmin/project.json under {}: run `tm init`",
+                    "no .toulmin/project.json under {}: run `tm init` from the repository root",
                     repo_root.display()
                 ),
             )
@@ -307,7 +307,7 @@ impl Project {
             Error::code(
                 Code::E2004,
                 format!(
-                    "no binding for project {} under {}: run `tm init --attach RECORD_PATH`",
+                    "no binding for project {} under {}: run `tm init --attach RECORD_PATH` from the repository root",
                     project.project_id,
                     dirs.config.join("projects").display()
                 ),
@@ -330,7 +330,7 @@ impl Project {
             return Err(Error::code(
                 Code::E2005,
                 format!(
-                    "{} is not a repository root the binding for {} serves: run `tm init --attach {}`",
+                    "{} is not a repository root the binding for {} serves: run `tm init --attach {}` from the repository root",
                     repo_root.display(),
                     project.project_id,
                     binding.record.display()

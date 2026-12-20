@@ -3214,3 +3214,9 @@ Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) a
 **What.** Docs only. getting-started section 6 and claims.md's Evidence bullet said each claim page shows every step's table. With a cited table's pinned bytes unavailable (section 8's own case), `claims.evidence` is refused with `E3203` (`read/claims.rs`, the `Unavailable` arm) and the page's Evidence section says the query was refused with that code instead of showing the tables (`view/pages.rs`; 11.20's rule for a refused query; `a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_checkable`). Both guides now say so.
 
 **Why.** p8-prep review M13.
+
+## 2026-12-20 P8 (p8-prep) review M15: `E2004` and `E2005` say to run `tm init` from the repository root
+
+**What.** Commands find the project root upward (`find_repo_root`), but `tm init` binds its working directory (`commands/init.rs`), so from a subdirectory "run `tm init`" led to `E2009` and "run `tm init --attach ...`" bound the subdirectory and wrote a nested `.toulmin/project.json` (since M14, `E2009` too unless the subdirectory holds `.git`). Owner's choice: no root search; the three messages (`Project::open`: no project file, no binding, and a root the binding does not serve) now end "from the repository root". Codes unchanged; no test asserted the text (the `project.rs` unit tests and `init_attach_binds_a_second_checkout_to_the_record` assert the codes).
+
+**Why.** p8-prep review M15, owner's choice.
