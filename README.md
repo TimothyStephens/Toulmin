@@ -13,16 +13,16 @@ drafted by sandboxed AI agents (agent sessions arrive in gate B) and
 reviewed by the scientist who owns the project; this repository's
 release is gate A, hand-written claims on registered tables.
 
-**Threat stance.** Toulmin assumes its users are trying to do good work: it
-makes the right setup the default, catches accidental changes and (from
-gate C) changes not carried downstream, and makes an agent's shortcuts
-visible (a table edited by hand, an assertion loosened, and from gate C
-a script edited until a claim passes). It does not defend against an
-owner who gives an agent full rights, or against a determined attacker:
-hash chains detect accidental damage and partial edits, and from gate B
-isolation keeps agents out of the record and unisolated work is labeled.
-There is no outside anchor and no signing in V1, so a full rewrite of the
-record by an agent running as the owner is not detected.
+**Threat stance.** Toulmin assumes its users are trying to do good work:
+it catches accidental changes and (from gate C) changes not carried
+downstream, and makes an agent's shortcuts visible (a table edited by
+hand, from gate B an assertion loosened, and from gate C a script edited
+until a claim passes). It does not defend against an owner who gives an
+agent full rights, or against a determined attacker: hash chains detect
+accidental damage and partial edits, and from gate B isolation keeps
+agents out of the record and unisolated work is labeled. There is no
+outside anchor and no signing in V1, so a full rewrite of the record by
+an agent running as the owner is not detected.
 
 ## Install
 
@@ -47,9 +47,10 @@ run (glibc 2.17 or newer).
   assertion file, and how to read a claim page.
 - `docs/errors.md`: the error catalog (every `E` code `tm` prints).
 - `docs/design/toulmin_v1_design.md`: the architecture design, with the
-  gate A implementation plan; `docs/decisions.md` logs every deviation
-  from it; `docs/spec/` holds the normative formats, record, checker, and
-  claims specifications, kept equal to the design by CI.
+  gate A implementation plan; `docs/decisions.md` records the decisions
+  and deviations made while building it; `docs/spec/` holds the
+  normative formats, record, checker, and claims specifications, kept
+  equal to the design by CI.
 
 ## Repository
 
