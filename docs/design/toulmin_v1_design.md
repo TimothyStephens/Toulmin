@@ -616,7 +616,7 @@ Rows are citation types; columns are the cited version's situation at check time
 
 | Citation type | Kept, or on disk and matches | On disk, disk differs | Missing, not kept | Removable and deleted, not kept | Fingerprint only (owner chose) and missing | Retired |
 | --- | --- | --- | --- | --- | --- | --- |
-| Cells by key | Holds if every key is present; fails if a key is absent | Holds or fails against the pinned bytes if kept; otherwise `not checkable` plus flag `evidence moved: disk differs` | `not checkable` | `not checkable`, labeled `expected-missing` | `not checkable` | As the matching column, plus flag `cited file retired` |
+| Cells by key | Holds if every key is present; fails if a key is absent | Holds or fails against the pinned bytes if kept; otherwise `not checkable` plus flag `evidence moved: disk differs` | `not checkable` | `not checkable`, `expected-missing` | `not checkable` | As the matching column, plus flag `cited file retired` |
 | Whole file | Holds | Holds against the pinned version; flag `evidence moved` | `not checkable` | `not checkable`, `expected-missing` | `not checkable` | As the matching column, plus flag `cited file retired` |
 | Page | Holds if page <= page count of the pinned version; fails otherwise | As cells | `not checkable` | `not checkable`, `expected-missing` | `not checkable` | As the matching column, plus flag `cited file retired` |
 | Panel | Holds if the label is registered on the pinned image version; fails otherwise | Holds if the label is registered on the pinned image version; fails otherwise; flag `evidence moved` | `not checkable` | `not checkable`, `expected-missing` | `not checkable` | As the matching column, plus flag `cited file retired` |
