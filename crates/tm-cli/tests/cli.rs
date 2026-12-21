@@ -541,6 +541,83 @@ fn init_attach_refuses_a_directory_without_git_and_writes_nothing() {
     );
 }
 
+/// `E2001` (section 9's `project.init`; `Record::create`'s two refusals):
+/// `tm init --record` on a directory that already holds a record (one a
+/// first repository's `tm init` created) and on a directory that is not
+/// empty each exits 1 with `E2001`, its message naming which, and writes
+/// nothing: the directory's entries and bytes are unchanged, and the
+/// second repository gets no project file, its config directory no
+/// binding, and its cache directory no index.
+#[test]
+fn init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_nothing() {
+    fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(tree(&path));
+                out.push((path, None));
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.push((path, Some(bytes)));
+            }
+        }
+        out.sort();
+        out
+    }
+    fn names(tree: &[(PathBuf, Option<Vec<u8>>)]) -> Vec<&Path> {
+        tree.iter().map(|(p, _)| p.as_path()).collect()
+    }
+
+    let first = Project::initialized();
+    let holds_a_record = first.tmp.path().join("record");
+    assert!(holds_a_record.join("record.json").is_file());
+    let p = Project::empty();
+    let not_empty = p.tmp.path().join("not-empty");
+    std::fs::create_dir_all(&not_empty).unwrap();
+    std::fs::write(not_empty.join("notes.txt"), "the owner's notes\n").unwrap();
+    let config = p.tmp.path().join("config");
+    let cache = p.tmp.path().join("cache");
+
+    for (dir, says) in [
+        (&holds_a_record, "record exists at"),
+        (&not_empty, "exists and is not empty"),
+    ] {
+        let before = tree(dir);
+        let (exit, obj) = p.refused(&["init", "--record", dir.to_str().unwrap()]);
+        assert_eq!(
+            (exit, obj["code"].as_str()),
+            (1, Some("E2001")),
+            "looked for E2001, a catalog error (exit 1), from tm init --record {}; got {obj}",
+            dir.display()
+        );
+        let message = obj["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(says),
+            "looked for {says:?} in the message for {}; got {message}",
+            dir.display()
+        );
+        let after = tree(dir);
+        assert!(
+            after == before,
+            "looked for {} unchanged by the refused init; entries before {:?}, after {:?}",
+            dir.display(),
+            names(&before),
+            names(&after)
+        );
+        assert!(
+            !p.repo.join(".toulmin").exists(),
+            "no project file is written in the repository"
+        );
+        assert!(
+            tree(&config).is_empty() && tree(&cache).is_empty(),
+            "no binding and no index are written; config {:?}, cache {:?}",
+            names(&tree(&config)),
+            names(&tree(&cache))
+        );
+    }
+}
+
 // ---------------------------------------------------------------- status
 
 #[test]
