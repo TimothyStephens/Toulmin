@@ -3065,6 +3065,8 @@ Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registr
 
 **What.** 5.6 gave `expected-missing` the kind Label and the clearing action "Permanent", while `read/flags.rs` computes it at read time from the stat cache: a row with no snapshot (the file missing at the last scan), the file marked removable, and the latest version's bytes not kept; a `tm status` that finds the file back writes a snapshot, and the name is gone. The guide audit stopped on it (`docs/design/guide-audit-2026-12.md`, "Stopped, not fixed", option (b)). The owner ruled (b) with no stored value. In order: 5.6's row is now Flag with the clearing action "The file back on disk, at the next `tm status`"; item 66 lists it among the scan-derived flags, none stored, cleared when a `tm status` finds the file back; `tm_claims::flags` gives it kind `Flag` and that clearing action, and gate A's next (`Name::next_command`) is "The file back on disk, at the next `tm status`; the flag lasts while the file is missing" (removable is one-way, and a missing file's bytes cannot be kept, so nothing else clears it while the file is missing); `flags.list` and every reader now give its `kind` as `flag`. getting-started section 8 says it is a flag that lasts while the file is missing and goes at the first `tm status` that finds it back. The doc comments of `stat_cache_flags` and of 7.3's `Rule::expected_missing` say flag. Test: `expected_missing_is_a_flag_cleared_by_the_file_back_on_disk` (`tm-claims`). No existing test's expectation changes: `item_66_split` checks kinds for the fold and row sources only, and the CLI test that reads the name (`a_removable_and_deleted_version_is_not_checkable_with_its_7_3_detail`) asserts its subject, not its kind.
 
+`audit.completed`'s `counts.open_flags` now counts `expected-missing`, so the `audit.completed` events recorded before this branch count differently; it is a change of a stored value's meaning, not of a stored format.
+
 **Why.** Owner ruling R2 in the fix round for reviews/2026-12-20-p8-prep.md.
 
 ## 2026-12-20 P8 (p8-prep) review R3 (owner ruling): CUJ 1's parse spec is "recorded", not "frozen"
@@ -3317,3 +3319,9 @@ The m6 entry (2026-12-20) keeps its "until B's next scan", followed by the separ
 **What.** Docs only. In `docs/design/guide-audit-2026-12.md`, the `docs/user/getting-started.md:334` row's Commit cell adds 3081291 (item 2a, the re-sort clause deleted), and the `crates/tm-cli/src/main.rs:551` row's adds a38fe1e (item 3, M16). No verdict, count, or other row changes: both rows were already graded false and fixed.
 
 **Why.** Fix round 2, item 4, as the reviewer wrote it.
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 5 (owner): the R2 entry says `counts.open_flags` now counts `expected-missing`
+
+**What.** Docs only. The R2 entry (2026-12-20) gains one line: `audit.completed`'s `counts.open_flags` now counts `expected-missing`, so audits recorded before this branch count differently; a change of a stored value's meaning, not of a stored format. The owner's wording said "audit reports written before this branch"; the count is carried by the `audit.completed` event (`audit.rs`, `counts`), not by `audit.json`, whose `open.flags` listed `expected-missing` before and after, so the line names the event.
+
+**Why.** Owner's item 5 in fix round 2, after the confirmation pass of reviews/2026-12-20-p8-prep.md noted (Boundaries) that the R2 entry did not say so.
