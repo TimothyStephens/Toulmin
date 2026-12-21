@@ -3311,3 +3311,9 @@ The m6 entry (2026-12-20) keeps its "until B's next scan", followed by the separ
 **Why.** The confirmation pass of reviews/2026-12-20-p8-prep.md, M16 (blocks: a wrong code fix under the owner's rule); fix round 2, item 3, both halves with both tests (owner ruling). Half (b)'s cause is code the first round did not change; it is here because it breaks the same rule.
 
 **Unverified in the sandbox.** Both tests link DuckDB; neither has run, with or without its half reverted.
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 4: the guide audit table names fix round 2's commits
+
+**What.** Docs only. In `docs/design/guide-audit-2026-12.md`, the `docs/user/getting-started.md:334` row's Commit cell adds 3081291 (item 2a, the re-sort clause deleted), and the `crates/tm-cli/src/main.rs:551` row's adds a38fe1e (item 3, M16). No verdict, count, or other row changes: both rows were already graded false and fixed.
+
+**Why.** Fix round 2, item 4, as the reviewer wrote it.
