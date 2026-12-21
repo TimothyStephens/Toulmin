@@ -4132,6 +4132,138 @@ fn audit_since_rehashes_a_file_left_unconfirmed_and_lists_one_found_missing_afte
     );
 }
 
+/// M16, fix round 2 (p8-prep review, confirmation; 7.3: `--since` trusts a
+/// confirmation, for the files it skips): a second index over the one
+/// record (a second `XDG_CACHE_HOME`, 3.4) whose `tm status` ran after an
+/// audit holds rows confirmed after it; once the first index records
+/// F6@v2, the second index's row for `extra.tsv` still holds F6@v1's
+/// fingerprint, which confirms nothing about F6@v2. With F6@v1's bytes back
+/// on disk, the second index's `tm audit --since LAST` re-hashes the file
+/// and lists it, F6@v2's fingerprint expected and F6@v1's observed, while
+/// the files whose rows hold their latest version's fingerprint are skipped.
+#[test]
+fn audit_since_on_a_second_index_rehashes_a_file_whose_row_holds_an_earlier_versions_fingerprint() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+
+    let second_cache = p.tmp.path().join("cache2");
+    std::fs::create_dir_all(&second_cache).unwrap();
+    let second = |args: &[&str]| -> Value {
+        let mut full = args.to_vec();
+        full.push("--json");
+        let out = p
+            .tm()
+            .env("XDG_CACHE_HOME", &second_cache)
+            .args(&full)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "looked for exit 0 from `tm {}` on the second index; got stderr: {}",
+            full.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let v = second(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "the second index's first scan confirms every file at its latest version; got {v}"
+    );
+
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        format!("{text}G98\t0.20\t0.80\t2.0\n"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F6@v2"]),
+        "the first index records the edit; got {v}"
+    );
+    std::fs::write(p.repo.join("extra.tsv"), &text).unwrap();
+    let v1 = version_entry(&p, "F6", "F6@v1")["fingerprint"].clone();
+    let v2 = version_entry(&p, "F6", "F6@v2")["fingerprint"].clone();
+
+    let b = second(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["since"], a["event"], "{b}");
+    let files = b["report"]["files"].as_array().unwrap();
+    let extra = files
+        .iter()
+        .find(|f| f["path"] == "extra.tsv")
+        .unwrap_or_else(|| {
+            panic!(
+                "looked for extra.tsv among the second index's --since audit's files, its row holding F6@v1's fingerprint; got {files:?}"
+            )
+        });
+    assert_eq!(
+        (&extra["version"], &extra["expected"], &extra["observed"]),
+        (&json!("F6@v2"), &v2, &v1),
+        "looked for F6@v2's fingerprint expected and F6@v1's observed; got {extra}"
+    );
+    assert_eq!(files.len(), 1, "no other file is listed; got {files:?}");
+}
+
+/// M16, fix round 2 (p8-prep review, confirmation; 6.3, `tm file rename`
+/// moves the stat cache row with its confirmation time): after `tm audit`
+/// and a `tm audit --since LAST` that skips every file, every row is older
+/// than the second audit. A table edited in place, moved, and renamed with
+/// `tm file rename` keeps its row's confirmation time, so the next
+/// `tm audit --since LAST` re-hashes it and reports the mismatch.
+#[test]
+fn audit_since_rehashes_a_file_edited_and_renamed_after_an_audit_that_skipped_it() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+    // `at` has whole seconds (11.2): the rows are older than the second
+    // audit only if it starts in a later second than the first.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let b = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["files"], json!([]), "{b}");
+    let last = p.json(&["audit", "last"]);
+    assert_eq!(
+        last["counts"]["files_rehashed"],
+        json!(0),
+        "the --since audit skips every file the first audit confirmed; got {last}"
+    );
+
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        format!("{text}G98\t0.20\t0.80\t2.0\n"),
+    )
+    .unwrap();
+    std::fs::rename(p.repo.join("extra.tsv"), p.repo.join("moved.tsv")).unwrap();
+    p.ok(&["file", "rename", "F6", "moved.tsv"]);
+
+    let c = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(c["report"]["since"], b["event"], "{c}");
+    let files = c["report"]["files"].as_array().unwrap();
+    let moved = files
+        .iter()
+        .find(|f| f["path"] == "moved.tsv")
+        .unwrap_or_else(|| {
+            panic!(
+                "looked for moved.tsv among the --since audit's files, its row confirmed before the audit it starts from; got {files:?}"
+            )
+        });
+    let v1 = version_entry(&p, "F6", "F6@v1")["fingerprint"].clone();
+    assert!(
+        moved["version"] == "F6@v1"
+            && moved["expected"] == v1
+            && moved["observed"].is_string()
+            && moved["observed"] != v1,
+        "looked for moved.tsv re-hashed and reported as differing from F6@v1; got {moved}"
+    );
+    assert_eq!(files.len(), 1, "no other file is listed; got {files:?}");
+}
+
 // --------------------------------------------------------- doctor, lock, settings
 
 /// Item 48's trust model, part (a) (owner ruling, 2026-12-07; built
