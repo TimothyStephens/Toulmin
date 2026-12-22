@@ -56,7 +56,7 @@ fn a_refused_register_records_the_torn_tail() {
         "the chain verifies clean after the truncation and the record of it"
     );
     // The next lock finds no torn tail and writes no second record.
-    let locked = fx.core.lock(&fx.cap, |_, _| {}).unwrap();
+    let locked = fx.core.lock(&fx.cap).unwrap();
     assert!(locked.read_in.torn_tail.is_none());
     locked.release().unwrap();
     assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1);
@@ -96,7 +96,7 @@ fn a_release_without_a_commit_records_the_queue() {
     // still reach the chain through `release`.
     let mut fx = Fixture::init();
     fx.tear_tail(b"garbage\n");
-    let locked = fx.core.lock(&fx.cap, |_, _| {}).unwrap();
+    let locked = fx.core.lock(&fx.cap).unwrap();
     assert!(locked.read_in.torn_tail.is_some());
     locked.release().unwrap();
     assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1);
@@ -111,7 +111,7 @@ fn lock_failed_after_a_torn_tail(fx: &mut Fixture, e: &crate::Error) {
         fx.core.project.record.verify().unwrap().is_empty(),
         "the chain verifies clean"
     );
-    let locked = fx.core.lock(&fx.cap, |_, _| {}).unwrap();
+    let locked = fx.core.lock(&fx.cap).unwrap();
     assert!(locked.read_in.torn_tail.is_none());
     locked.release().unwrap();
     assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1);
@@ -124,11 +124,7 @@ fn a_failing_index_sync_inside_lock_records_the_torn_tail() {
     // `index::sync` reads `head` first; without the table it fails, after
     // the Record has truncated the tail and before read-in.
     fx.core.index.execute_batch("DROP TABLE head;").unwrap();
-    let e = fx
-        .core
-        .lock(&fx.cap, |_, _| {})
-        .err()
-        .expect("`Core::lock` fails");
+    let e = fx.core.lock(&fx.cap).err().expect("`Core::lock` fails");
     assert!(matches!(e, crate::Error::Index(_)), "{e}");
     assert!(
         !fx.core.project.record.main_dir().join("lock").exists(),
@@ -147,11 +143,7 @@ fn a_failing_read_in_inside_lock_records_the_torn_tail() {
     let mut fx = Fixture::init();
     fx.tear_tail(b"garbage\n");
     crate::ops::read_in::fail::next();
-    let e = fx
-        .core
-        .lock(&fx.cap, |_, _| {})
-        .err()
-        .expect("`Core::lock` fails");
+    let e = fx.core.lock(&fx.cap).err().expect("`Core::lock` fails");
     assert_eq!(code_of(&e), Some(Code::E1002), "{e}");
     assert!(!fx.core.project.record.main_dir().join("lock").exists());
     lock_failed_after_a_torn_tail(&mut fx, &e);

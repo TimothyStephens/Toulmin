@@ -26,11 +26,11 @@ use tm_owner_cap::OwnerCap;
 
 use crate::ops::{
     Bytes, Core, Env, FileRow, VersionRow, bytes_file, bytes_missing, citable, file_by_handle,
-    kept_bytes, no_spec, owner, panels_of, pinned_version, spec_on_chain, table_of,
+    kept_bytes, latest_version, no_spec, owner, panels_of, pinned_version, spec_on_chain, table_of,
     version_by_handle,
 };
 use crate::read::claims::{claim_row, revision_content};
-use crate::{Code, Error, Result};
+use crate::{Code, Error, Result, stat_cache};
 
 /// A check's result before it is written.
 #[derive(Debug, Clone)]
@@ -46,9 +46,54 @@ pub struct Checked {
     pub evidence: Evidence,
     /// The cited versions whose file on disk differed from the pinned
     /// fingerprint at check time (7.3's "disk differs" column), from the
-    /// check's own hash: `evidence moved` follows the next scan, not this
-    /// check (7.3, item 66), so a front end says so; recorded nowhere.
-    pub disk_differs: Vec<VersionHandle>,
+    /// check's own hash, each with what can be said of the next scan; a
+    /// front end prints that the file differs and what the next scan does
+    /// with it where that can be said, and never promises a flag (7.3;
+    /// owner ruling on punch list items 9 and 14, 2026-12-19); recorded
+    /// nowhere.
+    pub disk_differs: Vec<DiskDiffers>,
+}
+
+/// One cited version whose file on disk differed from its pinned
+/// fingerprint at check time, with what can be said of the next scan
+/// (owner ruling on punch list items 9 and 14, 2026-12-19: the line a
+/// front end prints says only that, and never promises a flag).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskDiffers {
+    /// The cited version.
+    pub version: VersionHandle,
+    /// The file's latest version.
+    pub latest: VersionHandle,
+    /// The path on disk is a directory.
+    pub directory: bool,
+    /// What the next scan does with the bytes on disk.
+    pub next_scan: NextScan,
+}
+
+/// What the next scan does with a cited file whose disk differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextScan {
+    /// The disk holds the latest version's bytes: no scan records a
+    /// version for them (`Version::next` is `None` for the latest's
+    /// fingerprint).
+    NoNewVersion,
+    /// A file whose bytes are not the latest version's, and whose row in
+    /// this host's stat cache holds another fingerprint or none. A row's
+    /// fingerprint is the one its snapshot was confirmed against (or, with
+    /// no snapshot, the latest version's when the path was missing), so
+    /// the bytes changed since the row was written, the stat test finds
+    /// the file changed (a write changes its ctime), and the next
+    /// `tm status` hashes it (`tm status --hash` above
+    /// `hashing.inline_threshold`, item 30) and records a version. With
+    /// `hashing.trust_ctime` off, an edit that keeps size, mtime, and inode
+    /// passes the stat test, as it does at every scan.
+    NewVersion,
+    /// Not stated: a directory, whose own stat the scan compares and an
+    /// edit inside it may leave unchanged; a file the check could not
+    /// hash; or a file this host's stat cache confirmed with these very
+    /// bytes while a later version was recorded through another index,
+    /// which the scan leaves unchanged.
+    Unstated,
 }
 
 /// What the Core knows about one cited version at check time: its rows,
@@ -61,17 +106,28 @@ struct Cited {
     facts: VersionFacts,
     bytes: Option<Bytes>,
     spec: Option<(ParseSpec, EventId)>,
+    /// The fingerprint on disk, when the path is on disk and hashed.
+    disk: Option<EventId>,
 }
 
-/// The 7.3 column facts for a version, and where its pinned bytes are:
-/// on disk and matching now (one hash, directory versions included), else
-/// the kept object, else nowhere.
-fn locate(env: Env<'_>, file: &FileRow, row: &VersionRow) -> (VersionFacts, Option<Bytes>) {
+/// The 7.3 column facts for a version, where its pinned bytes are (on
+/// disk and matching now, one hash, directory versions included; else the
+/// kept object; else nowhere), and the fingerprint on disk.
+fn locate(
+    env: Env<'_>,
+    file: &FileRow,
+    row: &VersionRow,
+) -> (VersionFacts, Option<Bytes>, Option<EventId>) {
     let path = env.project.abs(&file.identity.path);
     let on_disk = path.is_file() || path.is_dir();
-    let matches = on_disk
-        && super::file_register::candidate(env, &path)
-            .is_ok_and(|cand| cand.fingerprint == row.fingerprint);
+    let disk = if on_disk {
+        super::file_register::candidate(env, &path)
+            .ok()
+            .map(|cand| cand.fingerprint)
+    } else {
+        None
+    };
+    let matches = disk.as_ref() == Some(&row.fingerprint);
     let facts = VersionFacts {
         on_disk,
         matches,
@@ -84,7 +140,7 @@ fn locate(env: Env<'_>, file: &FileRow, row: &VersionRow) -> (VersionFacts, Opti
     } else {
         kept_bytes(env, row)
     };
-    (facts, bytes)
+    (facts, bytes, disk)
 }
 
 /// Every version the content cites, each located once. The index rows
@@ -120,7 +176,7 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
     for (key, file, row) in candidates {
         let row = pinned_version(core, &row)?;
         let spec = spec_on_chain(core, file.identity.file)?;
-        let (facts, bytes) = locate(core.env(), &file, &row);
+        let (facts, bytes, disk) = locate(core.env(), &file, &row);
         out.insert(
             key,
             Cited {
@@ -129,6 +185,7 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
                 facts,
                 bytes,
                 spec,
+                disk,
             },
         );
     }
@@ -142,7 +199,7 @@ fn cited_table(env: Env<'_>, cv: &Cited) -> Result<(RecordBatch, ParseSpec)> {
     let bytes = cv
         .bytes
         .as_ref()
-        .ok_or_else(|| bytes_missing(&cv.file.identity, &cv.row))?;
+        .ok_or_else(|| bytes_missing(env, &cv.file.identity, &cv.row))?;
     let batch = table_of(env, &cv.file.identity, &cv.row, bytes, &spec, &spec_fp)?;
     Ok((batch, spec))
 }
@@ -171,7 +228,7 @@ fn pinned_test(core: &mut Core, c: &Citation, cv: &Cited) -> Result<bool> {
             let bytes = cv
                 .bytes
                 .as_ref()
-                .ok_or_else(|| bytes_missing(&cv.file.identity, &cv.row))?;
+                .ok_or_else(|| bytes_missing(core.env(), &cv.file.identity, &cv.row))?;
             let path = bytes_file(core.env(), &cv.file.identity, bytes, &scratch)?;
             Ok(tm_files::pdf::page_count(&path)? >= *page)
         }
@@ -420,6 +477,42 @@ pub fn key_map_version(content: &Content) -> Option<VersionHandle> {
     })
 }
 
+/// The cited versions whose file on disk differs, each with what the next
+/// scan does ([`NextScan`]), from the check's own hash, the file's latest
+/// version, and this host's stat cache row, read and not written (owner
+/// ruling m2, 2026-12-16).
+///
+/// # Errors
+/// `Error::Index`.
+fn disk_differs(core: &mut Core, cited: &BTreeMap<String, Cited>) -> Result<Vec<DiskDiffers>> {
+    let differing: Vec<(&Cited, bool)> = cited
+        .values()
+        .filter(|c| c.facts.on_disk && !c.facts.matches)
+        .map(|c| (c, core.project.abs(&c.file.identity.path).is_dir()))
+        .collect();
+    let mut out = Vec::new();
+    let mut tx = core.tx()?;
+    for (c, directory) in differing {
+        let Some(latest) = latest_version(&mut tx, c.file.identity.file)? else {
+            continue;
+        };
+        let cached = stat_cache::get(&mut tx, &c.file.identity.path)?.and_then(|e| e.fingerprint);
+        let next_scan = match &c.disk {
+            Some(fp) if *fp == latest.fingerprint => NextScan::NoNewVersion,
+            Some(fp) if !directory && cached.as_ref() != Some(fp) => NextScan::NewVersion,
+            _ => NextScan::Unstated,
+        };
+        out.push(DiskDiffers {
+            version: c.row.handle,
+            latest: latest.handle,
+            directory,
+            next_scan,
+        });
+    }
+    tx.rollback()?;
+    Ok(out)
+}
+
 /// Run both checks on a revision and build its `claim.checked`.
 ///
 /// # Errors
@@ -446,11 +539,7 @@ pub fn check(
     };
     let ag = against(key_map_version(content), &content.cited);
     let event = checked_event(claim_ref, revision, &ag, &evidence, &members)?;
-    let disk_differs = cited
-        .values()
-        .filter(|c| c.facts.on_disk && !c.facts.matches)
-        .map(|c| c.row.handle)
-        .collect();
+    let disk_differs = disk_differs(core, &cited)?;
     Ok(Checked {
         event,
         run,
@@ -499,7 +588,7 @@ pub fn recheck(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Result<R
     let revision = EventId::parse(&row.current_revision)
         .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
     let checked = check(core, claim_ref, &revision, row.kind, &content, limit)?;
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let committed = locked.commit(&owner(cap), std::slice::from_ref(&checked.event))?;
     locked.release()?;
     Ok(Rechecked {

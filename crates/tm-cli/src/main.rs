@@ -280,7 +280,8 @@ pub enum FileCmd {
         /// F<n> or path
         handle: String,
     },
-    /// Restore a retired file
+    /// Restore a retired file (no file is retired before gate C, so until
+    /// then it refuses every file with E3201)
     Restore {
         /// F<n> or path
         handle: String,

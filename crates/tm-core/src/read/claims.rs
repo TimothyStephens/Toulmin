@@ -629,6 +629,31 @@ pub fn has_group(content: &Content) -> bool {
         })
 }
 
+/// For each version whose pinned bytes the Checker found unavailable,
+/// what is at its path and its kept state (`ops::bytes_missing_text`, the
+/// `E3203` text of punch list item 6), so `claims.evidence`'s refusal says
+/// of each version what is true of it.
+///
+/// # Errors
+/// `Error::Index`.
+fn unavailable_states(core: &mut Core, versions: &[VersionHandle]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for v in versions {
+        let found = {
+            let mut tx = core.index.begin()?;
+            let file = crate::ops::file_by_handle(&mut tx, v.file)?;
+            let row = crate::ops::version_by_handle(&mut tx, v)?;
+            tx.rollback()?;
+            file.zip(row)
+        };
+        out.push(match found {
+            Some((file, row)) => crate::ops::bytes_missing_text(core.env(), &file.identity, &row),
+            None => format!("the bytes of {v} are not available"),
+        });
+    }
+    Ok(out)
+}
+
 /// `claims.evidence`: step 0 and every step's table capped at `limit` with
 /// its true row count and description, the emphasized rows and columns,
 /// the rows beyond the cap, and the assertion result, recomputed from the
@@ -658,12 +683,13 @@ pub fn claims_evidence(
             Checker::NoAssertion => None,
             Checker::Unavailable(versions) => {
                 let names: Vec<String> = versions.iter().map(ToString::to_string).collect();
+                let states = unavailable_states(core, &versions)?;
                 return Err(Error::Format(
                     crate::FormatError::new(
                         Code::E3203,
                         format!(
-                            "the evidence of {claim_ref} cannot be recomputed: the pinned bytes of {} are not available (not kept, and the file on disk no longer matches or is gone)",
-                            names.join(", ")
+                            "the evidence of {claim_ref} cannot be recomputed: {}",
+                            states.join("; ")
                         ),
                     )
                     .with_subject(names.join(", ")),
@@ -783,10 +809,14 @@ const UNAVAILABLE_REASONS: [&str; 4] = [
 /// at check time (11.20): each `evidence.detail` clause `<i> <version>:
 /// <reason>` (7.3) whose reason is one of [`UNAVAILABLE_REASONS`], and the
 /// one version `against` names when it names one alone, since the not-run
-/// assertion says some cited table's bytes were unavailable (7.2). A kept
-/// version whose object is gone beside another cited version is not among
-/// them: its evidence holds, and the body records the Checker's list of
-/// unavailable tables nowhere.
+/// assertion says some cited table's bytes were unavailable (7.2). Beside
+/// another cited version three are not among them, since the body records
+/// the Checker's list of unavailable tables nowhere: a kept version whose
+/// object is gone (a whole-file citation of it holds, a panel citation
+/// runs its label test, and a `cells` or `page` citation's check is
+/// refused with `E3203` and records no body); a whole-file citation whose
+/// file differs with the bytes not kept, which 7.3's cell holds; and a
+/// steps table no `--cited` names, which has no citation and so no clause.
 fn shown_unavailable(
     body: &serde_json::Map<String, Value>,
     against: &[VersionHandle],
@@ -812,6 +842,26 @@ fn shown_unavailable(
     out
 }
 
+/// The assertion outcome a page or the CLI shows for a recorded verdict
+/// (7.3: `error` is shown with its code; 11.20): the recorded outcome,
+/// else `error` when the verdict's `error` member is set, which is a check
+/// the Checker stopped before the assertion (11.16: `assertion` `null`
+/// beside `error`; a step's `E5002`, or an `E6004` after `tm table spec`
+/// set a cited table's spec again). `None` only for a verdict with
+/// neither, a claim with no assertion check (7.2's "no system check"),
+/// whose `error` is `null` (`not_run_members`). `assertion` is the body's
+/// `assertion.outcome` or a `claims.list` summary's `assertion`, `error`
+/// the member beside it; the index's `assertion_outcome` stays `NULL` for
+/// an errored check, and this is how every reader shows it.
+#[must_use]
+pub fn shown_assertion<'a>(assertion: Option<&'a str>, error: Option<&Value>) -> Option<&'a str> {
+    match assertion {
+        Some(outcome) => Some(outcome),
+        None if error.is_some_and(|e| !e.is_null()) => Some("error"),
+        None => None,
+    }
+}
+
 /// The clause the claim page and `tm claim check` show beside an
 /// assertion check the Checker did not run (11.20; 7.2), a pure function
 /// of the verdict body and the `files.show` results for the files
@@ -829,9 +879,9 @@ fn shown_unavailable(
 /// the re-check; a version never kept wants its bytes back, and
 /// `tm file keep` is named as what then keeps them, except a directory
 /// version, which is put back at its path (`tm file keep` is refused for
-/// one, item 74). A version the body does
-/// not show, or with no entry among `shows`, is named in no clause; with
-/// no clause at all the text says `tm claim check` runs the check again.
+/// one, item 74). A version the body does not show, or with no entry
+/// among `shows`, is named in no clause; with no clause at all the text
+/// says `tm claim check` runs the check again.
 #[must_use]
 pub fn bytes_unavailable_reason(
     body: &serde_json::Map<String, Value>,
@@ -894,6 +944,23 @@ pub fn bytes_unavailable_reason(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// M4 (p8-prep review): a check the Checker stopped before the
+    /// assertion records `assertion` `null` beside `error`, and is shown as
+    /// `error`; a claim with no assertion check has `error` `null` and is
+    /// shown as no system check; a recorded outcome is shown as it is.
+    #[test]
+    fn an_errored_check_shows_its_assertion_as_error_and_no_assertion_shows_none() {
+        let error = json!({"code": "E6004", "message": "< on Some(Str) and Some(Dec)"});
+        assert_eq!(shown_assertion(None, Some(&error)), Some("error"));
+        assert_eq!(shown_assertion(None, Some(&Value::Null)), None);
+        assert_eq!(shown_assertion(None, None), None);
+        assert_eq!(
+            shown_assertion(Some("holds"), Some(&Value::Null)),
+            Some("holds")
+        );
+        assert_eq!(shown_assertion(Some("error"), Some(&error)), Some("error"));
+    }
 
     fn show(file: &str, path: &str, kept: &str) -> Value {
         json!({

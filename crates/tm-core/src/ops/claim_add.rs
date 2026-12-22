@@ -539,7 +539,7 @@ pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Outcome> {
         Ok(k) => k,
         Err(outcome) => return Ok(outcome),
     };
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let added = add_locked(
         &mut locked,
         cap,

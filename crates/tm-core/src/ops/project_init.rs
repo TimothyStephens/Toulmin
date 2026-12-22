@@ -17,7 +17,7 @@ use tm_formats::events::{EventType, KnownEvent};
 use tm_fsfacts::probes;
 use tm_fsfacts::racy::random_hex;
 use tm_owner_cap::OwnerCap;
-use tm_record::Record;
+use tm_record::{LockHolder, Record};
 
 use crate::ops::{Core, owner};
 use crate::project::{Binding, Dirs, Project, ProjectFile, canonical_path};
@@ -78,7 +78,26 @@ pub fn check_record_filesystem(
     }
 }
 
-/// `tm init --record PATH`.
+/// Section 9's `project.init` permission, for `--record` and `--attach`
+/// alike: the project root is a git repository.
+///
+/// # Errors
+/// `E2009`.
+fn require_git_repository(repo_root: &Path) -> Result<()> {
+    if is_git_repository(repo_root) {
+        return Ok(());
+    }
+    Err(Error::code(
+        Code::E2009,
+        format!(
+            "{} is not a git repository (no .git); Toulmin runs alongside git",
+            repo_root.display()
+        ),
+    ))
+}
+
+/// `tm init --record PATH`. `on_wait` is the front end's lock-wait notice
+/// ([`Core::on_wait`]), set on the Core before it takes the lock.
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository; `E2001` record
@@ -92,17 +111,10 @@ pub fn init(
     record_path: &Path,
     dirs: Dirs,
     probe_child: Option<&mut Command>,
+    on_wait: fn(&LockHolder, Duration),
 ) -> Result<(Core, Initialized)> {
     let repo_root = canonical_path(repo_root)?;
-    if !is_git_repository(&repo_root) {
-        return Err(Error::code(
-            Code::E2009,
-            format!(
-                "{} is not a git repository (no .git); Toulmin runs alongside git",
-                repo_root.display()
-            ),
-        ));
-    }
+    require_git_repository(&repo_root)?;
     if let Some(existing) = ProjectFile::read(&repo_root)? {
         return Err(Error::code(
             Code::E2011,
@@ -143,6 +155,7 @@ pub fn init(
     drop(record);
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
+    core.on_wait = on_wait;
     let root_hash = tm_fsfacts::hash::fingerprint_of(repo_root.to_string_lossy().as_bytes());
     let created = KnownEvent::new(
         EventType::ProjectCreated,
@@ -153,7 +166,7 @@ pub fn init(
             "repo_root_hash": root_hash.as_str(),
         }),
     )?;
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let committed = locked.commit(&owner(cap), &[created])?;
     locked.release()?;
     let created_event = committed.own().first().map(|id| id.as_str().to_owned());
@@ -173,9 +186,10 @@ pub fn init(
 /// none, and adds this root to the binding; no event.
 ///
 /// # Errors
-/// `E2007` no `record.json`; `E2004` the repository's project file names
-/// another project; `E2006` a binding for the project names another record;
-/// `Error::Io`.
+/// `E2009` the project root is not a git repository (checked first, before
+/// anything is written); `E2007` no `record.json`; `E2004` the
+/// repository's project file names another project; `E2006` a binding for
+/// the project names another record; `Error::Io`.
 pub fn attach(
     _cap: &OwnerCap,
     repo_root: &Path,
@@ -183,6 +197,7 @@ pub fn attach(
     dirs: Dirs,
 ) -> Result<(Core, Initialized)> {
     let repo_root = canonical_path(repo_root)?;
+    require_git_repository(&repo_root)?;
     let record_abs = canonical_path(record_path)?;
     let record = Record::open(&record_abs)?;
     let project_id = record.header().project_id.clone();

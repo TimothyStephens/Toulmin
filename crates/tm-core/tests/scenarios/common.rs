@@ -69,8 +69,15 @@ impl Fx {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let record = tmp.path().join("record");
         let cap = OwnerCap::for_tests();
-        let (core, _) = project_init::init(&cap, &repo, &record, Dirs::under(tmp.path()), None)
-            .expect("tm init");
+        let (core, _) = project_init::init(
+            &cap,
+            &repo,
+            &record,
+            Dirs::under(tmp.path()),
+            None,
+            |_, _| {},
+        )
+        .expect("tm init");
         Fx {
             tmp,
             repo,

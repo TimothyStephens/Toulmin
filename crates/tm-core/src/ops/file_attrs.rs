@@ -174,7 +174,7 @@ pub fn keep(
     if let Some(needs) = size_rules(core, row.handle, v.size, fingerprint_only, confirm_large, 0)? {
         return Ok(needs);
     }
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let path = if fingerprint_only {
         None
     } else {
@@ -378,7 +378,7 @@ pub fn removable(
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let (identity, ev) = row.identity.mark_removable()?;
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
@@ -396,7 +396,7 @@ pub fn restore(
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let (identity, ev) = row.identity.restore()?;
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
@@ -404,7 +404,8 @@ pub fn restore(
 
 /// `tm file rename FROM TO`: an explicit command that keeps versions
 /// (6.3). The file is renamed on disk by the owner, before or after; the
-/// stat cache row moves with it.
+/// stat cache row moves with it, with its snapshot, its fingerprint, and
+/// its confirmation time: the rename confirms nothing.
 ///
 /// # Errors
 /// `E3201` for an output or a retired identity; `E3001` for a path of the
@@ -429,19 +430,20 @@ pub fn rename(
         tx.rollback()?;
     }
     let (identity, ev) = row.identity.rename(&to_rel)?;
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     let committed = locked.commit(&owner(cap), &[ev])?;
-    let at = locked.core.at.clone();
     let mut tx = locked.core.tx()?;
     if let Some(old) = stat_cache::get(&mut tx, &row.identity.path)? {
         stat_cache::remove(&mut tx, &row.identity.path)?;
-        stat_cache::put(
-            &mut tx,
-            &to_rel,
-            old.snapshot,
-            old.fingerprint.as_ref(),
-            &at,
-        )?;
+        if let Some(confirmed_at) = &old.confirmed_at {
+            stat_cache::put(
+                &mut tx,
+                &to_rel,
+                old.snapshot,
+                old.fingerprint.as_ref(),
+                confirmed_at,
+            )?;
+        }
     }
     tx.commit()?;
     locked.release()?;

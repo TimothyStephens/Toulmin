@@ -70,6 +70,11 @@ pub struct Core {
     /// The working directory paths are given relative to, when not the
     /// repository root.
     pub cwd: Option<PathBuf>,
+    /// Told who holds the main-chain lock and the time until a takeover is
+    /// allowed, at each poll while [`Core::lock`] waits (3.1: a waiting
+    /// command says who holds the lock). A no-op unless the front end sets
+    /// it; the CLI sets its message at open.
+    pub on_wait: fn(&LockHolder, Duration),
 }
 
 impl Core {
@@ -124,6 +129,7 @@ impl Core {
             source: src,
             at: crate::now_at(),
             cwd: None,
+            on_wait: |_, _| {},
         })
     }
 
@@ -193,20 +199,17 @@ impl Core {
     }
 
     /// Take the main-chain lock (3.1) with the settings' heartbeat and
-    /// takeover, waiting for a live holder (`on_wait` is told who holds it
-    /// and the time until a takeover is allowed), and run read-in. `cap` is
-    /// the command's capability: the [`Locked`] it returns writes the
-    /// lock's queued events with it when the command is refused (item 75).
+    /// takeover, waiting for a live holder ([`Core::on_wait`] is told who
+    /// holds it and the time until a takeover is allowed), and run read-in.
+    /// `cap` is the command's capability: the [`Locked`] it returns writes
+    /// the lock's queued events with it when the command is refused (item
+    /// 75).
     ///
     /// # Errors
     /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record.
-    pub fn lock<'a>(
-        &'a mut self,
-        cap: &'a OwnerCap,
-        on_wait: impl FnMut(&LockHolder, Duration),
-    ) -> Result<Locked<'a>> {
+    pub fn lock<'a>(&'a mut self, cap: &'a OwnerCap) -> Result<Locked<'a>> {
         let opts = self.settings.lock_options();
-        let lock = self.project.record.lock(&opts, on_wait)?;
+        let lock = self.project.record.lock(&opts, self.on_wait)?;
         Locked::new(self, cap, lock)
     }
 }
@@ -865,18 +868,46 @@ pub fn kept_bytes(env: Env<'_>, row: &VersionRow) -> Option<Bytes> {
         .then(|| Bytes::Kept(row.fingerprint.clone()))
 }
 
-/// The `E3203` of a version whose pinned bytes are unavailable.
+/// The `E3203` of a version whose pinned bytes are unavailable, with
+/// [`bytes_missing_text`]'s message.
 #[must_use]
-pub fn bytes_missing(identity: &Identity, row: &VersionRow) -> Error {
+pub fn bytes_missing(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Error {
     Error::Format(
-        crate::FormatError::new(
-            Code::E3203,
-            format!(
-                "the bytes of {} are not available: {} does not match {} and they are not kept",
-                row.handle, identity.path, row.fingerprint
-            ),
+        crate::FormatError::new(Code::E3203, bytes_missing_text(env, identity, row))
+            .with_subject(row.handle.to_string()),
+    )
+}
+
+/// What `E3203` says of one version whose pinned bytes are unavailable:
+/// "the bytes of <v> are not available: <disk>, and <kept>", what is at
+/// its path now and its 6.2 kept state, each as it is for that version (a
+/// version kept with its bytes reaches here only when its object is not
+/// in the record, [`kept_bytes`]; a directory is never read as one file,
+/// [`pinned_bytes`], and never kept, item 74).
+#[must_use]
+pub fn bytes_missing_text(env: Env<'_>, identity: &Identity, row: &VersionRow) -> String {
+    let abs = env.project.abs(&identity.path);
+    let disk = if abs.is_dir() {
+        format!(
+            "{} is a directory, which is never read as one file",
+            identity.path
         )
-        .with_subject(row.handle.to_string()),
+    } else if abs.exists() {
+        format!(
+            "{} on disk does not hash to {}",
+            identity.path, row.fingerprint
+        )
+    } else {
+        format!("{} is not on disk", identity.path)
+    };
+    let kept = match row.kept() {
+        tm_files::Kept::Bytes => "its kept object is not in the record",
+        tm_files::Kept::FingerprintOnly => "only its fingerprint is kept",
+        tm_files::Kept::No => "its bytes are not kept",
+    };
+    format!(
+        "the bytes of {} are not available: {disk}, and {kept}",
+        row.handle
     )
 }
 
@@ -886,7 +917,7 @@ pub fn bytes_missing(identity: &Identity, row: &VersionRow) -> Error {
 /// # Errors
 /// `E3203` when neither is available; `Error::Io`.
 pub fn locate_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Result<Bytes> {
-    pinned_bytes(env, identity, row)?.ok_or_else(|| bytes_missing(identity, row))
+    pinned_bytes(env, identity, row)?.ok_or_else(|| bytes_missing(env, identity, row))
 }
 
 /// The bytes at a located place.

@@ -1,18 +1,23 @@
 # Getting started with Toulmin
 
-Toulmin links every claim in a report to the exact evidence behind it: a
-registered file version, the declared query steps applied to it, the rows
-those steps produce, and the recorded check that the sentence still holds.
-This guide walks through one small project, the fixture under
-`fixtures/` in the repository: three tables, a two-page PDF, a PNG with
-two panels, and a report with ten claims. Every command below is run
-against that fixture by the test suite (`crates/tm-cli/tests/cli.rs`) or
-by the smoke script (`scripts/ci/smoke.sh`), so what you read here is what
-the binary does.
+Toulmin links every claim in a report to the exact evidence behind it:
+the registered file versions it cites and, for a claim with steps, the
+declared query steps applied to them and the rows those steps produce;
+and it records the checks it can run, that the cited evidence exists and,
+for a claim with an assertion, that the assertion holds. This guide walks
+through one small project, the fixture under `fixtures/` in the
+repository: three tables, a two-page PDF, a PNG with two panels, and a
+report with ten claims. The `tm` commands in the code blocks below are
+run against that fixture by the test suite (`crates/tm-cli/tests/cli.rs`)
+or by the smoke script (`scripts/ci/smoke.sh`), with paths and values of
+the test's own where a block shows an example path or value. Many run
+there only with `--json` added, so the suite checks their JSON and not
+the text they print.
 
 Toulmin runs beside git. Git keeps your code and your report text; Toulmin
 fingerprints your data files, records your claims and their checks, and
-copies into its record only the files that claims cite.
+copies into its record only the file versions that claims cite or that
+you keep with `tm file keep`.
 
 ## Install
 
@@ -23,16 +28,18 @@ cp tm-x86_64-linux-musl ~/bin/tm && chmod +x ~/bin/tm
 tm --version
 ```
 
-Nothing else is installed: no daemon, no database server, no root. The
-only runtime dependency is `git` on the path. A second build,
+Nothing else is installed: no daemon, no database server, no root.
+`tm init` wants a git repository (it refuses a directory without `.git`,
+`E2009`), and `tm` never runs `git` itself. A second build,
 `tm-x86_64-linux-gnu2.17`, is for machines where the static binary cannot
 run; it needs glibc 2.17 or newer and takes `log` and `exp` from the
 host's maths library, so a verdict that depends on them may differ in its
 last digit between machines (the static binary carries its own).
 
 Every command accepts `--json`, which prints the result as JSON. For a
-read command (`show`, `list`, `rows`, `evidence`, and the rest) that JSON
-is the query's result, the same data the static view embeds in its pages.
+read command that JSON is the query's result, and for the queries the
+static view's pages call (`show`, `list`, `evidence`, and others) it is
+the same data the pages embed.
 
 ## 1. Initialize the project
 
@@ -47,8 +54,10 @@ tm init --record ~/toulmin-records/cold-stress
 
 This writes `.toulmin/project.json` (commit it: it holds the project ID
 only) and binds this checkout to the record in
-`~/.config/toulmin/projects/`. On a second checkout or another machine,
-bind the same record with `tm init --attach ~/toulmin-records/cold-stress`.
+`$XDG_CONFIG_HOME/toulmin/projects/` (`~/.config/toulmin/projects/` when
+`XDG_CONFIG_HOME` is not set or is empty). On a second checkout or
+another machine, bind the same record with
+`tm init --attach ~/toulmin-records/cold-stress`.
 
 `tm doctor` checks the record directory (atomic create, rename visibility
 across two processes) and the local cache directory, and reports the
@@ -61,8 +70,9 @@ tm doctor
 
 ## 2. Register the input files
 
-A registered file has an identity (its path in the repository), a title, a
-description, and a source. The first version is hashed on the spot:
+A registered file has an identity (its path in the repository), a title,
+a description, and, optionally, a source (`--source`). The first version
+is hashed on the spot:
 
 ```sh
 tm file register de.tsv \
@@ -77,7 +87,8 @@ tm file register figure.png --title "Figure 1 panels" --description "Panels A an
 
 Files get handles in registration order: `F1` is `de.tsv`, `F2` is
 `samples.tsv`, and so on; a version is `F1@v1`. A title and a description
-are required (a file without them is refused with `E3002`). For a large
+are required: leaving out `--title` or `--description` is a usage error
+(exit 2), and an empty or blank one is refused with `E3002`. For a large
 file or directory, register the identity now and hash later, inside a
 batch job if you like, and compare a provider's checksum list (GNU or BSD
 form, MD5 or SHA-256) once; had `counts.tsv` been registered that way:
@@ -106,7 +117,8 @@ tm file panels F5 A B
 
 A table is citable by rows once it has a parse spec: a key that is unique
 in the file, a type per column, and the tokens that mean missing. The spec
-is frozen with the file, so every check reads the table the same way:
+is recorded with the file, and running `tm table spec` again records a new
+one, which later checks read the table under:
 
 ```sh
 tm table spec de.tsv --key gene_id \
@@ -121,23 +133,28 @@ tm table spec counts.tsv --key gene_id \
 The format comes from the file's extension (`.tsv`, `.csv`, `.parquet`),
 or pass `--format`. `--missing padj:NA` lists the missing tokens of one
 column; `--missing NA` would list them for every column. A duplicate key
-is refused with the offending values (`E3101`); a cell that does not read
-as its column's type is refused naming the row and column (`E3102`).
+is refused with the offending values (`E3101`); a cell that does not
+read as its column's type is refused naming the row and column
+(`E3102`), except an `int` or `dec` value wider than 38 digits, whose
+`E3102` names neither.
 
 ### Column types: `dec` or `float64`
 
 Choose each numeric column's type by what the numbers are.
 
 - `int` and `dec` are exact. A `dec` column is read as decimals at one
-  scale for the whole column, the largest number of decimal places seen,
-  so `1.5` in a column whose other values have four places is `1.5000`.
-  A `dec` cell holds at most 38 digits at that scale. Arithmetic on
-  `dec` values, and every computed value a claim's steps derive, lives in
-  decimal128: 34 significant digits, with an exponent up to 6144; a
-  computed `int` is bounded the same way. Use `dec` for exact quantities:
-  the fixture's `log2FoldChange` (two places) and `baseMean` (one place),
-  and its `padj`, whose values are between 0.0010 and 0.5 and fit four
-  places.
+  scale for the whole column: `tm table spec` measures it, the largest
+  number of decimal places in the version it reads, and stores it with
+  the spec, so `1.5` in a column whose other values have four places is
+  `1.5000`, and a later version holding a value with more places (other
+  than trailing zeros) does not parse under the spec (`E3102`) until
+  `tm table spec` runs again. A `dec` cell holds at most 38 digits at
+  that scale. Every `dec` value a claim's steps compute is rounded to
+  decimal128: 34 significant digits, with an exponent up to 6144 (a
+  division always gives a `dec`); `int` arithmetic is exact, up to 6,145
+  digits. Use `dec` for exact quantities: the fixture's `log2FoldChange`
+  (two places) and `baseMean` (one place), and its `padj`, whose values
+  are between 0.0008 and 0.5 and fit four places.
 - `float64` is for measurements that span many orders of magnitude or
   are very small or very large: p-values like `3.2e-15`, concentrations,
   anything a pipeline writes in scientific notation. A `float64` column is
@@ -145,9 +162,10 @@ Choose each numeric column's type by what the numbers are.
   decimal that reads back as the same double (an integral double without
   a fraction), and `log`, `log2`, `log10`, `exp`, `mean`, and `median` are
   computed as doubles. Had the fixture's `padj` held real genome-wide
-  p-values (`1e-300`), one such value would set the whole column's scale
-  to 300 places and the next smaller one would be refused; that column is
-  declared `float64`.
+  p-values (`1e-300`), one such value would be refused as a `dec`
+  (`E3102`): written in positional notation it needs 300 decimal places,
+  and a `dec` column's scale is at most 38; that column is declared
+  `float64`.
 
 The rule of thumb: counts, fold changes read off a table at two places,
 and identifiers are `dec` or `int`; p-values and other quantities that
@@ -176,15 +194,15 @@ tm claim add --report report.md --ref C1 \
 ```
 
 The command writes the claim into the record, keeps the cited version's
-bytes in the same batch when no earlier claim or `tm file keep` did (an
-owner's claim is promoted on arrival, and the first promotion citing a
-version keeps it; section 8), runs both checks (the evidence exists; the
-assertion holds), and prints the verdict with the row count after each
-step:
+bytes in the same batch when no earlier claim or `tm file keep` did and
+it can (an owner's claim is promoted on arrival, and the first promotion
+citing a version keeps it; section 8 names the versions it cannot keep),
+runs both checks (the evidence exists; the assertion holds), and prints
+the verdict with the row count after each step:
 
 ```text
 C1 added (1 spans in the report)
-kept F1@v1 (... bytes compressed): the first claim citing it
+kept F1@v1 (... bytes compressed)
 evidence exists: holds
 assertion: holds (observed {"position":5}, expected {"t":"int","v":"5"})
 step 1: filter -> 8 rows (Keep rows where padj < 0.05 ...)
@@ -193,9 +211,35 @@ step 3: take -> 5 rows (Take the first 5 rows ...)
 flag `promoted, not reviewed` on claim C1: ...
 ```
 
-A qualitative claim cites a whole file, a page, or a panel and has no
-steps and no assertion; a mixed claim cites cells by key and asserts on
-them without steps:
+Claims 2 to 6 are added the same way, each with its own steps and
+assertion files, so the next ref is `C7`:
+
+```sh
+tm claim add --report report.md --ref C2 \
+  --sentence "G10 is downregulated 2.5-fold (log2) among the genes with padj below 0.01" \
+  --cited F1@v1 --steps claims/2/steps.json --assert claims/2/assert.json \
+  --kind quantitative
+tm claim add --report report.md --ref C3 \
+  --sentence "Eight genes are upregulated" \
+  --cited F1@v1 --steps claims/3/steps.json --assert claims/3/assert.json \
+  --kind quantitative
+tm claim add --report report.md --ref C4 \
+  --sentence "G01 has lower mean control counts than G11" \
+  --cited F1@v1 --cited F3@v1 --steps claims/4/steps.json \
+  --assert claims/4/assert.json --kind quantitative
+tm claim add --report report.md --ref C5 \
+  --sentence "G10 is the most abundant downregulated gene" \
+  --cited F1@v1 --steps claims/5/steps.json --assert claims/5/assert.json \
+  --kind quantitative
+tm claim add --report report.md --ref C6 \
+  --sentence "Three genes pass padj below 0.01" \
+  --cited F1@v1 --steps claims/6/steps.json --assert claims/6/assert.json \
+  --kind quantitative
+```
+
+A qualitative claim has no steps and no assertion; the fixture's cite a
+whole file, a page, and a panel. The fixture's mixed claim cites cells by
+key and asserts on them without steps:
 
 ```sh
 tm claim add --report report.md --ref C7 \
@@ -239,7 +283,7 @@ change.
 ## 5. Spans, drift, and corrections
 
 `tm status` reads in, scans the registered inputs for changes, rescans
-the report's spans, and lists every open flag with the command that
+the report's spans, and lists every open flag with the action that
 clears it:
 
 ```sh
@@ -249,8 +293,11 @@ tm status --flags --name "assertion fails"
 ```
 
 `tm report spans T1` lists each span with its recorded sentence, its
-current text, and whether the two drifted; `tm report check` rescans and
-reports drift per span; `tm report list` counts them per report:
+text as of the last rescan of the reports (`tm status`,
+`tm report check`, `tm report add`, and `tm claim add`, `supersede`,
+`update-text`, and `retract` rescan them), and whether the two drifted;
+`tm report check` rescans and reports drift per span; `tm report list`
+counts them per report:
 
 ```sh
 tm report spans T1
@@ -259,7 +306,11 @@ tm report list
 ```
 
 When you edit a sentence in the report, `tm status` flags that claim
-`text drifted`; record the new text and re-run the checks with:
+`text drifted`: every span carrying the claim's ref, in every registered
+report, is compared with the recorded sentence. `tm claim update-text`
+records the text of the first span with the ref in the claim's report
+and re-runs the checks; a span with other text stays drifted until you
+edit it to match:
 
 ```sh
 tm claim update-text C3
@@ -285,14 +336,17 @@ event, and `tm claim show` lists them all.
 ## 6. The static view and the review round trip
 
 `tm view --out DIR` writes one page per claim, file, and report, plus an
-index, the open flags, and the last completed audit, into an empty directory:
+index, the open flags, and the last completed audit, into an empty
+directory:
 
 ```sh
 tm view --out review/
 ```
 
-Open `review/index.html`. Each claim page shows the sentence, every step's
-table with the cited rows highlighted, the assertion and its verdict, the
+Open `review/index.html`. Each claim page shows the sentence, every
+step's table (the cited rows highlighted in the final step; when a cited
+table's pinned bytes are unavailable, the `E3203` with which the query
+that reads them was refused instead), the assertion and its verdict, the
 flags, the reviews, the other claims citing the same rows, and the
 analysis tree. Each page embeds the data it was built from in a
 `tm-data` block, the same JSON `tm ... --json` prints.
@@ -319,73 +373,104 @@ tm audit --since LAST
 tm audit --out reports/
 ```
 
-A changed byte in a segment, a removed line, a changed kept file, or a
-table edited by hand is reported by name (and the command exits 4 when
-the chain's integrity failed). A cited version is kept when the first
-claim citing it is added (section 8), so a table edited or deleted by
+A changed byte in a segment, a removed line, or a changed kept file is
+reported by name (and the command exits 4 when the chain's integrity
+failed), and so is a table edited by hand that no `tm status` has
+recorded yet. Once `tm status` has recorded the edit it is a new
+version: the audit compares the disk with that version and reports
+nothing, and the edit shows in `tm file versions` and as
+`evidence moved` on the claims citing the earlier version (on none when
+the new version is `metadata only` or no claim cites the earlier
+version). A cited version is kept when the first claim citing it is
+added (section 8 names the exceptions), so a table edited or deleted by
 hand afterwards leaves every check running over the kept bytes, and an
-edit that changes only the bytes (a re-sort in place) is labeled
-`metadata only` and flags no claim. A version the owner kept as its
-fingerprint only (`tm file keep F2 --fingerprint-only` before the claim)
-has no kept bytes: editing or deleting its file moves every assertion
-checked over it to `not checkable`, since the audit never takes a verdict
-from the parse cache alone. With the bytes available, the audit
-parses each cited table from them, compares the result with the parse
-cache, and reports a cache that differs under `E3402` after rewriting
-it. The report is written as `audit.json` and `audit.html` under the
-record's `audit/` directory, or under `DIR/audit/` with `--out`.
+edit to a table with a parse spec that changes only the bytes (a re-sort
+in place), made while the version before it has kept bytes, is labeled
+`metadata only` by the `tm status` that records it and flags no claim.
+`tm file hash F1 --again` records an edit too, at any size, but labels
+it `metadata only` only for a `.gz` or `.bgz` whose decompressed content
+is unchanged, so a re-sort it records is `content changed` and the
+claims citing the earlier version carry `evidence moved`. A version the
+owner kept as its fingerprint only (`tm file keep F2 --fingerprint-only`
+before the claim) has no kept bytes: editing or deleting its file moves
+every assertion checked over it to `not checkable`, since the audit
+never takes a verdict from the parse cache alone. With the bytes
+available, the audit parses each cited table from them, compares the
+result with the parse cache, and reports a cache that differs under
+`E3402` after rewriting it. The report is written as two files named by
+its hash, `<hash>.json` and `<hash>.html`, under the record's `audit/`
+directory, or under `DIR/audit/` with `--out`.
 
 ## 8. Keeping files, settings, and the lock
 
 The first claim citing a version keeps it: `tm claim add` (and
 `tm claim supersede`, and `tm claim update-text`, which keeps a cited
 version an earlier add could not because the file differed or was
-missing, once the file is back) copies each cited version's bytes into
-the record, compressed and content-addressed, in the claim's own batch,
-the way a promotion does.
-Above `keep.warn_mib` (1024 MiB by default) the command
-asks before copying, as `tm file keep` does; a decline, or no answer
-(standard input ended), refuses the add with `E3204` and records nothing:
-answer `y` (a `y` line on standard input confirms, terminal or not), keep
-the version as its fingerprint only first, or raise `keep.warn_mib`. When the copy would pass `keep.budget_mib` the
-add is refused with `E3202`, and the message names the two ways on: keep
-the version as its fingerprint only first, or raise the budget. You can also keep a version
-before any claim cites it, or keep its fingerprint only; a fingerprint-only
-version stays so (no later add upgrades it, and the claims citing it carry
-`evidence not kept`). `F6` below is a file registered after the claims of
-section 4: every version those claims cite is already kept, and keeping
-it again is refused.
+missing, once the file is back) copies the bytes of each cited version
+not yet kept into the record, compressed and content-addressed, in the
+claim's own batch, the way a promotion does, except for the versions
+listed below that it cannot keep. Above `keep.warn_mib` (1024 MiB by
+default) the command asks before copying, as `tm file keep` does; a
+decline, or no answer (standard input ended), refuses the add with
+`E3204` and records nothing: answer `y` (a `y` line on standard input
+confirms, terminal or not), keep the version as its fingerprint only
+first, or raise `keep.warn_mib`. When the copy would pass
+`keep.budget_mib` the add is refused with `E3202`, and the message names
+the two ways on: keep the version as its fingerprint only first, or
+raise the budget. You can also keep a version before any claim cites it,
+or keep its fingerprint only; a fingerprint-only version stays so (no
+later add upgrades it, and the claims citing it carry
+`evidence not kept`). `F6` and `F7` below are files registered after the
+claims of section 4 (every version those claims cite is already kept,
+and keeping one again is refused): `F6@v1` is kept with its bytes, and
+`F7` as its fingerprint only.
 
 ```sh
 tm file keep F6@v1
-tm file keep F6 --fingerprint-only
+tm file keep F7 --fingerprint-only
 tm settings set keep.budget_mib 4096
 tm file removable F3
+mv counts.tsv raw_counts.tsv
 tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
 
-A version that is not kept, because no claim cites it yet or because the
-owner kept only its fingerprint, lives only in your working copy. Edit
-the file and every assertion checked over that version goes
-`not checkable`, since nothing holds the table the check ran over, and a
-`cells` or `page` citation of it goes `not checkable` in the evidence
-check too; the next `tm status` records the edit as a new version (for a
-file above `hashing.inline_threshold`, plain `tm status` lists it as
-possibly changed (unconfirmed), and `tm status --hash` records the
-version), and from then the claims citing the old one carry the
+`tm file rename` records a rename you make on disk and moves nothing
+itself, so the block moves the file first.
+
+A version that is not kept is held nowhere outside your working copy: no
+claim cites it yet; the owner kept only its fingerprint; it is a
+directory version, which is never kept; or the claims citing it were
+added, superseded, or revised while the file differed from it or was
+missing. Edit the file and every assertion checked over that version
+goes `not checkable`, since a check never reads a table without its
+pinned bytes, and a `cells` or `page` citation of it goes
+`not checkable` in the evidence check too; the next `tm status` records
+the edit as a new version (for a file above `hashing.inline_threshold`,
+plain `tm status` lists it as `possibly changed (unconfirmed)`, and
+`tm status --hash` records the version; for a directory version
+`tm status` compares the directory's own stat, which changes when an
+entry is added, removed, or renamed directly in it, so a file rewritten
+in place inside it is recorded by `tm status --refresh`, not by plain
+`tm status`), and from then the claims citing the old one carry the
 `evidence moved` flag (a newer version exists) until you supersede them
-with ones citing the new version or retract them (unless the file is a
-`.gz` or `.bgz` whose decompressed content is unchanged: that version is
-`metadata only`, decided from the recorded decompressed fingerprint and
-never from the parse cache, and flags nothing). Restoring the bytes
-brings the assertion check back at the next `tm claim check` but not the
-flag, since the edit's version is still newer than the cited one. Delete
-the file and every assertion checked over it goes `not checkable`, every
-citation of it goes `not checkable` in the evidence check, and
-`tm status` lists the file as missing (`expected-missing` when the file
-is marked removable). A kept version keeps both checks running whatever
-happens to the file.
+with ones citing the new version, retract them, or put the old bytes
+back and a scan records them (unless the file is a `.gz` or `.bgz` whose
+decompressed content is unchanged: that version is `metadata only`,
+decided from the recorded decompressed fingerprint and never from the
+parse cache, and flags nothing). Restoring the bytes brings the
+assertion check back at the next `tm claim check`; the scan that records
+them (`tm status`, `tm status --hash` above the threshold, or
+`tm status --refresh` for a directory whose files were rewritten in
+place) records a version with the cited version's fingerprint, and the
+next version after it that is not `metadata only` raises the flag again.
+Delete the file and every assertion checked over it goes
+`not checkable`, every citation of it goes `not checkable` in the
+evidence check, and `tm status` lists the file as missing
+(`expected-missing` when the file is marked removable, a flag that lasts
+while the file is missing and goes at the first `tm status` that finds
+it back). A kept version keeps both checks running whatever happens to
+the file.
 
 Settings are recorded as events, so every reader sees them:
 
@@ -396,7 +481,8 @@ tm settings set manifest.ignore "*.log" tmp/
 tm settings unset view.rows_per_page
 ```
 
-Every writing command takes a short lock on the record. A command that
+Every writing command takes a lock on the record; `tm audit` holds it
+while it re-hashes the files and re-runs the checks. A command that
 finds the lock held waits and says who holds it; `tm lock status` shows
 the holder and `tm lock break` takes over a lock whose heartbeat has
 stopped (and refuses one that still beats):
@@ -411,8 +497,8 @@ tm lock break
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Refused by a catalog error; the code (`E6201`, ...) is printed, and `--json` prints the error object |
-| 2 | Usage: a missing or malformed argument |
+| 1 | Refused by a catalog error: the code (`E6201`, ...) is printed, and `--json` prints the error object; a value the command line accepted and `tm` refuses is one too (a malformed citation, `E6007`; a setting value outside its form, `E7002`). Also a failure that carries no catalog code (an I/O, index, or engine error): its message is printed, with no code and no error object |
+| 2 | Usage: an argument missing or not of its form, or arguments that do not go together (no code, no error object) |
 | 3 | The lock was not acquired (a live holder) |
 | 4 | An integrity failure was found (a fork, corruption, or an audit with integrity findings); a torn tail is not one: `tm audit` truncates it, records it, and reports it under `E2101` with exit 0 |
 

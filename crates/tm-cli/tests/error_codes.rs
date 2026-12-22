@@ -14,8 +14,10 @@
 //! `tm-record` have written their codes, so the test is `#[ignore]`d and
 //! CI runs it as its own step afterwards, `cargo test -p tm-cli --test
 //! error_codes --locked -- --ignored`, with the same `TM_ERROR_LOG`. Run
-//! that way it fails when the variable is unset or the log is missing,
-//! empty, or lacks a gate A code.
+//! that way it fails when the variable is unset, the log is missing or
+//! empty, a line of the log is not exactly one code (`^E[0-9]{4}$`; a line
+//! joined from two appends would hide the codes in it), or the log lacks a
+//! gate A code.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test")]
 
@@ -23,6 +25,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use tm_core::Code;
+
+/// True when `s` is exactly one code's form, `E` and four digits
+/// (`^E[0-9]{4}$`).
+fn is_one_code(s: &str) -> bool {
+    s.len() == 5 && s.starts_with('E') && s[1..].bytes().all(|b| b.is_ascii_digit())
+}
 
 /// The codes the Verification Plan's Error codes row names in the
 /// bracketed list after "Not produced by any test:", parsed exactly: the
@@ -57,9 +65,7 @@ fn named_as_not_produced() -> BTreeSet<String> {
         .map(|entry| {
             let code = entry.trim().trim_matches('`');
             assert!(
-                code.len() == 5
-                    && code.starts_with('E')
-                    && code[1..].bytes().all(|b| b.is_ascii_digit())
+                is_one_code(code)
                     && entry.trim().starts_with('`')
                     && entry.trim().ends_with('`'),
                 "looked for a backticked `E<nnnn>` code in the Error codes row's exemption list; got {entry:?} in [{list}]"
@@ -102,11 +108,19 @@ fn every_gate_a_code_was_produced() {
             path.to_string_lossy()
         )
     });
-    let produced: BTreeSet<&str> = log
+    let not_one_code: Vec<(usize, &str)> = log
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .enumerate()
+        .filter(|(_, line)| !is_one_code(line))
+        .map(|(i, line)| (i + 1, line))
         .collect();
+    assert!(
+        not_one_code.is_empty(),
+        "looked for exactly one code (`^E[0-9]{{4}}$`) on every line of the error log at {}; {} lines are not, as (line number, line): {not_one_code:?} (a line joined from two appends hides the codes in it)",
+        path.to_string_lossy(),
+        not_one_code.len()
+    );
+    let produced: BTreeSet<&str> = log.lines().collect();
     assert!(
         !produced.is_empty(),
         "the error log at {} is empty: no suite wrote a code to it (did the suites run with TM_ERROR_LOG set to this path?)",

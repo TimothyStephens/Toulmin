@@ -1,5 +1,5 @@
 //! One module per `tm` object (item 84), and what they share: opening the
-//! project from the working directory, the lock-wait message, and the
+//! project from the working directory with the lock-wait message, and the
 //! renderers for the values several commands print (flags, verdicts).
 
 pub mod apply;
@@ -103,12 +103,14 @@ pub fn cwd() -> Result<PathBuf> {
 /// Open the project the working directory is in: the nearest ancestor with
 /// `.toulmin/project.json`, else the directory itself (item 73's `E2004`
 /// then says to run `tm init`). Paths the command was given resolve
-/// against the working directory.
+/// against the working directory, and a wait for the lock prints
+/// [`on_wait`]'s line (3.1).
 pub fn open() -> Result<Core> {
     let cwd = cwd()?;
     let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
     let mut core = Core::open(&root, Dirs::from_env(), SourceKind::Cli)?;
     core.cwd = Some(cwd);
+    core.on_wait = on_wait;
     Ok(core)
 }
 
@@ -120,6 +122,7 @@ pub fn open_unsynced() -> Result<Core> {
     let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
     let mut core = Core::open_unsynced(&root, Dirs::from_env(), SourceKind::Cli)?;
     core.cwd = Some(cwd);
+    core.on_wait = on_wait;
     Ok(core)
 }
 
@@ -191,10 +194,12 @@ pub fn verdict_json(body: &Map<String, Value>) -> Value {
     })
 }
 
-/// The verdict as text: each check with its outcome, then the per-step row
-/// counts (CUJ 6). `unavailable` is the reason beside an assertion check
-/// the Checker did not run (`tm_core::read::claims::bytes_unavailable_reason`,
-/// the claim page's clause), `None` for any other body.
+/// The verdict as text: each check with its outcome (an errored check's
+/// assertion as `error` with its code, `shown_assertion`), then the
+/// per-step row counts (CUJ 6). `unavailable` is the reason beside an
+/// assertion check the Checker did not run
+/// (`tm_core::read::claims::bytes_unavailable_reason`, the claim page's
+/// clause), `None` for any other body.
 pub fn verdict_text(body: &Map<String, Value>, unavailable: Option<&str>) -> String {
     let mut out = String::new();
     let evidence = body.get("evidence").and_then(|e| e.get("outcome"));
@@ -223,7 +228,15 @@ pub fn verdict_text(body: &Map<String, Value>, unavailable: Option<&str>) -> Str
             }
             out.push('\n');
         }
-        _ => out.push_str("assertion: no system check\n"),
+        _ => match tm_core::read::claims::shown_assertion(None, body.get("error")) {
+            Some(word) => {
+                let code = body
+                    .get("error")
+                    .map_or_else(|| "-".to_owned(), |e| str_of(e, "code"));
+                let _ = writeln!(out, "assertion: {word} ({code})");
+            }
+            None => out.push_str("assertion: no system check\n"),
+        },
     }
     if let Some(Value::Object(e)) = body.get("error") {
         let _ = writeln!(

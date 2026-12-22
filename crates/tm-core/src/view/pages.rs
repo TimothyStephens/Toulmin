@@ -413,7 +413,9 @@ pub struct ClaimPage {
     pub recomputed: Option<String>,
     /// The cap.
     pub rows_per_page: usize,
-    /// The command that reads the rest.
+    /// The command that reads every row of every step: `--limit` the
+    /// largest true row count, since the JSON's default limit is the
+    /// page's own cap (section 10).
     pub evidence_cmd: String,
     /// Flags.
     pub flags: Vec<FlagView>,
@@ -431,7 +433,7 @@ pub struct ClaimPage {
     pub citing_count: String,
     /// More rows than shown.
     pub citing_capped: bool,
-    /// The command that reads the rest.
+    /// The command that reads every such row: `--limit` the true count.
     pub citing_cmd: String,
     /// The analysis trees.
     pub trees: Vec<TreeView>,
@@ -618,7 +620,8 @@ fn flag_views(list: &Value, prefix: &str) -> Vec<FlagView> {
 }
 
 /// A verdict summary (`claims.list`) or body (`claim.checked`) as one cell
-/// of outcome spans ([`checks_html`]).
+/// of outcome spans ([`checks_html`]), an errored check's assertion as
+/// `error` ([`claims::shown_assertion`]).
 fn verdict_html(v: &Value) -> String {
     let error_code = v
         .get("error")
@@ -632,7 +635,11 @@ fn verdict_html(v: &Value) -> String {
         .get("assertion")
         .map(|a| a.get("outcome").unwrap_or(a))
         .and_then(Value::as_str);
-    checks_html(evidence, assertion, error_code)
+    checks_html(
+        evidence,
+        claims::shown_assertion(assertion, v.get("error")),
+        error_code,
+    )
 }
 
 fn claim_link(c: &Value, prefix: &str) -> ClaimLink {
@@ -899,7 +906,11 @@ fn verdict_view(v: &Value, unavailable: Option<&str>) -> VerdictView {
     VerdictView {
         evidence_html: outcome_html("evidence", evidence["outcome"].as_str(), error_code),
         evidence_detail: opt_text(&evidence["detail"]),
-        assertion_html: outcome_html("assertion", assertion["outcome"].as_str(), error_code),
+        assertion_html: outcome_html(
+            "assertion",
+            claims::shown_assertion(assertion["outcome"].as_str(), error),
+            error_code,
+        ),
         assertion_text: (!assertion.is_null()).then(|| {
             if let Some(reason) = unavailable {
                 return reason.to_owned();
@@ -1107,7 +1118,11 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
                     let error_code = v["error"]["code"].as_str();
                     (
                         outcome_html("evidence", v["evidence"].as_str(), error_code),
-                        outcome_html("assertion", v["assertion"].as_str(), error_code),
+                        outcome_html(
+                            "assertion",
+                            claims::shown_assertion(v["assertion"].as_str(), v.get("error")),
+                            error_code,
+                        ),
                     )
                 }
                 _ => (
@@ -1148,6 +1163,18 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
         path,
         calls,
     })
+}
+
+/// The largest true row count among a `claims.evidence` result's steps:
+/// the `--limit` that returns every row of every step.
+fn largest_row_count(evidence: &Value) -> u64 {
+    evidence["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["row_count"].as_u64())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The `claims.evidence` result as the steps section.
@@ -1447,7 +1474,10 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         beyond_cap,
         recomputed,
         rows_per_page: limit,
-        evidence_cmd: format!("tm claim evidence {claim_ref} --json"),
+        evidence_cmd: format!(
+            "tm claim evidence {claim_ref} --limit {} --json",
+            largest_row_count(&evidence)
+        ),
         flags: flag_views(&show["flags"], prefix),
         reviews: show["reviews"]
             .as_array()
@@ -1464,7 +1494,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
         citing,
         citing_count: thousands(citing_count),
         citing_capped,
-        citing_cmd: format!("tm claim citing-rows {claim_ref} --json"),
+        citing_cmd: format!("tm claim citing-rows {claim_ref} --limit {citing_count} --json"),
         trees,
         history: history
             .as_array()

@@ -273,7 +273,7 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         return stopped(core, args, None, findings);
     }
 
-    let mut locked = core.lock(cap, |_, _| {})?;
+    let mut locked = core.lock(cap)?;
     locked.core.reload_settings()?;
     let since = match &args.since {
         Some(s) => Some(since_audit(locked.core, s)?),
@@ -466,10 +466,18 @@ fn reported_errors(
 }
 
 /// Files: a full re-hash of every registered input against its latest
-/// version's fingerprint, skipping files the stat cache confirmed at or
-/// after `since_at`. Returns the `files` entries of the report (one per
-/// mismatch, and one per registered file absent from disk, with `observed`
-/// null) and counts the rest.
+/// version's fingerprint, skipping a file only when its stat cache row
+/// confirmed that version at or after `since_at` (7.3: `--since` trusts a
+/// confirmation): the row holds a snapshot, its fingerprint is the latest
+/// version's as read from the chain, and its `confirmed_at` is at or after
+/// `since_at`. Any other row confirms nothing the skip can trust, whatever
+/// its `confirmed_at`: one with no fingerprint (`possibly changed
+/// (unconfirmed)`), no snapshot (missing at that scan), or another
+/// version's fingerprint (a later version recorded through another index
+/// over the one record); that file is re-hashed, or listed as absent.
+/// Returns the `files` entries of the report (one per mismatch, and one
+/// per registered file absent from disk, with `observed` null) and counts
+/// the rest.
 fn rehash_files(
     locked: &mut Locked<'_>,
     since_at: Option<&str>,
@@ -500,6 +508,8 @@ fn rehash_files(
         let latest = read_version(locked.core, &latest)?;
         if let Some(since_at) = since_at
             && let Some(e) = &entry
+            && e.snapshot.is_some()
+            && e.fingerprint.as_ref() == Some(&latest.fingerprint)
             && e.confirmed_at.as_deref().is_some_and(|c| c >= since_at)
         {
             continue;
@@ -865,7 +875,7 @@ pub fn html(report: &Value, report_hash: &EventId) -> String {
         "Verification, the re-hash, and the re-run ran.".to_owned()
     } else {
         format!(
-            "Verification ran and found {findings} finding(s); the re-hash and the re-run did not run, no lock was taken, and no audit.completed was recorded."
+            "Verification ran and found {findings} finding(s); the re-hash and the re-run did not run, and no audit.completed was recorded."
         )
     };
     let data = crate::view::script_json(report);

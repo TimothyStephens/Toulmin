@@ -53,21 +53,39 @@ fn unavailable_reason(
     Ok(bytes_unavailable_reason(body, &shows))
 }
 
-/// Run an add or a supersede, asking the confirmation `tm file keep` asks
-/// when a cited version is above `keep.warn_mib` (section 9's `claim.add`
-/// row): a `y` on standard input confirms; a decline, or a question that
-/// cannot be asked (standard input ended or did not read), is `E3204`,
-/// nothing recorded (owner ruling D1). `tm file keep`'s own decline is
-/// unchanged.
-/// 7.3 (owner ruling m2, 2026-12-16): for each cited version whose file
-/// on disk differed from the pinned version at check time, one line on
-/// standard error, since the `evidence moved` flag follows the next scan;
-/// standard output and `--json` are unchanged.
+/// The standard-error line for one cited version whose file on disk
+/// differed from the pinned version at check time (7.3, owner ruling m2):
+/// the difference, and what the next scan does with it where that can be
+/// said ([`claim_check::NextScan`]), never a flag (owner ruling on punch
+/// list items 9 and 14, 2026-12-19).
+fn disk_differs_line(d: &claim_check::DiskDiffers) -> String {
+    let what = if d.directory { "directory" } else { "file" };
+    let head = format!(
+        "{}: the {what} on disk differs from the pinned version",
+        d.version
+    );
+    match d.next_scan {
+        claim_check::NextScan::NoNewVersion => format!(
+            "{head}; it holds {}, already recorded, so the next scan records no new version",
+            d.latest
+        ),
+        claim_check::NextScan::NewVersion => format!(
+            "{head}; the next tm status records it as a new version, labeled metadata only if that scan finds its content unchanged from {} (for a file above hashing.inline_threshold, tm status --hash)",
+            d.latest
+        ),
+        claim_check::NextScan::Unstated => head,
+    }
+}
+
+/// 7.3 (owner ruling m2, 2026-12-16): one line on standard error for each
+/// cited version whose file on disk differed from the pinned version at
+/// check time ([`disk_differs_line`]): the difference, and what the next
+/// scan does with it where that can be said, never a flag (owner ruling on
+/// punch list items 9 and 14, 2026-12-19); standard output and `--json`
+/// are unchanged.
 fn warn_disk_differs(checked: &claim_check::Checked) {
-    for v in &checked.disk_differs {
-        eprintln!(
-            "{v}: the file on disk differs from the pinned version; tm status will flag the citing claims"
-        );
+    for d in &checked.disk_differs {
+        eprintln!("{}", disk_differs_line(d));
     }
 }
 
@@ -86,6 +104,12 @@ fn confirm_keep(version: VersionHandle, size: u64, warn_mib: u64) -> tm_core::Re
     }
 }
 
+/// Run an add or a supersede, asking the confirmation `tm file keep` asks
+/// when a cited version is above `keep.warn_mib` (section 9's `claim.add`
+/// row): a `y` on standard input confirms; a decline, or a question that
+/// cannot be asked (standard input ended or did not read), is `E3204`,
+/// nothing recorded (owner ruling D1). `tm file keep`'s own decline is
+/// unchanged.
 fn add_confirming(
     core: &mut tm_core::Core,
     mut args: claim_add::Args,
@@ -132,7 +156,7 @@ fn added(core: &tm_core::Core, added: &claim_add::Added, unavailable: Option<&st
     for k in &added.kept {
         let _ = writeln!(
             text,
-            "kept {} ({} bytes compressed): the first claim citing it",
+            "kept {} ({} bytes compressed)",
             k.version, k.compressed_size
         );
     }

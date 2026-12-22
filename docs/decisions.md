@@ -2708,7 +2708,7 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 
 **Unverified in the sandbox.** The claim page and parity tests link DuckDB.
 
-**Added 2026-12-16 (host run F2).** The first pure rule gave every `against` version a clause from its `kept` state, so for the parity fixture's C4 (F1 kept with its object present, F3 kept as its fingerprint only and gone) it said F1's object was not in the record at check time, which was false. The body shows which version was unavailable only in part: `evidence.detail` carries one clause per citation that did not hold, `<i> <version>: <reason>` (7.3), and four of its reasons (`disk differs, bytes not kept`, `missing, not kept`, `removable and deleted, not kept`, `fingerprint only and missing`) say the bytes were; a kept version whose object is gone has its evidence hold (7.3's kept column) and the Checker's `Unavailable` list is recorded nowhere, so for it the body shows nothing, except that with one version in `against` the not-run assertion itself names it (7.2). 11.20's row was edited first (8f40bcb); `bytes_unavailable_reason` now gives a clause only to the versions the body shows (`shown_unavailable`), stays pure over the body and the `files.show` entries, and says `tm claim check` runs the check again when it shows none, as for two kept versions with one object gone, and as for a whole-file citation whose file differs with the bytes not kept (never kept, or fingerprint only), named by `steps.tables` beside another version: 7.3's whole-file cell holds in the disk-differs column, so the body shows it no more than the kept case, and there `tm audit` names nothing, the signals being m2's standard-error line and `evidence moved` after the next `tm status` (re-audit N2, 2026-12-18). Not done, and the owner's call: recording the unavailable list in `claim.checked` would be a new stored value. Owner ruling O1 (2026-12-17): accepted for gate A with no new stored value; the runbook's section 6 row lists the format version a later gate may add so the reason can name either unshown version beside another cited version, and until then `tm audit` names the missing object in the first case and nothing in the second. The m3 entry's kept-object clause stands for a claim citing one version, which its G13 scenario is; beside another cited version that clause is no longer reachable, and the text says nothing of the version instead of something false.
+**Added 2026-12-16 (host run F2).** The first pure rule gave every `against` version a clause from its `kept` state, so for the parity fixture's C4 (F1 kept with its object present, F3 kept as its fingerprint only and gone) it said F1's object was not in the record at check time, which was false. The body shows which version was unavailable only in part: `evidence.detail` carries one clause per citation that did not hold, `<i> <version>: <reason>` (7.3), and four of its reasons (`disk differs, bytes not kept`, `missing, not kept`, `removable and deleted, not kept`, `fingerprint only and missing`) say the bytes were; a kept version whose object is gone has its evidence hold (7.3's kept column) and the Checker's `Unavailable` list is recorded nowhere, so for it the body shows nothing, except that with one version in `against` the not-run assertion itself names it (7.2). 11.20's row was edited first (8f40bcb); `bytes_unavailable_reason` now gives a clause only to the versions the body shows (`shown_unavailable`), stays pure over the body and the `files.show` entries, and says `tm claim check` runs the check again when it shows none, as for two kept versions with one object gone, and as for a whole-file citation whose file differs with the bytes not kept (never kept, or fingerprint only), named by `steps.tables` beside another version: 7.3's whole-file cell holds in the disk-differs column, so the body shows it no more than the kept case, and there `tm audit` names nothing, the signals being m2's standard-error line and `evidence moved` after the next `tm status` (re-audit N2, 2026-12-18); and as for a steps table no `--cited` names (a join's right table, or the one table when the citations name another version), unavailable for any reason, which has no citation and so no `evidence.detail` clause (re-audit addendum 2, item 2, 2026-12-19). Not done, and the owner's call: recording the unavailable list in `claim.checked` would be a new stored value. Owner ruling O1 (2026-12-17): accepted for gate A with no new stored value; the runbook's section 6 row lists the format version a later gate may add so the reason can name any of the three unshown versions beside another cited version, and until then `tm audit` names the missing object in the first case and nothing in the second. The m3 entry's kept-object clause stands for a claim citing one version, which its G13 scenario is; beside another cited version that clause is no longer reachable, and the text says nothing of the version instead of something false.
 
 **Added 2026-12-18 (re-audit W1).** The kept clause read "its object was not in the record at check time, which `tm audit` reports", false after a keep that follows the check (an R4 add, the file restored, `tm file keep`, no re-check: the kept state is read now, the verdict is from then, and no object is missing) and stale after a restored object (the m3 deviation); it now reads "{v} is kept; its bytes were not available at check time: run `tm claim check` again, and if the outcome is the same `tm audit` names a kept object that is missing", true in every case the kept state and the not-run verdict can combine. 11.20's row does not quote the clause, so no design edit; the string lives in `read::claims::bytes_unavailable_reason` alone, and the G13 scenario's expected text follows it.
 
@@ -2806,7 +2806,7 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 
 ## 2026-12-18 P8 (p8-keep) re-audit N3: `directory` is asserted in `tm file show --json`, and the directory clause by unit tests; a CLI test of the clause is owed
 
-**What.** No design change. The CLI test `a_directory_version_shows_directory_true_and_the_reason_names_no_keep` registers a directory and asserts `directory` true on its version entry and false on `F1@v1`'s; it asserts the member only. The reason's directory clause ("is a directory version: put it back at", no `tm file keep`) arises in gate A for a quantitative claim that cites a directory whole beside its steps table: the Checker is not run only when a `steps.tables` version has no bytes (7.2; `run_checker`), and a directory has no parse spec, so steps over it are refused (`E6002`, `Steps::check`), but kind is per claim and `claim.add` takes every `--cited` version into `cited` beside the steps tables, refusing none the steps do not read; with the steps table unavailable and the directory missing, the detail names the directory (`missing, not kept`) and the clause is given. Two unit tests of the function pin the clause: a missing directory beside a kept, unshown F1 (the directory clause alone, no `tm file keep`, F1 not named), the reachable shape; and a removable-and-deleted directory as the one cited version, a shape no claim reaches, since one cited directory with an assertion needs steps over it. A CLI test of the clause through that quantitative claim is owed at gate A acceptance (runbook section 6).
+**What.** No design change. The CLI test `a_directory_version_shows_directory_true_in_file_show` (so named since 2026-12-20, review R1; it was `a_directory_version_shows_directory_true_and_the_reason_names_no_keep`) registers a directory and asserts `directory` true on its version entry and false on `F1@v1`'s; it asserts the member only. The reason's directory clause ("is a directory version: put it back at", no `tm file keep`) arises in gate A for a quantitative claim that cites a directory whole beside its steps table: the Checker is not run only when a `steps.tables` version has no bytes (7.2; `run_checker`), and a directory has no parse spec, so steps over it are refused (`E6002`, `Steps::check`), but kind is per claim and `claim.add` takes every `--cited` version into `cited` beside the steps tables, refusing none the steps do not read; with the steps table unavailable and the directory missing, the detail names the directory (`missing, not kept`) and the clause is given. Two unit tests of the function pin the clause: a missing directory beside a kept, unshown F1 (the directory clause alone, no `tm file keep`, F1 not named), the reachable shape; and a removable-and-deleted directory as the one cited version, a shape no claim reaches, since one cited directory with an assertion needs steps over it. A CLI test of the clause through that quantitative claim is owed at gate A acceptance (runbook section 6).
 
 **Why.** Re-audit N3: n3 landed with no test of the member or the clause.
 
@@ -2851,3 +2851,495 @@ Tests. CLI: the fixture's adds keep `F1@v1` to `F5@v1` (five objects), a second 
 ## 2026-12-18 P8 (p8-keep) re-audit addendum 5: the runbook row takes the B5 condition (B11)
 
 **B11.** Runbook section 6's row for 5.6's clearing column said every recorded edit makes the flag say a newer version exists, while a version the scan labels `metadata only` (a kept table re-sorted in place, or a `.gz` or `.bgz` whose decompressed content is unchanged) raises no flag (B10; `hand_edit`, `stands_for`, the unit test `a_metadata_only_version_is_the_version_it_equals`), so the row takes the condition the owner ruled for the claims guide's B5 sentence, "once the next scan has recorded the edit as a new version that is not `metadata only`"; B5's line under the addendum 2 entry ("the scan records the edit as a new version") reads with the same condition.
+
+## 2026-12-19 P8 (p8-prep) owner decision of 2026-12-18: restoring the cited bytes clears `evidence moved`, as 5.6 says
+
+**What.** Re-audit addendum 2's punch list, item 4, closed differently by this decision and the next entry. 5.6's clearing column for `evidence moved` names "restoring the bytes"; the code did not bear it out for the reason a gate A edit raises, since a scan records the restored file as one more version, which left the edit's version newer than the cited one (re-audit addendum 2, B5; runbook section 6). The owner decided on 2026-12-18 that restoring the bytes clears the flag. The rule, in `stands_for` (`crates/tm-core/src/read/flags.rs`), the one place `tm status --flags`, `tm claim show`, and the static view's `claims.show` and `flags.list` read the flag from: for a cited version v, "newer version exists" is raised only when, after the last version of the file whose fingerprint equals v's, some version is not `metadata_only` (or `carried_forward`) of it. A later version with v's fingerprint is v's bytes back; the `metadata_only` successors of that version stand for v as before. The "disk differs" reason is unchanged: it compares the stat cache's fingerprint with v's and those successors'. Final claims stay skipped. No design edit: 5.6 already names the clearing action. Runbook section 6's row is marked done; the claims guide's B5 sentence and the getting-started B7 sentence ("Restoring the bytes brings the assertion check back ... but not the flag ...") now state the rule, including that the restored bytes count once a scan records them (`tm status`, or `tm status --hash` above `hashing.inline_threshold`). Tests: the unit test `a_metadata_only_successor_of_the_restored_bytes_raises_no_newer_version` (`read/flags.rs`) and the CLI test `restoring_the_cited_bytes_clears_evidence_moved_and_a_second_edit_raises_it_again`, which reads the flag from `tm status --flags`, `tm claim show --json`, and the `claims.show` entry of the claim page's `tm-data`. No existing test's expectation changes: no test restored the bytes, and `stands_for_walks_past_equal_labels` uses distinct fingerprints, for which the walk is the old one.
+
+**Why.** The owner's decision of 2026-12-18. The alternative the runbook row offered, dropping "restoring the bytes" from 5.6's column and the flag table's next, was not taken.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-19 P8 (p8-prep) the `evidence moved` flag's next names only what gate A can do
+
+**What.** The `next` every flag carries (section 10's `flags.list`, the CLI's `(next: ...)`, the static view's flag lists) was 5.6's clearing column verbatim (`Name::clearing_action`), which for `evidence moved` names `tm claim accept` and a rerun, neither built in gate A. `tm_claims::flags::Name::next_command` now gives the next command: 5.6's clearing action, except for `evidence moved`, whose gate A next is "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`), a supersede, or a retract"; `read/flags.rs` builds every flag's `next` from it. `clearing_action` stays 5.6's column, kept for the later gates. The text is computed at read time and stored nowhere (the Claims fold's `flags` rows hold no next), so it varies by gate with the code and no stored value, with one exception: `tm audit` writes each open flag, its `next` included, into its report (`audit.rs`, the report's `open.flags`, from `Flag::to_json`), whose hash `audit.completed` records on the chain, so a report written before this branch carries 5.6's column as the next (added 2026-12-20, review m3). Each clause was read: the scan records the restored bytes as a version with the cited fingerprint, which clears the reason (`stands_for`, the entry above); `tm status` hashes a stat-changed file at or below `hashing.inline_threshold` and `tm status --hash` above it (`needs_rehash::decide`, `ops/status.rs` `look`); a supersede or a retract makes the claim final, which `evidence_moved` skips (`is_final`). Test: `gate_a_next_names_no_later_gate_command` (`tm-claims`). Runbook section 6's row says so.
+
+**Why.** The owner's brief of 2026-12-19: in gate A the next names only what gate A can do. 5.6's column was not edited: it is the clearing action across the gates, and `tm claim accept` arrives in a later one.
+
+## 2026-12-19 P8 (p8-prep) punch list item 1: the two owed CLI tests, the directory clause and the never-kept route into 7.3's removable column
+
+**What.** Tests only, as the owner pre-ruled. `a_directory_cited_beside_an_unavailable_steps_table_is_put_back_at_its_path_and_never_kept`: F1@v1 kept as its fingerprint only before the claims, a directory registered as F6, a quantitative claim with claim 1's steps and assertion citing F1@v1 whole and F6@v1 (the steps table cited whole as well, so its evidence clause names it: a steps table no `--cited` names has none, item 2); with `de.tsv` and the directory removed, `tm claim check` records evidence `not_checkable` with the detail `0 F1@v1: fingerprint only and missing; 1 F6@v1: missing, not kept` and the assertion `not_checkable`, and its text and the claim page give the reason "...; F1@v1 is kept as its fingerprint only (the owner's choice): put its bytes back at de.tsv; F6@v1 is a directory version: put it back at raw", with no `tm file keep`. `a_never_kept_version_marked_removable_and_deleted_is_not_checkable_with_its_7_3_detail`: an add over a file that already differed (R4) leaves F6@v1 with kept state `no`; the file marked removable and deleted, `tm claim check` records evidence `not_checkable` with the detail `0 F6@v1: removable and deleted, not kept`. The doc comment of `a_directory_version_shows_directory_true_and_the_reason_names_no_keep` (since 2026-12-20 `a_directory_version_shows_directory_true_in_file_show`, review R1) said the CLI test of the clause was owed; it now names the new test (comment only; the test's name is item 3, not changed). Runbook section 6's row is marked done.
+
+**Why.** Re-audit N3 and N4, addendum N3c, and addendum 2's punch list item 1, pre-ruled by the owner for this branch.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-19 P8 (p8-prep) punch list item 2: the third version the verdict does not show, a steps table no `--cited` names
+
+**What.** Docs and a doc comment. 11.20's claim page row was edited first (a25bbd9): beside the kept version whose object is gone and the whole-file citation whose file differs with the bytes not kept, a steps table no `--cited` names (a join's right table, or the one table when the citations name another version) gets no clause in the not-checkable reason when its bytes are unavailable for any reason, missing included: `build_content` (`ops/claim_add.rs`) adds every `steps.tables` version to `cited`, so `against` names it, but no citation, so the evidence check gives it no `evidence.detail` clause (`claim_check.rs`, `evidence`), and with another version in `against` the one-version rule does not name it (`read/claims.rs`, `shown_unavailable`). Runbook section 6's row (which said "two cases") names three, the F2 paragraph under the 2026-12-16 M1 entry names it, and `shown_unavailable`'s doc comment, which named the kept case alone, names all three. The later gate's format version covers it.
+
+**Why.** Re-audit addendum 2's punch list, item 2: a false statement by omission in four places.
+
+## 2026-12-19 P8 (p8-prep) punch list item 8: a kept version whose object is gone is unshown for three reasons, not because its evidence holds
+
+**What.** Doc comment and runbook. `shown_unavailable`'s doc comment gave "its evidence holds" as why a kept version whose object is gone is not shown; that is true of a whole-file citation (7.3's kept column, `evidence_exists.rs`), while a panel citation runs its label test and a `cells` or `page` citation's check is refused with `E3203` through `pinned_test` and records nothing (`claim_check.rs`). The comment, rewritten with item 2's edit as the addendum asks, now says each; runbook section 6's row, which said the cases "have their evidence hold", says the same.
+
+**Why.** Re-audit addendum 3's punch list, item 8.
+
+## 2026-12-19 P8 (p8-prep) punch list item 5: formatting
+
+**What.** Cosmetic, the text unchanged word for word. The paragraph of `docs/user/getting-started.md` section 8 that held a 115-character and a 99-character line (the reviewer's `:350` and `:352`) is rewrapped to 72 columns; the 42-character doc-comment line of `bytes_unavailable_reason` (`read/claims.rs`, the reviewer's `:832`) and the two lines after it are rewrapped.
+
+**Why.** Re-audit addendum 2's punch list, item 5.
+
+## 2026-12-19 P8 (p8-prep) punch list item 6: the `E3203` of a version whose pinned bytes are unavailable states that version's kept state and what is at its path
+
+**What.** `ops::bytes_missing` said "the bytes of <v> are not available: <path> does not match <fingerprint> and they are not kept" for every version it covers. That was false of a kept version whose object is gone (the case the item names: `tm claim check` on a `cells` or `page` citation of it, through `pinned_test`), of a fingerprint-only version (kept, as its fingerprint), of a missing file ("does not match"), and of a directory, which `pinned_bytes` never reads as one file (`tm file panels` on a directory version, or a page citation of one at `tm claim add`). It now takes the `Env` and says, for what is at the path: "<path> is a directory, which is never read as one file", "<path> on disk does not hash to <fingerprint>" (true also of a file the check could not hash, which `locate` takes as not matching), or "<path> is not on disk"; and for the 6.2 kept state (`VersionRow::kept`): "its kept object is not in the record" (a version kept with its bytes reaches the error only when `kept_bytes` found no object), "only its fingerprint is kept", or "its bytes are not kept". The code and the catalog row (`E3203` bytes missing) are unchanged. Callers: `locate_bytes` (so `tm file keep`, `files.rows`, `files.bytes`, `claims.evidence`, `checker.preview_steps`, `tm file panels`, and `tm claim add`'s key and page validation) and `claim_check`'s `cited_table` and page test. Test: `the_e3203_of_a_kept_version_whose_object_is_gone_says_so_and_what_is_on_disk` (the object removed, the file edited, then deleted). No existing test asserted the message.
+
+**Why.** Re-audit addendum 2's punch list, item 6, pre-ruled: make the message true of each case it covers.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-19 P8 (p8-prep) punch list item 7: the claims guide says a `cells` citation of a kept version whose object is gone is refused, not `not checkable`
+
+**What.** Docs only. `docs/user/claims.md`'s verdict bullet said "A `cells` citation's evidence check is `not checkable` as well" after a list that names "a kept object missing from the record". For that version, with its file missing or differing, the `cells` cell of 7.3 is a pinned test (the kept column, or "disk differs" with the bytes kept; `evidence_exists.rs`, `Base::Check`), `pinned_test` needs the table, `cited_table` finds no bytes, and the check is refused with `E3203` (`claim_check.rs`, `ops::bytes_missing`), recording nothing; a `page` citation takes the same path. The sentence now states the exception, after item 6's ruling, which kept the refusal and made its message true.
+
+**Why.** Re-audit addendum 3's punch list, item 7.
+
+## 2026-12-19 P8 (p8-prep) punch list items 9 and 14: the disk-differs line says only what the next scan does
+
+**What.** `tm claim add`, `supersede`, and `update-text` printed, for each cited version whose file on disk differed from the pinned fingerprint at check time, "<v>: the file on disk differs from the pinned version; tm status will flag the citing claims". That promise was false above `hashing.inline_threshold` (plain `tm status` records no version there, B1b), for a version the scan labels `metadata only` (B10), and where the disk holds a later version already recorded as `metadata only` (item 14: no scan records anything and no flag follows). The owner's ruling: make the line true in every case, saying only what the next scan will do, never a flag; standard output and `--json` unchanged. `claim_check::Checked::disk_differs` now carries, per version, the file's latest version, whether the path is a directory, and `NextScan`, decided from the check's own hash, the index's latest version, and this host's stat cache row (read, never written: owner ruling m2), and `commands/claim.rs` prints one of three lines:
+- the disk holds the latest version's bytes: "<v>: the file on disk differs from the pinned version; it holds <latest>, already recorded, so the next scan records no new version" (`Version::next` is `None` for the latest's fingerprint, whatever the stat test decides);
+- a file whose bytes are not the latest's and whose stat cache row holds another fingerprint or none: "...; the next tm status records it as a new version, labeled metadata only if that scan finds its content unchanged from <latest> (for a file above hashing.inline_threshold, tm status --hash)". A row's fingerprint is the one its snapshot was confirmed against, so the bytes changed since, the stat test sees the changed ctime, and `look` hashes (`needs_rehash::decide`, `Scan` context `Unconfirmed` above the threshold, `Run` with `--hash`); `hand_edit` compares with the latest version and labels `metadata only` on item 45's second or third equivalence, else `content changed`. A metadata-only change is still a new version, with that label, so the line says "a new version" in both cases.
+- otherwise the difference alone, "<v>: the file (or directory) on disk differs from the pinned version", where the next scan cannot be stated: a directory, since `Snapshot::take` stats the directory itself and an edit to a file inside leaves that stat unchanged; a file the check could not hash; and a file this host's stat cache confirmed with these very bytes while a later version was recorded through another index (two hosts, or two cache roots, over one record: each index has its own stat cache, 3.4), which the scan leaves unchanged. The clause is left out there rather than worded around.
+One limit is the scan's own and applies to every statement of what `tm status` records: with `hashing.trust_ctime` off, an edit that keeps a file's size, mtime, and inode passes the stat test. The doc comments of `warn_disk_differs` and `add_confirming`, which had run together above the former, are separated. Tests: the R4 test's expected line changes (below); `the_disk_differs_line_says_only_what_the_next_scan_does` covers item 14's case (no flag follows after `tm status`) and a directory.
+
+Existing test changed: `an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_and_is_recorded` asserted the line "F6@v1: the file on disk differs from the pinned version; tm status will flag the citing claims"; under this ruling it asserts "F6@v1: the file on disk differs from the pinned version; the next tm status records it as a new version, labeled metadata only if that scan finds its content unchanged from F6@v1 (for a file above hashing.inline_threshold, tm status --hash)". Its other assertions (the JSON unchanged, the flag after `tm status`) stand.
+
+**Why.** Re-audit addendum 4's item 9 and addendum 5's item 14, ruled by the owner for this branch.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-19 P8 (p8-prep) punch list item 10: getting-started names the four ways a version stays unkept
+
+**What.** Docs only. `docs/user/getting-started.md` section 8 gave two reasons a version is not kept (no claim cites it yet; the owner kept only its fingerprint); `docs/user/claims.md` names two more, and the code bears out all four: `plan_cited_keeps` (`ops/file_attrs.rs`) skips a fingerprint-only version (no upgrade, 5.6), a directory version (item 74, D3), and a version whose bytes are not on disk matching it at the add, supersede, or update-text (R4, and a missing file, B4). The sentence lists the four and says the version is held nowhere outside the working copy, which is true also where the working copy no longer holds it.
+
+**Why.** Re-audit addendum 4's punch list, item 10: a stale paraphrase.
+
+## 2026-12-19 P8 (p8-prep) punch list item 11: the `possibly changed (unconfirmed)` flag's next names `tm status --hash` and why `--refresh` differs
+
+**What.** The flag's next was 5.6's clearing column, "`tm status --refresh --hash`, or the next `tm run`"; `tm run` is gate C's, and the guides (B7) say `tm status --hash`. Both commands clear it: the unconfirmed file's stat cache row has a snapshot and no fingerprint, so `look` (`ops/status.rs`) takes no previous snapshot and `decide` (`needs_rehash.rs`) hashes it in the `Run` context that `--hash` selects, at any size; the scan then writes the row with its fingerprint and the flag, raised only for a row with a snapshot and no fingerprint (`read/flags.rs`, `stat_cache_flags`), is gone. `--refresh` ignores every row's snapshot, so `tm status --refresh --hash` hashes every registered file again. Gate A's next (`Name::next_command`, the mechanism of the `evidence moved` entry above) is now "`tm status --hash`, or `tm status --refresh --hash`, which hashes every registered file again"; 5.6's column stays as it is for the gates with `tm run`. The test `gate_a_next_names_no_later_gate_command` also refuses `tm run`.
+
+**Why.** Re-audit addendum 4's punch list, item 11 ("pick one, or say why they differ"): no choice between the two is made; the next names both and says how they differ.
+
+## 2026-12-19 P8 (p8-prep) punch list item 12: the flag's name in code inside a parenthesis
+
+**What.** Cosmetic. `docs/user/getting-started.md` section 8 set `possibly changed (unconfirmed)` in plain text inside a parenthesis, so the name's own parenthesis nested in it; it is in code, as the paragraph sets `evidence moved`. The same commit corrects one word of the item 11 entry above ("drops" every row's snapshot: `--refresh` ignores the snapshots, `look` in `ops/status.rs`).
+
+**Why.** Re-audit addendum 4's punch list, item 12.
+
+## 2026-12-19 P8 (p8-prep) punch list item 13: the guides say which command records which label; `tm file hash --again`'s labels wait for a later gate
+
+**What.** Docs only, as the owner ruled: no code change in gate A. `tm file hash F --again` records an edit as a new version at any size (`ops/file_hash.rs`; no stat test, no threshold) and passes no tables to `equivalence`, so it labels `metadata only` only on the third equivalence, a `.gz` or `.bgz` whose decompressed fingerprint is unchanged (`tm_files::version::equivalence`), and a re-sorted kept table is `content changed`, raising `evidence moved` on the claims citing the earlier version (`stands_for`), where `tm status` labels the same edit `metadata only` from the earlier version's kept bytes (`hand_edit`). `docs/user/getting-started.md` section 7 now says the `metadata only` label of a re-sort is the `tm status` that records it, and that `tm file hash F1 --again` labels a re-sort `content changed`; `docs/user/claims.md`'s verdict bullet says the same beside the scan that records the changed file. Runbook section 6 gains a row for a later gate: decide whether item 45 (three equivalences for every next version) or 5.6 (which names `tm status`) governs `file.hash --again`.
+
+**Why.** Re-audit addendum 5's punch list, item 13, as ruled: the direction is conservative (a flag raised, never hidden).
+
+## 2026-12-19 P8 (p8-prep) punch list item 16: the runbook row for 5.6's clearing column takes the section's cell style
+
+**What.** Cosmetic. Runbook section 6's row for 5.6's clearing column ended its first two cells with a period and began its third with a lowercase "the"; no other row of the section does either. The periods are gone and the third cell begins "The owner rules". The text is otherwise unchanged; the row's done note is the Part 1 entry's.
+
+**Why.** Re-audit addendum 5's punch list, item 16.
+
+## 2026-12-19 P8 (p8-prep) guide audit: a CLI test runs `tm status --hash` and `tm status --refresh --hash`
+
+**What.** Test only. Both guides say their commands are run against the fixture by the test suite, and both name `tm status --hash` (B1b, B7, Part 1's restore sentences), as now does the `possibly changed (unconfirmed)` flag's next with `tm status --refresh --hash` (item 11); no test ran either flag. `above_the_inline_threshold_tm_status_hash_records_what_plain_status_leaves_unconfirmed` sets `hashing.inline_threshold` to 1 MiB, registers a 1.1 MB table, cites it, appends a row: plain `tm status` records no version and lists the file unconfirmed, the flag carries gate A's next, and no `evidence moved` is raised; `tm status --hash` records F6@v2, the flag is gone, and the citing claim reads `evidence moved`; `tm status --refresh --hash` hashes all six registered files and records nothing.
+
+**Why.** The guide audit (`docs/design/guide-audit-2026-12.md`): "every command here is run by the test suite" was unbacked for these two.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `docs/user/getting-started.md`, the false and unbacked statements
+
+**What.** Docs only; every sentence of the guide was read against the code (the table is `docs/design/guide-audit-2026-12.md`). Fixed:
+- The opening said every claim is linked to steps, rows, and "the recorded check that the sentence still holds"; a qualitative claim has no steps, and the checks are evidence exists and the assertion (`claim_check::check`), so it now says so.
+- "Every command below is run ... by the test suite" was false for the section 8 block: `tm file keep F6 --fingerprint-only` right after `tm file keep F6@v1` is refused (`keep_transition`, the latest version already kept), and the test keeps a second file, F7, as its fingerprint only; the block and its sentence now use F7, and the opening says the claim covers the `tm` commands of the code blocks, run with the test's own paths and values.
+- "copies into its record only the files that claims cite": `tm file keep` copies a version no claim cites (`file_attrs::keep`).
+- "The only runtime dependency is `git` on the path": no gate A code runs `git` (`Command::new` is used for the doctor's `uname` and `getconf` and the CLI's own re-exec); `tm init` checks for `.git` (`project_init.rs`, `E2009`). Fixed the same way in `README.md`.
+- "a file without them is refused with `E3002`": the CLI's `--title` and `--description` are required arguments, so leaving one out is a usage error, exit 2; `E3002` is an empty or blank one (`tm-files/src/identity.rs`).
+- "The spec is frozen with the file, so every check reads the table the same way": a second `tm table spec` records a new `file.parse_spec_set`, which replaces the file's `parse_specs` row (`tm-files/src/fold.rs`) that later checks read (`spec_on_chain`).
+- "one such value [1e-300] would set the whole column's scale to 300 places and the next smaller one would be refused": the value itself is refused, `E3102`, since its positional form has more than 38 decimal places (`parse_dec_written` with `DEC_DIGITS`, then "a scale above 38"; `tm-files/src/parse.rs`).
+- The add "keeps the cited version's bytes ... when no earlier claim or `tm file keep` did", and section 8's "copies each cited version's bytes": `plan_cited_keeps` skips a fingerprint-only version, a directory version, and one whose bytes are not on disk; both now point at section 8's list.
+- "A qualitative claim cites a whole file, a page, or a panel ...; a mixed claim cites cells by key and asserts on them without steps": nothing restricts a qualitative claim's citation kinds, and a mixed claim may have steps (`build_content`); both are now said of the fixture's claims.
+- "every step's table with the cited rows highlighted": the page emphasizes rows and columns on the final step only (`view/pages.rs`; 11.20).
+- "an edit that changes only the bytes (a re-sort in place) is labeled `metadata only`": `hand_edit` decides the second equivalence only for a table with a parse spec; and "a cited version is kept when the first claim citing it is added" now points at section 8's exceptions.
+- "The report is written as `audit.json` and `audit.html`": `write_report` names the two files by the report's hash (`audit.rs`).
+
+**Why.** Part 3 of the p8-prep brief: one full audit of what the owner reads during gate A acceptance.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `docs/user/claims.md`, the false and unbacked statements
+
+**What.** Docs only; every sentence read against the code (`docs/design/guide-audit-2026-12.md`). Fixed:
+- The opening said a claim is a sentence, versions, steps, and an assertion, and that the assertion check is a quantitative claim's; a qualitative claim has neither steps nor an assertion and a mixed claim has an assertion (`build_content`, `Kind::has_assertion_check`), so it now says so.
+- "The span's text is the sentence Toulmin records": `tm claim add` records its `--sentence`, which drift compares with the span's text (11.22; `report_check::drifts`), and `tm claim update-text` records the span's text (`claim_update_text.rs`); the sentence now says that.
+- "rounded to 15 significant digits so the result is the same on every machine": the glibc build takes `log` and `exp` from the host's maths library and may differ in the last digit (design, Risks and Portability; the getting-started guide's Install section says so), so the sentence names the static binary.
+- The sentence naming `tm file hash F1 --again` (punch list item 13, 2299060) had been put between the standard-error sentence's subject and its "say so", which then pointed at it; the standard-error sentence now comes first and says what the line says (items 9 and 14: the difference, and what the next scan does where that can be said).
+- A 91-character line in the numbers paragraph is rewrapped, the text unchanged.
+
+**Why.** Part 3 of the p8-prep brief.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `README.md`, the statements gate A's code does not bear out
+
+**What.** Docs only (`docs/design/guide-audit-2026-12.md`). The README describes V1; three of its sentences named, as Toulmin's, things gate A does not build: "the history of the analysis runs that made the file" (runs are gate C), the threat stance's "changes not carried downstream" and "a script edited until a claim passes" (staleness and code versions, gate C) and "isolation keeps agents out of the record, and unisolated work is labeled" (sessions, gate B); each now says the gate it arrives with, and the opening says this release is gate A, hand-written claims on registered tables (the Gate exit criteria table). "It is built first for reports drafted by sandboxed AI agents" says agent sessions arrive in gate B. "Links every claim to ... the declared query steps" now says when the claim has steps. "`git` on the path is the only runtime dependency": no gate A code runs `git`; `tm init` checks for `.git` (`project_init.rs`, `E2009`). The threat stance stays three sentences (item 96).
+
+**Why.** Part 3 of the p8-prep brief.
+
+## 2026-12-19 P8 (p8-prep) guide audit: `tm table spec`'s way on after an unavailable latest version is true in each case
+
+**What.** `table_spec::set` replaced every `E3203` from reading the latest version with "<path> on disk differs from <v> and its bytes are not kept; run `tm status` to version the file first". That was false for a missing file (no scan versions a missing file; `tm status` lists it missing), for a kept version whose object is gone ("not kept"), for a directory, and above `hashing.inline_threshold` (plain `tm status` records no version there). The message is now `bytes_missing`'s (item 6: what is at the path and the version's kept state), and only when a file is on disk does it add the scan that versions it: "run `tm status` to version the file first (`tm status --hash` above `hashing.inline_threshold`)" when this host's stat cache row holds the latest version's fingerprint or none, since the bytes then changed after the row's snapshot was confirmed and the stat test sees it (item 30); "run `tm status --refresh --hash` to version the file first" when the row holds another fingerprint, which may be these very bytes recorded before a later version came through another index (two hosts or two cache roots over one record), which only `--refresh` hashes again. The code is unchanged (`E3203`); section 9's `table.spec` row names the main case and is not edited. Test: `table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it`.
+
+**Why.** Part 3 of the p8-prep brief: the ways on in gate A error messages that name a command.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-19 P8 (p8-prep) guide audit: the audit table, `docs/design/guide-audit-2026-12.md`
+
+**What.** The audit of Part 3, as a table: each statement of the two guides and the README, and each CLI text that tells the owner what to do next (the flag table's next commands for the names gate A raises, the standard-error line of `tm claim add`, `supersede`, and `update-text`, and the ways on in gate A error messages that name a command), with its location, its verdict (true, false, or unbacked), the code that decides it, and the commit that fixed it. Counts: 111 true, 18 false fixed, 7 unbacked fixed, none removed, one false and not fixed: `expected-missing`'s next, "Permanent", while the label is computed from the stat cache and goes when the file is back, which needs the owner's decision on its kind (5.6), stopped under the one-condition rule. The file also records that `fixtures/ACCEPTANCE.md` holds item 82a's checklist and that `docs/decisions/musl-spike.md` exists. Commit 6d94cf5, before this one, rewrapped three getting-started paragraphs the audit's edits left ragged, text unchanged.
+
+**Why.** Part 3 of the p8-prep brief.
+
+## 2026-12-19 P8 (p8-prep) `Name::next` is `Name::next_command`
+
+**What.** The method c9e0dca added to `tm_claims::flags::Name` for the next command a flag carries is renamed `next_command`, so it does not read as `Iterator::next`; the two entries above that named it, runbook section 6's row, and the audit table follow. Behaviour unchanged.
+
+**Why.** Naming, found in the branch's self-review.
+
+## 2026-12-20 P8 (p8-prep) review M4: an errored check shows its assertion as `error` with its code on every reader
+
+**What.** A check the Checker stops before the assertion (a step's `E5002`; an `E6004` once `tm table spec` sets a cited table's spec again so a step no longer validates) records `assertion` `null` beside `error` (`tm-checker/src/run.rs`, `failed(.., None)`), and the Claims fold stores `assertion_outcome` `NULL` for it. Every reader took the null as a claim with no assertion check: the claim page and `tm claim check`'s text showed "no system check" with the code on a separate line, the report page's assertion column showed "no system check", and the index and file cells read "evidence holds; assertion no system check" in the all-hold style. `read::claims::shown_assertion` now gives the shown outcome, the recorded one or `error` when the verdict's `error` member is set; `error` is `null` for a claim the Checker does not run (`not_run_members`), so `None` stays the qualitative claim's "no system check". The claim page (`verdict_view`), the report page, the cells (`verdict_html`, through `checks_html`), and the CLI's `verdict_text` read it, so the assertion is `error (<code>)` everywhere and the index and file cells are not-all-hold with the error listed first. No stored value changes: the index's `assertion_outcome` stays `NULL` and `--json` and `tm-data` carry the body as recorded. No design edit: 7.3 already says `error` is shown with its code, and 11.20's cell rule is all-hold only when every check holds. Tests: the unit test `an_errored_check_shows_its_assertion_as_error_and_no_assertion_shows_none` (`read/claims.rs`) and the CLI test `an_errored_check_shows_its_assertion_as_error_with_its_code_on_every_reader` (de.tsv's spec set again with `padj` a `str`; `tm claim check C1` text, the claim page, the report page, and the index cell). No existing test's expectation changes: the tests that assert "no system check" read qualitative claims.
+
+**Why.** p8-prep review M4: claims.md's verdict bullet, README's "never as passed", and 11.20's cell rule were false for an errored check.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M7: `tm table spec` takes the format from the registered file's path, so a handle needs no `--format`
+
+**What.** `draft_format` read the extension of the argument as typed, so `tm table spec F1 ...` without `--format` was `E3105` though F1 is `de.tsv`, against getting-started's "the format comes from the file's extension" and `--format`'s help "(default: from the file's extension)". Owner's choice (the reviewer's preference): `table_spec::set_from_flags` resolves the argument with `file_by_handle_or_path` first and drafts over the file's repository path; `draft` and `draft_format` are unchanged (they read the path they are given). An unknown file is now `E3007` before the draft is built, where an unknown path without an extension was `E3105`; with an extension or `--format` it was `E3007` already, at `set`. The guide's sentence and the help text are now true and are not edited. Test: `table_spec_by_handle_takes_the_format_from_the_files_path`. No existing test's expectation changes: the one unregistered-file case (`figure.pdf --format csv`, `E3007`) is unchanged.
+
+**Why.** p8-prep review M7, owner's choice: resolve a handle to its path before `draft_format`.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M9: every writing command says who holds the lock while it waits
+
+**What.** 3.1 says a command waiting for the lock prints the holder's host, process ID, and the time until a takeover is allowed; every writing command passed a no-op to `Core::lock`, and only `tm lock break` passed the CLI's `on_wait`. The Core now carries the front end's wait notice, `Core::on_wait` (a `fn(&LockHolder, Duration)`, a no-op unless set), and `Core::lock(cap)` hands it to the Record's lock; the closure parameter is gone. The CLI sets its `on_wait` in `open` and `open_unsynced` (so `tm audit` too), and `project_init::init` takes it as a parameter and sets it before its one lock, since it builds its own Core. `tm lock break` keeps passing `on_wait` to `ops::lock::break_lock` as before. The line is printed at each poll of the wait (once a second by default), as `tm lock break` already printed it. getting-started's "Every writing command takes a short lock" drops "short" and says that `tm audit` holds the lock while it re-hashes the files and re-runs the checks (`audit.rs`: the lock is taken after the first verification and released after the report is written). Test: `a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it` (`tm settings set` and `tm audit` against a lock whose heartbeat changes, then is removed). No existing test's expectation changes; call sites follow the signatures: the five `fx.core.lock(&fx.cap, |_, _| {})` of `ops/locked_tests.rs` lose the closure, and `testutil.rs` and `tests/scenarios/common.rs` pass a no-op to `project_init::init`.
+
+**Why.** p8-prep review M9, as the reviewer wrote it: code per 3.1, and the guide's "short" dropped with the audit's hold stated.
+
+**Unverified in the sandbox.** The CLI test and the tm-core tests link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M14: `tm init --attach` refuses a directory without `.git` (`E2009`)
+
+**What.** Section 9's `project.init` row puts "the project root is a git repository" in the permission, for `--attach` as for `--record`; `attach` had no check, so `tm init --attach` in a directory without `.git` wrote a project file there and added the directory to the binding. `attach` now checks first, before reading the record or writing anything, through the one helper `init` uses (`require_git_repository`, the message unchanged). getting-started's "it refuses a directory without `.git`, `E2009`" and README's "`tm init` wants a git repository" are now true of both forms and are not edited. Test: `init_attach_refuses_a_directory_without_git_and_writes_nothing` (`E2009`, exit 1, no `.toulmin/` written, the binding file unchanged). No existing test's expectation changes: `init_attach_binds_a_second_checkout_to_the_record` attaches a copy that carries `.git`.
+
+**Why.** p8-prep review M14: code per section 9's row.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M16: `tm audit --since` skips only a file its stat cache row confirmed after that audit
+
+**What.** `rehash_files` skipped every file whose stat cache row had `confirmed_at` at or after the `--since` audit, and `stat_cache::put` writes `confirmed_at` on every row, including the row a plain `tm status` writes for a file above `hashing.inline_threshold` it left `possibly changed (unconfirmed)` (a snapshot, no fingerprint) and for a missing file (no snapshot). So a file changed or deleted after the last audit, whose scan confirmed nothing, was neither re-hashed nor listed, against `--since`'s help ("skip re-hashing files confirmed at or after that audit") and 7.3 ("`tm audit --since` is the one check that trusts a confirmation, for the files it skips"). The skip now also needs the row to hold a snapshot and a fingerprint, the reviewer's condition; such a file is re-hashed (a mismatch reported under `E3401`) or, absent, listed with `observed` null. The help text and 7.3 are now true and are not edited. Test: `audit_since_rehashes_a_file_left_unconfirmed_and_lists_one_found_missing_after_the_audit` (a 1.1 MB table changed above a 1 MiB threshold and `counts.tsv` deleted after an audit; `tm audit --since LAST` lists both, and `tm audit last` counts one file re-hashed and one mismatch). No existing test's expectation changes: the `--since` audit of `audit_reports_zero_differences_twice_and_audit_last_reads_it_back` runs on rows the first audit confirmed.
+
+**Why.** p8-prep review M16.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review m5: tests for `tm table spec`'s other two cases and two clauses of the `E3203` message
+
+**What.** Tests only. `table_spec_names_no_scan_for_a_missing_file_and_refresh_hash_after_another_indexs_version`: a registered table deleted is `E3203` "... is not on disk, and its bytes are not kept" with no scan named (`table_spec::set` adds the way on only for a file on disk); and a file whose stat cache row on this index holds F7@v1's fingerprint while a second index (a second `XDG_CACHE_HOME` over the one record, 3.4) recorded F7@v2 and the file changed again is `E3203` naming `tm status --refresh --hash` (`version_first`), which records F7@v3, after which the spec is set. `the_e3203_says_only_its_fingerprint_is_kept_and_a_directory_is_never_read_as_one_file`: `tm table preview` of a fingerprint-only version whose file was edited (`files.rows`, through `locate_bytes`) says "only its fingerprint is kept", and `tm file panels` on a directory version says "raw is a directory, which is never read as one file". No code changes; no existing test changes.
+
+**Why.** p8-prep review m5. The regression tests the item also names for M1, M2, M4, and M16 are in those findings' commits.
+
+**Unverified in the sandbox.** Both tests link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review R2 (owner ruling): `expected-missing` is a flag that clears when the file is back on disk
+
+**What.** 5.6 gave `expected-missing` the kind Label and the clearing action "Permanent", while `read/flags.rs` computes it at read time from the stat cache: a row with no snapshot (the file missing at the last scan), the file marked removable, and the latest version's bytes not kept; a `tm status` that finds the file back writes a snapshot, and the name is gone. The guide audit stopped on it (`docs/design/guide-audit-2026-12.md`, "Stopped, not fixed", option (b)). The owner ruled (b) with no stored value. In order: 5.6's row is now Flag with the clearing action "The file back on disk, at the next `tm status`"; item 66 lists it among the scan-derived flags, none stored, cleared when a `tm status` finds the file back; `tm_claims::flags` gives it kind `Flag` and that clearing action, and gate A's next (`Name::next_command`) is "The file back on disk, at the next `tm status`; the flag lasts while the file is missing" (removable is one-way, and a missing file's bytes cannot be kept, so nothing else clears it while the file is missing); `flags.list` and every reader now give its `kind` as `flag`. getting-started section 8 says it is a flag that lasts while the file is missing and goes at the first `tm status` that finds it back. The doc comments of `stat_cache_flags` and of 7.3's `Rule::expected_missing` say flag. Test: `expected_missing_is_a_flag_cleared_by_the_file_back_on_disk` (`tm-claims`). No existing test's expectation changes: `item_66_split` checks kinds for the fold and row sources only, and the CLI test that reads the name (`a_removable_and_deleted_version_is_not_checkable_with_its_7_3_detail`) asserts its subject, not its kind.
+
+`audit.completed`'s `counts.open_flags` now counts `expected-missing`, so the `audit.completed` events recorded before this branch count differently; it is a change of a stored value's meaning, not of a stored format.
+
+**Why.** Owner ruling R2 in the fix round for reviews/2026-12-20-p8-prep.md.
+
+## 2026-12-20 P8 (p8-prep) review R3 (owner ruling): CUJ 1's parse spec is "recorded", not "frozen"
+
+**What.** CUJ 1 said `samples.tsv`'s "frozen parse spec is recorded"; a second `tm table spec` records a new `file.parse_spec_set`, which replaces the file's `parse_specs` row that later checks read (`tm-files/src/fold.rs`, `spec_on_chain`), as getting-started says since the guide audit. CUJ 1 now says "its parse spec is recorded". The guide audit's "Found in passing" note left the word to the owner.
+
+**Why.** Owner ruling R3 in the fix round for reviews/2026-12-20-p8-prep.md.
+
+## 2026-12-20 P8 (p8-prep) review m2: 5.6's `evidence moved` row states the restore rule, and its clearing cell names a supersede and a retract
+
+**What.** Design and code. 5.6's `evidence moved` row now states the owner's restore rule of 2026-12-18 (the Part 1 entry above; `stands_for` in `read/flags.rs`): a version recorded with the pinned fingerprint after a newer one is the pinned bytes back, the first reason is read from the last version holding the pinned fingerprint and raised only when a later version is not `metadata only` or `carried forward`, and the restored bytes count once a scan records them. Its clearing cell, "`tm claim accept`, a rerun, or restoring the bytes", omitted the supersede and the retract that gate A's next names and the code honours (`is_final`); it is now "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract", and `Name::clearing_action` (5.6's column in code) follows. Gate A's next is unchanged.
+
+Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) asserted `Name::EvidenceMoved.clearing_action()` equal to "`tm claim accept`, a rerun, or restoring the bytes"; run after the edit it failed on that line alone, and it now asserts the new column text. Run here: `cargo test -p tm-claims --lib`, 10 passed.
+
+**Why.** p8-prep review m2.
+
+## 2026-12-20 P8 (p8-prep) review m1: 11.20's claim page row says what 7.3 does with a kept version whose object is gone
+
+**What.** Docs only. 11.20's `claims/<ref>.html` row gave "since 7.3 holds the first two" as why a kept version whose object is gone and a whole-file citation whose file differs with the bytes not kept get no clause beside another cited version. For the first, 7.3 holds a whole-file citation, a panel citation runs its label test, and a `cells` or `page` citation's check is refused with `E3203` (punch list item 8's correction, made in `shown_unavailable`'s doc comment and the runbook row on this branch but not in 11.20). The clause is now the reviewer's: "since 7.3 holds a whole-file citation of the first and refuses a `cells` or `page` citation of it, and holds the second".
+
+**Why.** p8-prep review m1.
+
+## 2026-12-20 P8 (p8-prep) review m4: 7.3 and two doc comments say what the standard-error line says, not that a flag follows
+
+**What.** Design first, then doc comments; no behaviour change. 7.3's reading paragraph said the operation "says so on its standard error", and the doc comments of `claim_check::Checked::disk_differs` and of the CLI's `warn_disk_differs` gave the flag following the next scan as the line's reason ("so a front end says so"); since punch list items 9 and 14 (b643602) the line says only that the file differs and what the next scan does with it where that can be said, and never promises a flag. 7.3 (design, and its copy in docs/spec/claims.md, which spec-drift keeps equal) now says that, and both doc comments say the same.
+
+**Why.** p8-prep review m4: stale paraphrases left by b643602, which no design edit preceded.
+
+## 2026-12-20 P8 (p8-prep) review m6: item 15, the disk-differs reason reached only through a second index, and two checkouts on one machine
+
+**What.** Design, runbook, and this entry; no code change. Re-audit addendum 5's item 15 found that `evidence moved`'s disk-differs reason (`read/flags.rs`, `evidence_moved`) has no path on one index: every fingerprint written into the stat cache, by `tm status` (a hashed file's latest or newly recorded version, a missing file's latest; an unconfirmed row gets none), `tm file register`, `tm file hash`, or an audit that matched (`audit.rs`, only on a match), is the file's latest version's or that of the version just recorded, a rename moves a row (`file_attrs.rs`), and with no newer version the latest stands for the pinned version (`stands_for`), so on one index the flag's one gate A reason is "newer version exists" ("upstream changed" is gate C's). The p8-prep review (Part 2, item 15) found the path through a second index over the one record: each index, `<cache root>/<project-id>/<hostname>/` (`project.rs`, `index/locate.rs`), has its own stat cache, and every command opens a Core that applies the chain's new events without a scan (`Core::open`); once host A records `F@v2`, host B's `tm status --flags`, `tm claim show`, or `tm view` reads a claim citing `F@v2` as "disk differs: <path> no longer matches F@v2 (now <v1's fingerprint>)" from B's row, until B's next scan. That is true of a separate working copy and false of a shared one for that window; after both hosts have scanned, each row holds what that host's disk held, and the flag is right. The owner accepts the window for gate A (fix-round ruling of 2026-12-20, m6 as the reviewer wrote it). 7.3's reading paragraph (design and docs/spec/claims.md) now says that on one index the reason is "newer version exists" and that "disk differs" comes through a second index, with the window; item 66's scan-derived list says which source each reason reads. Runbook section 6 gains a row for the review's O1: two checkouts on one machine and cache root share one index and one stat cache (no checkout in the index path; rows keyed by repository-relative path), so differing working copies alternate versions and the flag describes whichever scanned last; pre-existing, for gate A acceptance if the owner works that way, else a later gate.
+
+**Why.** p8-prep review m6 and observation O1.
+
+## 2026-12-20 P8 (p8-prep) review m7: section 9's `table.spec` row states the `E3203` cases and the scan that versions a changed file
+
+**What.** Docs only. The row's `E3203` cell named one case of four ("the file on disk differs from the latest version and its bytes are not kept") and "(`tm status` versions it first)", false above `hashing.inline_threshold`. It now states the guide audit's rule as built (`table_spec::set`, `version_first`, `ops::bytes_missing`): the message says what is at the path and the version's kept state, and for a file on disk names `tm status` (`--hash` above the threshold) when this host's stat cache row holds the latest version's fingerprint or none, else `tm status --refresh --hash`; a directory or a missing file gets no scan named. The cases are tested by `table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it` and, for the missing file and `--refresh --hash`, by m5's test.
+
+**Why.** p8-prep review m7.
+
+## 2026-12-20 P8 (p8-prep) review m11: runbook section 6's F2 row takes B1b's and B10's conditions for `evidence moved`
+
+**What.** Docs only. The row (edited on this branch for punch list items 2 and 8) said the signals for a whole-file citation whose file differs with the bytes not kept are the standard-error line and "`evidence moved` after the next `tm status`", false above `hashing.inline_threshold` (plain `tm status` records no version, re-audit addendum 4, B1b) and for a version the scan labels `metadata only` (B10). It now says the flag follows once a scan records the changed file as a new version that is not `metadata only`: the next `tm status`, or `tm status --hash` above the threshold.
+
+**Why.** p8-prep review m11.
+
+## 2026-12-20 P8 (p8-prep) review m3: the next-command entry names the one place a flag's next is stored
+
+**What.** Docs only. The entry "the `evidence moved` flag's next names only what gate A can do" said the next is "computed at read time and stored nowhere". `tm audit` stores each open flag's `next` in its report (`audit.rs`, the `open` member built from `compute`, `Flag::to_json` in `read/mod.rs`), and the report's hash is on the chain in `audit.completed`, so a report written before this branch carries 5.6's text. The entry now says so; the report format is unchanged, and only the text inside reports written from now on differs.
+
+**Why.** p8-prep review m3.
+
+## 2026-12-20 P8 (p8-prep) review n1: the F2 paragraph's tail counts three unshown versions
+
+**What.** Docs only. The tail of the "Added 2026-12-16 (host run F2)" paragraph under the p8-keep review M1 entry said the later format version would let the reason name "either unshown version"; the paragraph itself, after re-audit N2 and punch list item 2, names three (a kept version whose object is gone, a whole-file citation whose file differs with the bytes not kept, and a steps table no `--cited` names). It now says "any of the three unshown versions".
+
+**Why.** p8-prep review n1.
+
+## 2026-12-20 P8 (p8-prep) review n4: the Part 1 entry names punch list item 4
+
+**What.** Docs only. Re-audit addendum 2's punch list item 4 (5.6's clearing column and the flag table's next offer "restoring the bytes", which did not clear the reason a gate A edit raises) was closed by the owner decision of 2026-12-18 and the next-command entry, neither of which named it. The decision's entry now opens by naming it.
+
+**Why.** p8-prep review n4.
+
+## 2026-12-20 P8 (p8-prep) review R1 (owner ruling): the N3 test is `a_directory_version_shows_directory_true_in_file_show`
+
+**What.** Test name and docs; no assertion changes. The CLI test `a_directory_version_shows_directory_true_and_the_reason_names_no_keep` asserts `directory` in `tm file show --json` alone (re-audit addendum 2, item 3); it is renamed `a_directory_version_shows_directory_true_in_file_show`, its doc comment says it asserts the member alone, as the name says, and the re-audit N3 entry and the punch list item 1 entry, which name it, give the new name beside the old.
+
+Existing test changed: `a_directory_version_shows_directory_true_and_the_reason_names_no_keep`, renamed as ruled; its body and expectations are unchanged.
+
+**Why.** Owner ruling R1 in the fix round for reviews/2026-12-20-p8-prep.md.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review n3: the R4 test's comment gives the line's content, not the flag, as what it says
+
+**What.** Comment only. In `an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_and_is_recorded`, the comment above the second add said the add prints the line "since the flag follows the next scan", the premise punch list items 9 and 14 replaced; it now says the line gives the difference and what the next scan does with it. The test's assertions are unchanged.
+
+**Why.** p8-prep review n3.
+
+## 2026-12-20 P8 (p8-prep) review M1: a directory version restored or edited in place is recorded by `tm status --refresh`, stated, with the gap in runbook section 6
+
+**What.** `tm status` compares a directory version's own stat: `look` stats the path itself and the stat cache row's snapshot is the directory's (`Candidate::of_directory`), and a file rewritten in place inside the directory, with no entry added, removed, or renamed directly in it, leaves that stat unchanged, so `decide` gives `Unchanged`. Plain `tm status` therefore records neither an in-place edit nor an in-place restore of a directory: after an in-place restore the flag stays, and after a recorded restore an in-place edit stays hidden. `evidence moved`'s next, getting-started section 8, and claims.md's verdict bullet named `tm status` as what records the restore. Owner's choice (b), say it and record the gap: the next (`Name::next_command`) is now the reviewer's, "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`, or `tm status --refresh` for a directory whose files were rewritten in place), a supersede, or a retract"; both guides say that for a directory version `tm status` compares the directory's own stat, which changes when an entry is added, removed, or renamed directly in it, so a file rewritten in place inside it is recorded by `tm status --refresh`, not by plain `tm status` (`--refresh` passes no previous snapshot, so `decide` hashes the directory, whose own size is far under the threshold), and name `tm status --refresh` among the scans that record restored bytes. The wording says "not by plain `tm status`" rather than "only": `tm file hash --again` also records a new version. Runbook section 6 gains a row: the scan does not do items 28 and 30's directory test (each manifest entry's snapshot, decided from previous and current snapshots), to be fixed before gate C (owner ruling), after which the next, the guides, and the test drop `--refresh` for a directory. Test: `a_directory_restored_in_place_is_recorded_by_tm_status_refresh_alone` (a claim citing a directory; an in-place edit recorded by `tm status --refresh` and not plain `tm status`; the in-place restore not recorded by plain `tm status`, the flag still on; `tm status --refresh` records F1@v3 with F1@v1's manifest fingerprint and the flag is gone, read from `tm status --flags`). No existing test's expectation changes: `gate_a_next_names_no_later_gate_command` checks the next's opening words only.
+
+**Why.** p8-prep review M1, owner's choice (b) with the reviewer's wording, the runbook row, and the test the item names.
+
+**Unverified in the sandbox.** The CLI test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M2: getting-started says a re-sort is `metadata only` only while the version before it has kept bytes
+
+**What.** Guide and test; no code change. getting-started section 7 said a re-sort in place of a table with a parse spec "is labeled `metadata only` by the `tm status` that records it and flags no claim". `hand_edit` decides the same-table equivalence only from the latest version's kept bytes (`kept_bytes`), and a version a scan records is not kept (`tm-files/src/fold.rs`, `version_added`, `kept_object` NULL), not even a restored one whose bytes the record holds as the cited version's object; so a second re-sort, or a re-sort after the cited bytes were put back, is `content changed`, and `stands_for` raises `evidence moved` on the claims citing the earlier version (5.6, owner ruling B). Owner's choice (a): the sentence takes the reviewer's wording, with one clause qualified so it is true when the owner keeps the intermediate version: the later re-sort "follows a version `tm status` recorded, which is not kept unless a claim or `tm file keep` kept it". The paragraph is rewrapped; its other text is unchanged. Test: `a_second_re_sort_or_a_re_sort_after_a_restore_is_content_changed_and_flags_the_citing_claims`, with a helper `rotated` giving a third row order, since `re_sorted` applied twice gives back F1@v1's bytes, which is a restore and clears the flag: a first re-sort is F1@v2 `metadata only` with no flag, a second in another order is F1@v3 `content changed`, not kept, with C1 to C6 flagged; and after an edit and a restore (F1@v3), a re-sort is F1@v4 `content changed` with C1 to C6 flagged again. No existing test's expectation changes.
+
+**Why.** p8-prep review M2, owner's choice (a), with the test the item names.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M3: `assertion fails`' next names a supersede and a retract, not a revision
+
+**What.** Gate A's next for `assertion fails` was 5.6's clearing column, "A revision, a supersede, or a retract". Gate A's one revision is `tm claim update-text`, whose batch is `claim.revised` then `claim.checked` with the steps, assertion, and cited versions unchanged (`claim_update_text.rs`): the Claims fold clears the flag at the revision (`fold.rs`, `revised`) and raises it again at the check when the assertion still fails over the same pinned bytes (`checked`). Only `claim.retracted` and `claim.superseded` clear it for good (`fold.rs`). `Name::next_command` now gives the reviewer's text, "A supersede, or a retract (`tm claim update-text` re-checks the same assertion)"; 5.6's column stays as it is for the gates where a revision changes the assertion. getting-started section 5 and claims.md's Flags bullet say each flag is listed with "the action that clears it", not "the command".
+
+Existing test changed, as the item rules: `gate_a_next_names_no_later_gate_command` (`tm-claims`) is extended to assert that `assertion fails`' next starts "A supersede, or a retract" and names no revision; its other assertions are unchanged.
+
+**Why.** p8-prep review M3.
+
+## 2026-12-20 P8 (p8-prep) review M5: the claim page names `--limit` in the command that reads every row
+
+**What.** The claim page said `tm claim evidence C --json` and `tm claim citing-rows C --json` return the rest of the capped tables, while both default their `limit` to `view.rows_per_page` (section 10; `read/claims.rs`), the page's own cap, so they returned the rows already shown. Owner's choice: the page names `--limit`, with no section 10 change. The Evidence section now names `tm claim evidence <ref> --limit N --json`, N the largest true row count among the steps of the page's `claims.evidence` result (`largest_row_count`), and the citing-rows line, shown when capped, names `tm claim citing-rows <ref> --limit N --json` with N its true count; each "returns every row" ("returns them all" for the citing rows), which a limit of the largest count makes true. 11.20 names "`tm claim evidence --json`" and "`tm claim citing-rows <ref> --json`" as the way to read the rest; the page's command is that command with `--limit`, which 11.20 does not exclude, and 11.20 is not edited. Test: `the_claim_page_names_the_limit_that_returns_every_row` (`view.rows_per_page` 3; the page names `--limit 12` for claim 1, whose steps hold 12, 8, 8, and 5 rows, and that command returns every row of every step while the default returns 3; the citing-rows command, when shown, returns its stated count). No existing test's expectation changes: no test read the two commands.
+
+**Why.** p8-prep review M5, owner's choice.
+
+**Unverified in the sandbox.** The test links DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review M6: the guides say a `dec` column's scale is measured by `tm table spec` and stored with the spec
+
+**What.** Docs only. Both guides said a `dec` column is read at "the largest number of decimal places seen". `complete_spec` (`tm-files/src/parse.rs`) measures the scale once, when `tm table spec` runs, from the version it reads, and stores it in the spec (`fixtures/specs/de.json`, `"scale": 4`); a later version holding a value that cannot be written at that scale without changing it is `E3102` "does not fit the spec's scale" (`typed_table`; trailing zeros fit, 11.7, ruling 39) until `tm table spec` runs again. getting-started's column-type bullet and claims.md's numbers paragraph now say so, the latter rewrapped.
+
+**Why.** p8-prep review M6, as the reviewer wrote it, with the trailing-zeros case stated so the clause is true.
+
+## 2026-12-20 P8 (p8-prep) review M8: the guides and `text drifted`'s next say every span with the ref is compared and `tm claim update-text` records the first
+
+**What.** Two spans may carry one ref (`tm-claims/src/spans.rs`), and drift is computed for every stored span of every registered report (`report_check::drifts` with no report; `read/flags.rs`, `span_flags`), while `tm claim update-text` records the text of the first span with the ref in the claim's own report, in file order (`claim_update_text.rs`, `.find`). So a second span with other text, or a span in another report, keeps `text drifted` after `update-text`; getting-started section 5, claims.md's span section, and the flag's next ("`tm claim update-text`, or editing the span back") said `update-text` clears it. Owner's choice: state the behaviour, `update-text` unchanged. Gate A's next (`Name::next_command`) is now "`tm claim update-text`, which records the first span with the ref in the claim's report, or editing the span to match; each span with the ref is compared, so one with other text stays drifted until edited to match"; 5.6's column is unchanged. Both guides say every span carrying the ref, in every registered report, is compared, which span `update-text` records, and that a span with other text stays drifted until edited to match (claims.md gives the abstract-and-results case).
+
+Existing test changed: `gate_a_next_names_no_later_gate_command` (`tm-claims`) asserted `text drifted`'s next equal to 5.6's clearing action; run after the edit it failed on that line alone, and it now asserts the next names the first span and says the others stay drifted. Run here: `cargo test -p tm-claims --lib`, 10 passed.
+
+**Why.** p8-prep review M8, owner's choice.
+
+## 2026-12-20 P8 (p8-prep) review M10: `tm report spans` shows the text as of the last rescan
+
+**What.** Docs only. getting-started said `tm report spans T1` lists each span's "current text". `reports.spans` reads the stored spans (`read/reports.rs` through `report_check::drifts` and `stored_spans`), so after an edit to the report and before a rescan it shows the old text and no drift. The sentence now says the text is as of the last rescan, and names the commands that rescan the reports (`rescan` callers in `ops/`): `tm status`, `tm report check`, `tm report add`, and `tm claim add`, `supersede` (through `add_locked`), `update-text`, and `retract`. The reviewer's "or a claim command" was not used: `tm claim check` and `tm claim review` do not rescan.
+
+**Why.** p8-prep review M10.
+
+## 2026-12-20 P8 (p8-prep) review M11: the audit reports a hand edit by name only until `tm status` records it
+
+**What.** Docs only. getting-started section 7 said a table edited by hand is reported by name. The audit's re-hash compares the disk with the file's latest version (`audit.rs`, `rehash_files`, the expected fingerprint read from that version's `file.version_added`): an edit no scan has recorded is a mismatch, reported under `E3401` with its path; once `tm status` has recorded it as a version, the disk matches that version and the audit names nothing, and an uncited or `metadata only` edit appears nowhere in the report. The sentence now says so, and that a recorded edit shows in `tm file versions` and as `evidence moved` on the claims citing the earlier version, on none when the new version is `metadata only` or no claim cites the earlier version. The paragraph is rewrapped.
+
+**Why.** p8-prep review M11.
+
+## 2026-12-20 P8 (p8-prep) review M12: the exit-code table says what exits 1 and 2
+
+**What.** Docs only. getting-started's table said exit 1 is a catalog refusal whose code is printed, with the error object under `--json`, and exit 2 is "a missing or malformed argument". `main.rs` maps every error that is not `E2201` (3) or `E2102`/`E2103` (4) to 1 (`exit_code`), and prints the error object only for a catalog error (`as_format`), so an I/O, index, or engine error also exits 1, with its message and no code or object; and a value the command line accepts as a string and the Core refuses is exit 1, not 2: a malformed citation (`E6007`, `tm-formats` `citation.rs`) or a setting value outside its form (`E7002`). Exit 2 is clap's usage fault (a missing argument, or a value its parser refuses, `a_malformed_argument_is_a_usage_fault_and_an_unknown_one_a_catalog_refusal`) and the CLI's own `exit(2)` for arguments that do not go together (`--start` or `--limit` beside the 11.23 `cells` spelling; `tm apply`'s `--yes-override` gate, unreachable in gate A). The rows for 1 and 2 now say so.
+
+**Why.** p8-prep review M12.
+
+## 2026-12-20 P8 (p8-prep) review M13: the guides say the Evidence section shows the `E3203` refusal when a cited table's bytes are unavailable
+
+**What.** Docs only. getting-started section 6 and claims.md's Evidence bullet said each claim page shows every step's table. With a cited table's pinned bytes unavailable (section 8's own case), `claims.evidence` is refused with `E3203` (`read/claims.rs`, the `Unavailable` arm) and the page's Evidence section says the query was refused with that code instead of showing the tables (`view/pages.rs`; 11.20's rule for a refused query; `a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_checkable`). Both guides now say so.
+
+**Why.** p8-prep review M13.
+
+## 2026-12-20 P8 (p8-prep) review M15: `E2004` and `E2005` say to run `tm init` from the repository root
+
+**What.** Commands find the project root upward (`find_repo_root`), but `tm init` binds its working directory (`commands/init.rs`), so from a subdirectory "run `tm init`" led to `E2009` and "run `tm init --attach ...`" bound the subdirectory and wrote a nested `.toulmin/project.json` (since M14, `E2009` too unless the subdirectory holds `.git`). Owner's choice: no root search; the three messages (`Project::open`: no project file, no binding, and a root the binding does not serve) now end "from the repository root". Codes unchanged; no test asserted the text (the `project.rs` unit tests and `init_attach_binds_a_second_checkout_to_the_record` assert the codes).
+
+**Why.** p8-prep review M15, owner's choice.
+
+## 2026-12-20 P8 (p8-prep) review M17: claims.md's kind table says a mixed claim without steps needs a `cells` citation
+
+**What.** Docs only. The kind table's `mixed` row said "`--assert`, with or without `--steps`"; a claim with an assertion, no `--steps`, and no `cells` citation is refused with `E6002` whatever its kind (`claim_add.rs`, `build_content`; 7.2). The row now says "`--assert`, with `--steps` or, without them, a `cells` citation", as the `quantitative` row already does.
+
+**Why.** p8-prep review M17.
+
+## 2026-12-20 P8 (p8-prep) review M18: claims.md says other claims citing these rows are matched through key maps
+
+**What.** Docs only. claims.md's bullet said the section lists the rows of this claim's final table "that another claim also cites". `claims.citing_rows` joins `claim_keys` (`read/claims.rs`), which the Claims fold fills from each check's `key_map` (`tm-claims/src/fold.rs`), so a claim with no assertion check, a qualitative claim citing `F1@v1#gene_id=G05` for one, has no key map and is never listed though it cites the row. The bullet now says the rows another claim's checked final table (its key map) also holds, and that a claim with no assertion check is never listed.
+
+**Why.** p8-prep review M18.
+
+## 2026-12-20 P8 (p8-prep) review M19: the add's kept line drops "the first claim citing it"
+
+**What.** `tm claim add` and `supersede` printed "kept V (N bytes compressed): the first claim citing it" for each version they kept. An add that keeps V after an earlier claim could not (R4: the file differed at that add, `file_attrs.rs`; or the file was missing) is not the first claim citing V. Owner's choice: the clause is dropped; the line is "kept V (N bytes compressed)", and getting-started's example output follows. The JSON's `kept` entries are unchanged, and `update-text`'s line is not in the finding and is unchanged. No test asserted the clause (it appears only in failure messages of tests that read `kept`).
+
+**Why.** p8-prep review M19, owner's choice.
+
+## 2026-12-20 P8 (p8-prep) review M20: one clause each in the guides, the README, and four CLI texts
+
+**What.** Each clause was read against the code first.
+- (a) getting-started's `--json` paragraph named `rows` among the read commands whose JSON is "the same data the static view embeds"; no page calls `files.rows` or `checker.*` (`view/pages.rs`). It now says a read command's JSON is the query's result, and for the queries the pages call it is the data the pages embed.
+- (b) The binding is under `$XDG_CONFIG_HOME/toulmin/projects/` when that variable is set and not empty, else `~/.config/toulmin/projects/` (`Dirs::from_env`); the guide now says so. Item 73's own `<config>` sentence states this rule, while its opening sentence, OQ6, and section 9's `project.init` row name `~/.config/toulmin/projects/` alone: the code follows item 73's `<config>` sentence, and the other three name only the default path. Recorded here as the deviation the review asked to record; those three design passages are not edited.
+- (c) A file's source is optional (`--source`; `Identity::source` is an `Option`, null for four of the guide's five registrations).
+- (d) An `int` or `dec` value wider than 38 digits passes `type_cell` and fails in `to_arrow` with "value wider than 38 digits", naming neither row nor column (`tm-formats/src/typed_value.rs`); the guide says so beside the row-and-column rule.
+- (e) A computed `int` is exact up to 6,145 digits and never rounds (`tm-checker/src/eval.rs`, `int_fits`); only `dec` results round to 34 digits. Both guides now say so.
+- (f) G11's `padj` is 0.0008 (`fixtures/de.tsv`), so the range is 0.0008 to 0.5.
+- (g) getting-started's "since nothing holds the table the check ran over": the parse cache does hold it; the reason is now "since a check never reads a table without its pinned bytes" (`claim_check.rs`; item 48).
+- (h) A bare column name must match `[A-Za-z_][A-Za-z0-9_]*` (`expr.rs`, the tokenizer), and `missing`, `true`, and `false` written bare are literals while `and`, `or`, and `not` are operators (the parser); claims.md now says names outside that pattern, and those six words, take backticks.
+- (i) claims.md's "Every number is exact decimal arithmetic except" the log family: every `dec` result, a division's included (division always gives a `dec`), is rounded to 34 digits (`fix`, `dec_div`); it now says `int` arithmetic is exact and `dec` results round at 34 digits.
+- (j) "a check that does not hold is listed first wherever the two are summarized": the report page has fixed Evidence and Assertion columns and the CLI prints evidence first; 11.20 puts the rule on a cell that lists both checks, the index and the file pages, and claims.md now says that.
+- (k) README: `reference/` holds the checker and formats references (the record suite's cases are written by `tm-record`'s `gen-chain` example), and `fixtures/` is read by the CLI, Core, Files, and span tests and the smoke script, not by every suite (`tm-checker`'s tests and the conformance suites do not read it).
+- (l) `claims.evidence`'s `E3203` said "(not kept, and the file on disk no longer matches or is gone)" of every unavailable version, a kept one whose object is gone included, item 6's falsity in the sibling message. It now states, for each version the Checker found unavailable, what is at its path and its kept state, with `ops::bytes_missing_text`, the text `bytes_missing` now builds its error from (punch list item 6). Code `E3203` unchanged; no test asserted the old message.
+- (m) "No audit has run" (index page and `audit.html`) after audits that all stopped: `audit.last` reads `audit.completed` alone. Both now say "No completed audit".
+- (n) The stopped audit's "no lock was taken" (the report page's summary in `audit::html`, and `tm audit`'s text) is false for the stop under the lock, after the second verification, which releases the lock with its queued events (`audit.rs`). The report records nothing that tells the two stops apart and its format is not changed, so the clause is dropped from both texts; "the re-hash and the re-run did not run" and "no audit.completed recorded" stay, and are true of both.
+
+The paragraphs edited are rewrapped, claims.md's Verdict bullet whole, their other text unchanged. No existing test's expectation changes: the tests that read the audit page assert "the re-hash and the re-run did not run", which stays, and the tests whose messages say "no lock was taken" check `HEAD` themselves.
+
+**Why.** p8-prep review M20.
+
+**Unverified in the sandbox.** The code clauses (l), (m), and (n) are covered by no new test; the crates that hold them link DuckDB.
+
+## 2026-12-20 P8 (p8-prep) review m8: the guides say what the tests run, show claims 2 to 6, and move the file before `tm file rename`
+
+**What.** Docs only; no guide-runner test (owner's choice). getting-started's opening said every `tm` command in its code blocks is run by the test suite or the smoke script "so what you read here is what the binary does", and claims.md said every command it names is run by the test suite; 27 of getting-started's code-block commands run only with `--json` added (`Project::json`), so their text output is in no test, and several commands claims.md names run with other arguments. Both openings now say the commands are run against the fixture, many only with `--json` (claims.md: or with other arguments), so the suite checks their JSON and not the text. Section 4 showed C1's add and then the C7 block, which run in that order is `E6201` (the next ref is C2); it now shows the adds of claims 2 to 6, the arguments of `fixtures/claims/2` to `6/args.txt` (the ones `Project::fixture_after` runs), before the C7 block. Section 8's block ran `tm file rename F3 raw_counts.tsv`, which moves nothing on disk (`file_attrs::rename`: the owner renames the file, before or after), while the test moves the file first; the block now runs `mv counts.tsv raw_counts.tsv` before it, and a sentence after the block says why.
+
+**Why.** p8-prep review m8, owner's choice: reword, show C2 to C6, move the file first.
+
+## 2026-12-20 P8 (p8-prep) review m9: three README statements stated as what they are, or cut
+
+**What.** Docs only. "Makes the right setup the default" named no mechanism and is cut from the threat stance, which stays three sentences (item 96). "An assertion loosened" is shown by an agent's revisions, which keep the ref as separate events the history lists (design 5.3's threat table, "Agent loosens an assertion", a session row); gate A has no agent revisions and no way to change an assertion but a supersede, so the README now says "from gate B an assertion loosened". "`docs/decisions.md` logs every deviation" was a process promise no code decides; it now says the file records the decisions and deviations made while building the design. Both paragraphs are rewrapped.
+
+**Why.** p8-prep review m9.
+
+## 2026-12-20 P8 (p8-prep) review m10: `audit.html` names no cause for a report not in the export, and `tm file restore`'s help names its gate
+
+**What.** `audit.html` said a report not in the export "was written elsewhere with `tm audit --out`"; the export also leaves the link out when the record's report JSON is missing or does not hash to its name (`view_export.rs`), and 11.20 says only that the report is not in this export. The parenthesis is now "(the report is not in this export)". `tm file restore`'s help, "Restore a retired file", described a command every gate A call refuses: no file is retired before gate C (item 66), so `restore` is `E3201` for every file (`file_attrs::restore`; `tm-files` `Identity::restore`); the help now says so. No test reads either text.
+
+**Why.** p8-prep review m10.
+
+## 2026-12-20 P8 (p8-prep) review Part 3: the guide audit table carries the review's re-grade and each fixing commit
+
+**What.** Docs only, last in the fix round. `docs/design/guide-audit-2026-12.md` gains a section on the re-grade after reviews/2026-12-20-p8-prep.md: the review differed from the table in 43 places (37 false, 6 unbacked) and the owner ruled the stopped row (R2). Each of the 41 rows those places fall in now gives the review's verdict, what the audit had, and the case in a few words, and its Commit cell adds the fixing commit with the finding; the 11 places outside the table are added as rows (two README statements not graded before, nine CLI texts found by the review). The stopped section is now "Stopped, then ruled" (R2), and the found-in-passing notes name R3 and m6. Counts after the re-grade: 79 true, 58 false fixed, 11 unbacked fixed, none stopped, 148 rows, 52 of them re-graded or added by the review; the audit's own counts are kept beside them. Locations stay as in the tree that added the file, which the review's line numbers match.
+
+**Why.** The fix round's last step: every re-graded row carries its fixing commit.
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 1 (R2, the rest of the ruling): 7.3's cells row reads `not checkable`, `expected-missing`
+
+**What.** Design, its copy, and the R2 entry; no code change. 7.3's cells row read "`not checkable`, labeled `expected-missing`" in the "Removable and deleted, not kept" column; "labeled" is deleted, so the cell reads as the whole-file, page, and panel rows do, and docs/spec/claims.md copies 7.3 again (spec-drift). The R2 entry (2026-12-20) loses its sentence saying that 7.3's cells and docs/spec/claims.md still said "labeled `expected-missing`", which is no longer true.
+
+**Why.** The confirmation pass of reviews/2026-12-20-p8-prep.md found R2 open in 7.3 and its copy; fix round 2, item 1, as the reviewer wrote it.
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 2: three false clauses deleted, from getting-started section 7, 7.3's reading paragraph, and runbook section 6
+
+**What.** Three deletions; each removes text and adds none, and no other word changes. Where a deleted clause followed a semicolon, the semicolon went with it and the sentence ends at the period that ended the clause.
+- (a) M2, getting-started section 7: "; a second re-sort, or one after the cited bytes were put back, follows a version `tm status` recorded, which is not kept unless a claim or `tm file keep` kept it, so it is `content changed` and the claims citing the earlier version carry `evidence moved`" is deleted, so the sentence ends "... and flags no claim." It was false when a claim or `tm file keep` kept the intermediate version: `hand_edit` then parses those kept bytes (`status.rs`), and the next re-sort is `metadata only` and flags nothing. The paragraph's remaining lines are rewrapped. The test `a_second_re_sort_or_a_re_sort_after_a_restore_is_content_changed_and_flags_the_citing_claims`, which pins the unkept cases, is unchanged.
+- (b) m6, 7.3's reading paragraph (design and docs/spec/claims.md, copied again): ": once the other index records a later version, a claim citing that version reads "disk differs" on this index, whose row still holds the fingerprint of the bytes it confirmed before, until this index's next scan; that is true of a separate working copy, whose disk does differ, and false of a shared one for that window" is deleted, and in the parenthesis after it "; the owner accepts the window for gate A, 2026-12-20". "Until this index's next scan" was false for a separate working copy: that scan finds the stat unchanged and writes nothing (`status.rs`), so the row keeps the old fingerprint and the claim keeps reading "disk differs", rightly. The one-index statement before it, which item 66 points to, stays.
+- (c) m6 (review O1), runbook section 6's two-checkouts row: the sentence beginning "If the copies differ, each checkout's scan sees the other file's inode" is deleted. Above `hashing.inline_threshold` a plain `tm status` does not hash the file; it leaves it `possibly changed (unconfirmed)` (`needs_rehash.rs`). The wording was the reviewer's (O1).
+
+The m6 entry (2026-12-20) keeps its "until B's next scan", followed by the separate copy's outcome; the confirmation pass did not count it as false (its A6), and it is not edited.
+
+**Why.** The confirmation pass of reviews/2026-12-20-p8-prep.md found each clause false in a sentence the fix round edited; fix round 2, item 2, clause-level as the reviewer wrote it (owner ruling: the deletions are clause-level, not whole sentences).
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 3 (M16): `tm audit --since` skips a file only when its row confirmed the latest version, and `tm file rename` keeps the row's confirmation time
+
+**What.** The confirmation pass found two ways `tm audit --since` still skipped a file whose content changed after the audit it starts from, against 7.3 ("`tm audit --since` is the one check that trusts a confirmation, for the files it skips") and `--since`'s help. (a) `rehash_files` tested a snapshot, a fingerprint, and `confirmed_at` at or after that audit, never that the fingerprint is the latest version's: on a second index over the one record (a second host, or a second cache root, 3.4) a row confirmed after the audit against F@v1 stays so when the other index records F@v2, and with F@v1's bytes on this disk a full audit reports the mismatch under `E3401` while `--since` reported nothing. The skip now needs the row's fingerprint to equal the latest version's as read from the chain (`latest.fingerprint`, read just above), in place of any fingerprint; the snapshot and `confirmed_at` tests stay, and the doc comment states all three conditions. (b) `file_attrs::rename` moved the row with its snapshot and fingerprint but stamped `confirmed_at` with the rename's own time, which confirms nothing: a file whose row predates the last audit (an audit that skipped it), edited and then renamed before any scan, was skipped by the next `--since`. The moved row now keeps its own `confirmed_at` (a row without one, which `stat_cache::put` never writes, is not carried over, so the next scan hashes the file); 7.3's "a rename moves a row" stands, and the function's doc comment says the row moves with its confirmation time. The M16 entry (2026-12-20) loses its sentence saying the row's fingerprint is not compared with the latest version's. No stored format changes. Tests, each to fail with its half of the fix reverted: `audit_since_on_a_second_index_rehashes_a_file_whose_row_holds_an_earlier_versions_fingerprint` (a), and `audit_since_rehashes_a_file_edited_and_renamed_after_an_audit_that_skipped_it` (b), which sleeps 1.1 s between its first two audits because `at` has whole seconds (11.2) and the rows must be older than the second. No existing test's expectation changes.
+
+**Why.** The confirmation pass of reviews/2026-12-20-p8-prep.md, M16 (blocks: a wrong code fix under the owner's rule); fix round 2, item 3, both halves with both tests (owner ruling). Half (b)'s cause is code the first round did not change; it is here because it breaks the same rule.
+
+**Unverified in the sandbox.** Both tests link DuckDB; neither has run, with or without its half reverted.
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 4: the guide audit table names fix round 2's commits
+
+**What.** Docs only. In `docs/design/guide-audit-2026-12.md`, the `docs/user/getting-started.md:334` row's Commit cell adds 3081291 (item 2a, the re-sort clause deleted), and the `crates/tm-cli/src/main.rs:551` row's adds a38fe1e (item 3, M16). No verdict, count, or other row changes: both rows were already graded false and fixed.
+
+**Why.** Fix round 2, item 4, as the reviewer wrote it.
+
+## 2026-12-21 P8 (p8-prep) fix round 2 item 5 (owner): the R2 entry says `counts.open_flags` now counts `expected-missing`
+
+**What.** Docs only. The R2 entry (2026-12-20) gains one line: `audit.completed`'s `counts.open_flags` now counts `expected-missing`, so audits recorded before this branch count differently; a change of a stored value's meaning, not of a stored format. The owner's wording said "audit reports written before this branch"; the count is carried by the `audit.completed` event (`audit.rs`, `counts`), not by `audit.json`, whose `open.flags` listed `expected-missing` before and after, so the line names the event.
+
+**Why.** Owner's item 5 in fix round 2, after the confirmation pass of reviews/2026-12-20-p8-prep.md noted (Boundaries) that the R2 entry did not say so.
+
+## 2026-12-21 P8 (p8-prep) `E2001`: a CLI test asserts both of `Record::create`'s refusals through `tm init --record`
+
+**What.** CI's error-code job failed once on f2f410d with `E2001` never produced, and passed on a re-run. `E2001` is raised only in `Record::create` (`tm-record/src/layout.rs`: a root holding `record.json`, or a root that is not empty), which an owner reaches only through `tm init --record` (`project_init::init`); `append.rs:397` is the assertion line of the unit test `append_links_seals_and_fences`, inside `#[cfg(test)]`, not a raise site. That test was the one producer, and it produces and asserts `E2001` on every run, at its start. The one failure came from the log, not the producer (likely; the CI log was not read): `tm_formats::Error::new` appends `writeln!(f, "{code}")`, two writes (the code, then the newline), so a code another test thread writes between them joins the line (`E2101E2001`), which the diff does not read as `E2001`, and `E2001` had one line per run to lose; the same write pattern under eight threads in the sandbox tore about 7% of lines. New test `init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_nothing` (owner ruling: a gate A code is produced by a test that asserts it, deterministically): both refusals through the CLI, each `E2001` with exit 1 and its own message, the directory's entries and bytes unchanged, and no project file, binding, or index written. The exemption list of the Error codes row is unchanged; `append_links_seals_and_fences` is unchanged. The torn line can still drop any code a run writes rarely; making each append one write is not done here.
+
+**Why.** The owner's task after the failed error-code job, with the ruling above.
+
+## 2026-12-22 P8 (p8-prep) error log: `Error::new` appends each code and its newline in one write (owner ruling)
+
+**What.** `tm_formats::Error::new` appended to `$TM_ERROR_LOG` with `writeln!(f, "{code}")`, which std issues as two writes, the code and then the newline. A code another thread or process appended between the two joined the line, so the log held, for example, `E2101E2001` and then an empty line, and the error-code diff, which reads whole lines, read neither code. Reproduced in the sandbox twice: a standalone program with eight threads appending through the same `writeln!` to one file joined about 7% of 16,000 lines over three runs (`E2101E2001`, `E1002E2001` among them); and the new unit test below, run five times with `writeln!` restored, failed all five, with 219 to 888 of its 4,000 appends on lines that were not one code (`E1002E1003E1001`, empty lines). This is the likely cause of the one CI run with `E2001` unproduced (the 2026-12-21 `E2001` entry). Now `append_to_log` writes `format!("{code}\n")` with one `write_all` to the file opened for appending, so each code and its newline are one write; on a local filesystem appends do not interleave within one write. New test `concurrent_appends_to_the_error_log_keep_one_code_per_line` (eight threads, 500 appends each, every line one catalog code, 4,000 lines): 20 of 20 runs pass with the fix. It catches a two-write append with high probability, not on every run.
+
+**Why.** The owner's ruling after the 2026-12-21 `E2001` entry: the log's lines are one code each, so a code a run produces once cannot be lost to a joined line.
+
+## 2026-12-22 P8 (p8-prep) error-code diff: a log line that is not exactly one code fails the diff (owner ruling)
+
+**What.** The design's Error codes row first: the ignored diff also fails when a line of the log is not exactly one code (`^E[0-9]{4}$`), and its message lists those lines. `error_codes.rs` collects every such line with its line number and fails on any before it reads the codes; it no longer trims lines or skips empty ones, since the one-write append (the entry above) writes neither. The predicate `is_one_code` is shared with the exemption-list parser, whose check it replaces with the same condition. `crates/tm-cli/README.md` and the test's module doc list the new failure. The catalog's one warning code, `W4302` (gate C), does not match the pattern; nothing constructs it today, and a gate that does will have to widen the pattern or keep warnings out of the log. Not run in the sandbox: `error_codes.rs` links DuckDB; its line check was run on its own, copied from the file, against whole, joined, empty, padded, and short lines.
+
+**Why.** The owner's ruling: a joined line fails the diff instead of hiding the codes in it.

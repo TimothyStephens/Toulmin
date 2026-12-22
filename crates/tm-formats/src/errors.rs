@@ -2,11 +2,12 @@
 //!
 //! The catalog lives in `catalog.rs` as data; `build.rs` generates the
 //! [`Code`] enum and `docs/errors.md` from it. When `TM_ERROR_LOG` is set,
-//! every [`Error`] constructed appends its code and a newline to that file
-//! (the Verification Plan's error-code diff).
+//! every [`Error`] constructed appends its code and a newline to that file,
+//! in one write (the Verification Plan's error-code diff).
 
 use std::fmt;
 use std::io::Write as _;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -83,19 +84,11 @@ pub struct Error {
 }
 
 impl Error {
-    /// A new error with the given code and message. Appends the code to
-    /// `$TM_ERROR_LOG` when that variable is set.
+    /// A new error with the given code and message. Appends the code and a
+    /// newline to `$TM_ERROR_LOG`, in one write, when that variable is set.
     pub fn new(code: Code, message: impl Into<String>) -> Error {
         if let Some(path) = std::env::var_os("TM_ERROR_LOG") {
-            // Best effort: the log is a test aid and must never turn an
-            // error into a different one.
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(f, "{code}");
-            }
+            append_to_log(Path::new(&path), code);
         }
         Error {
             code,
@@ -158,6 +151,23 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Appends `code` and a newline to the error log at `path`, creating the
+/// file if absent, in one write to a file opened for appending, so codes
+/// appended by threads and processes running at once each keep a line of
+/// their own. Best effort: the log is a test aid and must never turn an
+/// error into a different one.
+fn append_to_log(path: &Path, code: Code) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        // One buffer: `writeln!` writes the code and the newline as two
+        // writes, and an append landing between them joins two codes.
+        let _ = f.write_all(format!("{code}\n").as_bytes());
+    }
+}
+
 /// Escape one JSON Pointer reference token (RFC 6901: `~` to `~0`, `/` to
 /// `~1`).
 #[must_use]
@@ -188,5 +198,37 @@ mod tests {
     fn pointers_escape() {
         assert_eq!(ptr("/body", "a/b~c"), "/body/a~1b~0c");
         assert_eq!(ptr("/ops", 1), "/ops/1");
+    }
+
+    /// Eight threads appending 500 codes each to one log leave 4000 lines,
+    /// each exactly one catalog code: no two codes join on a line.
+    #[test]
+    fn concurrent_appends_to_the_error_log_keep_one_code_per_line() {
+        const PER_THREAD: usize = 500;
+        let path = std::env::temp_dir().join(format!(
+            "tm-formats-error-log-{}-concurrent-appends",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let codes = &Code::ALL[..8];
+        std::thread::scope(|s| {
+            for &code in codes {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..PER_THREAD {
+                        append_to_log(path, code);
+                    }
+                });
+            }
+        });
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let joined: Vec<&str> = log.lines().filter(|l| Code::parse(l).is_none()).collect();
+        assert!(
+            joined.is_empty(),
+            "looked for one code per line; {} lines are not one code: {joined:?}",
+            joined.len()
+        );
+        assert_eq!(log.lines().count(), codes.len() * PER_THREAD);
     }
 }

@@ -98,13 +98,13 @@ names! {
     Restored => "restored", Label, "File identity", "Permanent", FromRows;
     Removable => "removable", Label, "File identity", "Permanent", FromRows;
     EvidenceNotKept => "evidence not kept", Label, "Claim", "Permanent", FromRows;
-    ExpectedMissing => "expected-missing", Label, "File version", "Permanent", ScanDerived;
+    ExpectedMissing => "expected-missing", Flag, "File version", "The file back on disk, at the next `tm status`", ScanDerived;
     RootNotDeclared => "root not declared", Label, "Lineage edge", "Permanent", NotListed;
     OwnCodeChanged => "own code changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
     OwnInputsChanged => "own inputs changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
     CommandChanged => "command changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
     UpstreamChanged => "upstream changed", Flag, "Analysis, inherited by claims", "A successful rerun, or identical content upstream", NotListed;
-    EvidenceMoved => "evidence moved", Flag, "Claim", "`tm claim accept`, a rerun, or restoring the bytes", ScanDerived;
+    EvidenceMoved => "evidence moved", Flag, "Claim", "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract", ScanDerived;
     CitedFileRetired => "cited file retired", Flag, "Claim", "`tm file restore`, or supersede or retract the claim", NotListed;
     AssertionFails => "assertion fails", Flag, "Claim", "A revision, a supersede, or a retract", ClaimsFold;
     TextDrifted => "text drifted", Flag, "Claim", "`tm claim update-text`, or editing the span back", ScanDerived;
@@ -128,6 +128,51 @@ impl Name {
     #[must_use]
     pub fn parse(s: &str) -> Option<Name> {
         Name::ALL.iter().copied().find(|n| n.as_str() == s)
+    }
+
+    /// The next command a flag carries (section 10's `flags.list`): 5.6's
+    /// clearing action, except where that names a command or an event
+    /// gate A does not have, where it names only what gate A can do.
+    /// `evidence moved`: 5.6's `tm claim accept` and rerun arrive with
+    /// later gates; the cited bytes put back clear it once a scan records
+    /// them, which for a directory version whose files were rewritten in
+    /// place is `tm status --refresh` alone, since the scan compares the
+    /// directory's own stat (runbook section 6); and a supersede or a
+    /// retract makes the claim final, which the flag skips. `possibly changed (unconfirmed)`: 5.6's next `tm run`
+    /// arrives with gate C; `tm status --hash` hashes the unconfirmed file,
+    /// whose stat cache row has no fingerprint, and `--refresh` adds every
+    /// other registered file. `expected-missing`: computed from the stat
+    /// cache row of a file a scan found missing, so it lasts while the file
+    /// is missing; a `tm status` that finds the file back writes a snapshot
+    /// and clears it (owner ruling R2, 2026-12-20). `assertion fails`:
+    /// gate A's one revision, `tm claim update-text`, re-checks the same
+    /// assertion over the same pinned bytes, so the fold clears the flag at
+    /// the revision and raises it again at the check; a supersede or a
+    /// retract clears it. `text drifted`: every span carrying the ref, in
+    /// every registered report, is compared with the recorded sentence,
+    /// and `tm claim update-text` records the first span with the ref in
+    /// the claim's report (`claim_update_text.rs`), so a span with other
+    /// text stays drifted until it is edited to match.
+    #[must_use]
+    pub fn next_command(self) -> &'static str {
+        match self {
+            Name::TextDrifted => {
+                "`tm claim update-text`, which records the first span with the ref in the claim's report, or editing the span to match; each span with the ref is compared, so one with other text stays drifted until edited to match"
+            }
+            Name::AssertionFails => {
+                "A supersede, or a retract (`tm claim update-text` re-checks the same assertion)"
+            }
+            Name::ExpectedMissing => {
+                "The file back on disk, at the next `tm status`; the flag lasts while the file is missing"
+            }
+            Name::EvidenceMoved => {
+                "Restoring the cited bytes (recorded by the next `tm status`, with `--hash` above `hashing.inline_threshold`, or `tm status --refresh` for a directory whose files were rewritten in place), a supersede, or a retract"
+            }
+            Name::PossiblyChangedUnconfirmed => {
+                "`tm status --hash`, or `tm status --refresh --hash`, which hashes every registered file again"
+            }
+            n => n.clearing_action(),
+        }
     }
 }
 
@@ -202,6 +247,69 @@ mod tests {
             assert_eq!(Name::parse(n.as_str()), Some(*n));
         }
         assert_eq!(Name::ALL.len(), 42);
+    }
+
+    /// Gate A's next command names neither 5.6's `tm claim accept`, a
+    /// rerun, nor `tm run`, which are later gates' (owner ruling,
+    /// 2026-12-19; punch list item 11), and `assertion fails` names no
+    /// revision, which clears nothing in gate A (review M3); `text drifted`
+    /// says which span `tm claim update-text` records and that the others
+    /// stay drifted (review M8).
+    #[test]
+    fn gate_a_next_names_no_later_gate_command() {
+        for n in Name::ALL.iter().filter(|n| n.gate_a() != GateA::NotListed) {
+            assert!(
+                !n.next_command().contains("tm claim accept")
+                    && !n.next_command().contains("rerun")
+                    && !n.next_command().contains("tm run"),
+                "{}: {}",
+                n.as_str(),
+                n.next_command()
+            );
+        }
+        assert!(
+            Name::PossiblyChangedUnconfirmed
+                .next_command()
+                .starts_with("`tm status --hash`")
+        );
+        let assertion_fails = Name::AssertionFails.next_command();
+        assert!(
+            assertion_fails.starts_with("A supersede, or a retract")
+                && !assertion_fails.to_lowercase().contains("revision"),
+            "assertion fails names no revision: {assertion_fails}"
+        );
+        assert!(
+            Name::EvidenceMoved
+                .next_command()
+                .starts_with("Restoring the cited bytes")
+        );
+        assert_eq!(
+            Name::EvidenceMoved.clearing_action(),
+            "`tm claim accept`, a rerun, restoring the bytes, a supersede, or a retract"
+        );
+        let text_drifted = Name::TextDrifted.next_command();
+        assert!(
+            text_drifted.starts_with("`tm claim update-text`, which records the first span")
+                && text_drifted.contains("stays drifted until edited to match"),
+            "text drifted names the first span and the others: {text_drifted}"
+        );
+    }
+
+    /// Owner ruling R2 (2026-12-20): `expected-missing` is a flag whose
+    /// clearing action is the file back on disk, and gate A's next says it
+    /// lasts while the file is missing.
+    #[test]
+    fn expected_missing_is_a_flag_cleared_by_the_file_back_on_disk() {
+        assert_eq!(Name::ExpectedMissing.kind(), NameKind::Flag);
+        assert_eq!(
+            Name::ExpectedMissing.clearing_action(),
+            "The file back on disk, at the next `tm status`"
+        );
+        assert!(
+            Name::ExpectedMissing
+                .next_command()
+                .ends_with("the flag lasts while the file is missing")
+        );
     }
 
     #[test]

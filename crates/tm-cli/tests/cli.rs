@@ -488,6 +488,142 @@ fn init_attach_binds_a_second_checkout_to_the_record() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// M14 (p8-prep review; section 9's `project.init` permission, "the
+/// project root is a git repository"): `tm init --attach` in a directory
+/// without `.git` is `E2009`, as `tm init --record` is, and writes neither
+/// a project file nor the directory's root into the binding.
+#[test]
+fn init_attach_refuses_a_directory_without_git_and_writes_nothing() {
+    let p = Project::initialized();
+    let record = p.tmp.path().join("record");
+    let bindings = p.tmp.path().join("config/toulmin/projects");
+    let binding_files = |dir: &Path| -> Vec<(PathBuf, String)> {
+        let mut v: Vec<(PathBuf, String)> = walk(dir)
+            .into_iter()
+            .map(|f| {
+                let text = std::fs::read_to_string(&f).unwrap();
+                (f, text)
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = binding_files(&bindings);
+    assert_eq!(before.len(), 1, "one binding after tm init; got {before:?}");
+    let bare = p.tmp.path().join("no-git");
+    std::fs::create_dir_all(&bare).unwrap();
+    let out = p
+        .tm()
+        .current_dir(&bare)
+        .args(["init", "--attach", record.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "looked for the error object; got stdout {} and stderr {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert_eq!(
+        (out.status.code(), v["code"].as_str()),
+        (Some(1), Some("E2009")),
+        "looked for E2009 from tm init --attach without .git; got {v}"
+    );
+    assert!(
+        !bare.join(".toulmin").exists(),
+        "no project file is written in the refused directory"
+    );
+    assert_eq!(
+        binding_files(&bindings),
+        before,
+        "the binding is unchanged by the refused attach"
+    );
+}
+
+/// `E2001` (section 9's `project.init`; `Record::create`'s two refusals):
+/// `tm init --record` on a directory that already holds a record (one a
+/// first repository's `tm init` created) and on a directory that is not
+/// empty each exits 1 with `E2001`, its message naming which, and writes
+/// nothing: the directory's entries and bytes are unchanged, and the
+/// second repository gets no project file, its config directory no
+/// binding, and its cache directory no index. The cache directory may hold
+/// the empty cache root `toulmin`, which `tm` creates when it resolves its
+/// directories, before `tm init` runs, to judge the root's filesystem (3.4).
+#[test]
+fn init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_nothing() {
+    fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(tree(&path));
+                out.push((path, None));
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.push((path, Some(bytes)));
+            }
+        }
+        out.sort();
+        out
+    }
+    fn names(tree: &[(PathBuf, Option<Vec<u8>>)]) -> Vec<&Path> {
+        tree.iter().map(|(p, _)| p.as_path()).collect()
+    }
+
+    let first = Project::initialized();
+    let holds_a_record = first.tmp.path().join("record");
+    assert!(holds_a_record.join("record.json").is_file());
+    let p = Project::empty();
+    let not_empty = p.tmp.path().join("not-empty");
+    std::fs::create_dir_all(&not_empty).unwrap();
+    std::fs::write(not_empty.join("notes.txt"), "the owner's notes\n").unwrap();
+    let config = p.tmp.path().join("config");
+    let cache = p.tmp.path().join("cache");
+
+    for (dir, says) in [
+        (&holds_a_record, "record exists at"),
+        (&not_empty, "exists and is not empty"),
+    ] {
+        let before = tree(dir);
+        let (exit, obj) = p.refused(&["init", "--record", dir.to_str().unwrap()]);
+        assert_eq!(
+            (exit, obj["code"].as_str()),
+            (1, Some("E2001")),
+            "looked for E2001, a catalog error (exit 1), from tm init --record {}; got {obj}",
+            dir.display()
+        );
+        let message = obj["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(says),
+            "looked for {says:?} in the message for {}; got {message}",
+            dir.display()
+        );
+        let after = tree(dir);
+        assert!(
+            after == before,
+            "looked for {} unchanged by the refused init; entries before {:?}, after {:?}",
+            dir.display(),
+            names(&before),
+            names(&after)
+        );
+        assert!(
+            !p.repo.join(".toulmin").exists(),
+            "no project file is written in the repository"
+        );
+        let cache_root = cache.join("toulmin");
+        assert!(
+            tree(&config).is_empty()
+                && tree(&cache)
+                    .iter()
+                    .all(|(path, bytes)| *path == cache_root && bytes.is_none()),
+            "no binding and no index are written: the config directory stays empty and the cache directory holds at most the empty cache root; config {:?}, cache {:?}",
+            names(&tree(&config)),
+            names(&tree(&cache))
+        );
+    }
+}
+
 // ---------------------------------------------------------------- status
 
 #[test]
@@ -539,6 +675,89 @@ fn status_reads_in_scans_and_lists_flags() {
     );
 }
 
+/// Item 30 and the guides (`docs/user/claims.md`, `getting-started.md`
+/// section 8; the flag table's next, punch list item 11): above
+/// `hashing.inline_threshold` plain `tm status` lists a changed file as
+/// `possibly changed (unconfirmed)` and records no version, the flag's
+/// next naming `tm status --hash`; `tm status --hash` records the version,
+/// the flag is gone, and the claim citing the earlier version reads
+/// `evidence moved`; `tm status --refresh --hash` hashes every registered
+/// file again.
+#[test]
+fn above_the_inline_threshold_tm_status_hash_records_what_plain_status_leaves_unconfirmed() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "hashing.inline_threshold", "1"]);
+    assert_eq!(register_big_table(&p), "F6@v1");
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The big table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(p.repo.join("big.tsv"))
+        .unwrap();
+    writeln!(f, "G99999999\t1").unwrap();
+    drop(f);
+    let unconfirmed = |p: &Project| {
+        p.json(&[
+            "status",
+            "--flags",
+            "--name",
+            "possibly changed (unconfirmed)",
+        ])
+    };
+
+    let v = p.json(&["status"]);
+    assert_eq!(
+        (&v["scan"]["new_versions"], &v["scan"]["unconfirmed"]),
+        (&json!([]), &json!(["big.tsv"])),
+        "plain tm status leaves a stat-changed file above the threshold unconfirmed; got {v}"
+    );
+    let flags = unconfirmed(&p);
+    assert!(
+        flags.as_array().unwrap().iter().any(|f| f["subject"] == "F6@v1"
+            && f["next"]
+                == "`tm status --hash`, or `tm status --refresh --hash`, which hashes every registered file again"),
+        "looked for possibly changed (unconfirmed) on F6@v1 with gate A's next; got {flags}"
+    );
+    assert!(
+        !evidence_moved_subjects(&p).contains(&"C11".to_owned()),
+        "no version recorded, so no evidence moved yet"
+    );
+
+    let v = p.json(&["status", "--hash"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F6@v2"]),
+        "tm status --hash records the version; got {v}"
+    );
+    assert_eq!(unconfirmed(&p), json!([]), "the unconfirmed flag is gone");
+    assert!(
+        evidence_moved_subjects(&p).contains(&"C11".to_owned()),
+        "the claim citing F6@v1 reads evidence moved (a newer version exists)"
+    );
+
+    let v = p.json(&["status", "--refresh", "--hash"]);
+    assert_eq!(
+        (
+            &v["scan"]["scanned"],
+            &v["scan"]["hashed"],
+            &v["scan"]["new_versions"]
+        ),
+        (&json!(6), &json!(6), &json!([])),
+        "tm status --refresh --hash hashes every registered file again; got {v}"
+    );
+}
+
 /// The data rows of a TSV in reverse order under the same header: the
 /// same table by key with different bytes (item 45's second equivalence).
 fn re_sorted(text: &str) -> String {
@@ -552,6 +771,22 @@ fn re_sorted(text: &str) -> String {
         out.push('\n');
     }
     assert_ne!(out, text, "the re-sort changed the bytes");
+    out
+}
+
+/// The data rows of a TSV with the first moved to the end, under the same
+/// header: the same table by key in an order [`re_sorted`] does not give.
+fn rotated(text: &str) -> String {
+    let mut lines = text.lines();
+    let header = lines.next().unwrap();
+    let mut rows: Vec<&str> = lines.collect();
+    rows.rotate_left(1);
+    let mut out = format!("{header}\n");
+    for r in rows {
+        out.push_str(r);
+        out.push('\n');
+    }
+    assert_ne!(out, text, "the rotation changed the bytes");
     out
 }
 
@@ -649,6 +884,336 @@ fn a_re_sorted_fingerprint_only_table_is_content_changed_and_flags_the_citing_cl
         std::fs::read(&cache).unwrap(),
         cache_bytes,
         "looked for F1@v1's cache file untouched: nothing read it while its pinned bytes are unavailable"
+    );
+}
+
+/// The names of the flags `tm claim show REF --json` lists.
+fn claim_flag_names(p: &Project, claim_ref: &str) -> Vec<String> {
+    let show = p.json(&["claim", "show", claim_ref]);
+    show["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The names of the flags in the `claims.show` entry of a claim page's
+/// `tm-data`, from a fresh export into `out`.
+fn page_flag_names(p: &Project, out: &Path, claim_ref: &str) -> Vec<String> {
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join(format!("claims/{claim_ref}.html"))).unwrap();
+    let entries = tm_data(&page);
+    let show = entries
+        .iter()
+        .find(|e| e["query"] == "claims.show")
+        .expect("the claims.show call is embedded");
+    show["result"]["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The owner's decision of 2026-12-18 (5.6's clearing action "restoring
+/// the bytes"; `read/flags.rs`, `stands_for`): an edit recorded by
+/// `tm status` makes the claim citing F1@v1 read `evidence moved` (a newer
+/// version exists); the original bytes put back are recorded by the next
+/// `tm status` as a version with F1@v1's fingerprint, and the flag is gone
+/// from `tm status --flags`, `tm claim show --json`, and the claim page's
+/// `tm-data`; a second edit raises it again.
+#[test]
+fn restoring_the_cited_bytes_clears_evidence_moved_and_a_second_edit_raises_it_again() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "Differential expression, cold stress",
+        "--description",
+        "Per-gene log2 fold change, adjusted p-value, and base mean",
+    ]);
+    p.ok(&["report", "add", "report.md"]);
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The table lists twelve genes",
+        "--cited",
+        "F1@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C1", "{added}");
+    let moved_flag = "evidence moved".to_owned();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    assert!(original.contains("G10\t-2.40"), "the fixture's G10 row");
+
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "looked for the edit versioned as F1@v2; got {v}"
+    );
+    let flags = p.json(&["status", "--flags", "--name", "evidence moved"]);
+    assert!(
+        flags
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["subject"] == "C1"
+                && f["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.starts_with("newer version exists"))),
+        "looked for evidence moved on C1, reason newer version exists; got {flags}"
+    );
+
+    std::fs::write(p.repo.join("de.tsv"), &original).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v3"]),
+        "looked for the restored bytes versioned as F1@v3; got {v}"
+    );
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v3")["fingerprint"],
+        version_entry(&p, "F1", "F1@v1")["fingerprint"],
+        "F1@v3 holds F1@v1's bytes"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        !moved.contains(&"C1".to_owned()),
+        "looked for no evidence moved on C1 in tm status --flags once the bytes are back; got {moved:?}"
+    );
+    let names = claim_flag_names(&p, "C1");
+    assert!(
+        !names.contains(&moved_flag),
+        "looked for no evidence moved in tm claim show C1 --json; got {names:?}"
+    );
+    let names = page_flag_names(&p, &p.tmp.path().join("restored"), "C1");
+    assert!(
+        !names.contains(&moved_flag),
+        "looked for no evidence moved in the claims.show entry of C1's page; got {names:?}"
+    );
+
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.60"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v4"]),
+        "looked for the second edit versioned as F1@v4; got {v}"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        moved.contains(&"C1".to_owned()),
+        "looked for evidence moved on C1 again after the second edit; got {moved:?}"
+    );
+    let names = claim_flag_names(&p, "C1");
+    assert!(
+        names.contains(&moved_flag),
+        "looked for evidence moved in tm claim show C1 --json after the second edit; got {names:?}"
+    );
+    let names = page_flag_names(&p, &p.tmp.path().join("edited-again"), "C1");
+    assert!(
+        names.contains(&moved_flag),
+        "looked for evidence moved in C1's page after the second edit; got {names:?}"
+    );
+}
+
+/// M1 (p8-prep review, owner's choice (b); runbook section 6): for a
+/// directory version `tm status` compares the directory's own stat
+/// (`look`; the row's snapshot is the directory's), which a file rewritten
+/// in place inside it leaves unchanged. A claim cites the directory F1@v1.
+/// An in-place edit is recorded by `tm status --refresh` and not by plain
+/// `tm status`, and raises `evidence moved`; the original bytes put back
+/// in place are not recorded by plain `tm status`, so the flag stays;
+/// `tm status --refresh` records them as F1@v3 with F1@v1's fingerprint,
+/// and the flag is gone, each read from `tm status --flags`.
+#[test]
+fn a_directory_restored_in_place_is_recorded_by_tm_status_refresh_alone() {
+    let p = Project::initialized();
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    std::fs::write(p.repo.join("raw/b.txt"), "beta\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of two files",
+    ]);
+    assert_eq!(r["version"]["version"], "F1@v1", "{r}");
+    p.ok(&["report", "add", "report.md"]);
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The raw reads were deposited",
+        "--cited",
+        "F1@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C1", "{added}");
+    let c1 = "C1".to_owned();
+
+    // An in-place edit: no entry added, removed, or renamed.
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha, edited\n").unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "plain tm status compares the directory's own stat and records nothing; got {v}"
+    );
+    assert!(
+        !evidence_moved_subjects(&p).contains(&c1),
+        "nothing recorded, so no evidence moved yet"
+    );
+    let v = p.json(&["status", "--refresh"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "tm status --refresh hashes the directory and records the edit; got {v}"
+    );
+    assert!(
+        evidence_moved_subjects(&p).contains(&c1),
+        "looked for evidence moved on C1 once F1@v2 is recorded"
+    );
+
+    // The original bytes put back in place.
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "plain tm status does not record the in-place restore; got {v}"
+    );
+    assert!(
+        evidence_moved_subjects(&p).contains(&c1),
+        "looked for evidence moved still on C1: the restore is not recorded"
+    );
+    let v = p.json(&["status", "--refresh"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v3"]),
+        "tm status --refresh records the restored directory; got {v}"
+    );
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v3")["fingerprint"],
+        version_entry(&p, "F1", "F1@v1")["fingerprint"],
+        "F1@v3 holds F1@v1's manifest"
+    );
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        !moved.contains(&c1),
+        "looked for no evidence moved on C1 once tm status --refresh recorded the restore; got {moved:?}"
+    );
+}
+
+/// M2 (p8-prep review, owner's choice (a); 5.6, owner ruling B): a re-sort
+/// in place is labeled `metadata only` only while the version before it
+/// has kept bytes. The fixture keeps F1@v1 (C1's add). A first re-sort is
+/// F1@v2, `metadata only`, and flags no claim; a second re-sort in a third
+/// order (`rotated`, since `re_sorted` twice gives back F1@v1's bytes,
+/// which is a restore) follows F1@v2, which is not kept, so it is F1@v3,
+/// `content changed`, and every claim citing F1@v1 reads `evidence moved`.
+/// After an edit and the cited bytes put back (F1@v3, a version with
+/// F1@v1's fingerprint, not kept), a re-sort is `content changed` and
+/// raises the flag again.
+#[test]
+fn a_second_re_sort_or_a_re_sort_after_a_restore_is_content_changed_and_flags_the_citing_claims() {
+    let citing: Vec<String> = ["C1", "C2", "C3", "C4", "C5", "C6"]
+        .map(str::to_owned)
+        .to_vec();
+    let moved_sorted = |p: &Project| {
+        let mut m = evidence_moved_subjects(p);
+        m.sort();
+        m.dedup();
+        m
+    };
+
+    let p = Project::fixture();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    let once = re_sorted(&original);
+    std::fs::write(p.repo.join("de.tsv"), &once).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v2"]), "{v}");
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v2")["content_label"],
+        "metadata_only",
+        "the first re-sort is decided from F1@v1's kept bytes"
+    );
+    assert_eq!(
+        moved_sorted(&p),
+        Vec::<String>::new(),
+        "no flag after one re-sort"
+    );
+    let twice = rotated(&once);
+    assert!(
+        twice != original && twice != once,
+        "the second re-sort is a third order"
+    );
+    std::fs::write(p.repo.join("de.tsv"), &twice).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v3"]), "{v}");
+    let v3 = version_entry(&p, "F1", "F1@v3");
+    assert_eq!(
+        (&v3["content_label"], &v3["kept"]),
+        (&json!("content_changed"), &json!("no")),
+        "the second re-sort follows F1@v2, whose bytes are not kept; got {v3}"
+    );
+    assert_eq!(
+        moved_sorted(&p),
+        citing,
+        "every claim citing F1@v1 reads evidence moved after the second re-sort"
+    );
+
+    let p = Project::fixture();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v2"]), "{v}");
+    std::fs::write(p.repo.join("de.tsv"), &original).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v3"]), "{v}");
+    assert_eq!(
+        moved_sorted(&p),
+        Vec::<String>::new(),
+        "the restored bytes clear the flag"
+    );
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&original)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v4"]), "{v}");
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v4")["content_label"],
+        "content_changed",
+        "a re-sort after the restore follows F1@v3, which is not kept"
+    );
+    assert_eq!(
+        moved_sorted(&p),
+        citing,
+        "every claim citing F1@v1 reads evidence moved again"
     );
 }
 
@@ -1241,16 +1806,16 @@ fn a_claim_citing_a_directory_version_is_added_without_a_keep() {
 
 /// Section 10's `files.show` row (n3): the version entry's `directory` is
 /// true for a directory version and false for a file's, in `tm file show
-/// --json`. This test asserts the member only. The reason's directory
+/// --json`, the member alone, as the name says. The reason's directory
 /// clause ("is a directory version: put it back at", never `tm file keep`)
 /// arises for a quantitative claim that cites a directory whole beside its
 /// steps table, with the steps table unavailable and the directory gone
 /// (steps over the directory itself are refused, `E6002`); it is pinned by
-/// the unit tests of `read::claims::bytes_unavailable_reason`, and a CLI
-/// test through that claim is owed at gate A acceptance (runbook section
-/// 6).
+/// the unit tests of `read::claims::bytes_unavailable_reason` and by the
+/// CLI test
+/// `a_directory_cited_beside_an_unavailable_steps_table_is_put_back_at_its_path_and_never_kept`.
 #[test]
-fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
+fn a_directory_version_shows_directory_true_in_file_show() {
     let p = Project::fixture();
     std::fs::create_dir_all(p.repo.join("raw")).unwrap();
     std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
@@ -1275,6 +1840,378 @@ fn a_directory_version_shows_directory_true_and_the_reason_names_no_keep() {
         v1["directory"],
         json!(false),
         "a file version's entry carries directory false; got {v1}"
+    );
+}
+
+/// Re-audit N3 and addendum N3c, owed at gate A acceptance (runbook
+/// section 6; addendum 2's punch list, item 1): the not-checkable reason's
+/// directory clause, through the claim that reaches it. A quantitative
+/// claim whose steps read F1@v1, kept as its fingerprint only before the
+/// claims (5.6), cites F1@v1 whole beside a directory, so each has an
+/// evidence clause once both are gone (a steps table no `--cited` names
+/// has none, 11.20); `tm claim check` and the claim page name the
+/// directory with "put it back at" and name no `tm file keep`, which
+/// item 74 refuses for a directory version.
+#[test]
+fn a_directory_cited_beside_an_unavailable_steps_table_is_put_back_at_its_path_and_never_kept() {
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F1@v1", "--fingerprint-only"]);
+    });
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "G05 has the fifth highest fold change, from the deposited reads",
+        "--cited",
+        "F1@v1",
+        "--cited",
+        "F6@v1",
+        "--steps",
+        "claims/1/steps.json",
+        "--assert",
+        "claims/1/assert.json",
+        "--kind",
+        "quantitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(
+        added["verdict"]["assertion"]["outcome"], "holds",
+        "de.tsv is on disk and matches F1@v1 at add time; got {added}"
+    );
+    std::fs::remove_file(p.repo.join("de.tsv")).unwrap();
+    std::fs::remove_dir_all(p.repo.join("raw")).unwrap();
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["evidence"]["detail"],
+            &c["verdict"]["assertion"]["outcome"]
+        ),
+        (
+            &json!("not_checkable"),
+            &json!("0 F1@v1: fingerprint only and missing; 1 F6@v1: missing, not kept"),
+            &json!("not_checkable")
+        ),
+        "both citations in 7.3's unavailable columns and the steps table's bytes gone (7.2); got {c}"
+    );
+    let reason = "the cited table's pinned bytes are unavailable; F1@v1 is kept as its fingerprint only (the owner's choice): put its bytes back at de.tsv; F6@v1 is a directory version: put it back at raw";
+    let text = p.ok(&["claim", "check", "C11"]);
+    assert!(
+        text.contains(&format!("assertion: not checkable ({reason})")),
+        "looked for tm claim check's reason naming the directory with put it back at; got {text}"
+    );
+    assert!(
+        !text.contains("tm file keep"),
+        "looked for no tm file keep in the reason (item 74 refuses a directory version, 5.6 a fingerprint-only one); got {text}"
+    );
+    let out = p.tmp.path().join("dir-gone");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join("claims/C11.html")).unwrap();
+    let span = "<span class=\"verdict assertion not-checkable\">not checkable</span>";
+    let decoded = html_decoded(&page);
+    let following = decoded
+        .find(span)
+        .map(|i| text_after_markup(&decoded[i + span.len()..]));
+    assert!(
+        following.is_some_and(|f| f.starts_with(reason)),
+        "looked for the reason {reason:?} right after the not-checkable assertion span; the page around \"not checkable\": {}",
+        around(&decoded, "not checkable", 400)
+    );
+    assert!(
+        following.is_some_and(|f| !f
+            .get(..reason.len() + 40)
+            .unwrap_or(f)
+            .contains("tm file keep")),
+        "looked for no tm file keep in the reason on C11's page; the page around \"not checkable\": {}",
+        around(&decoded, "not checkable", 400)
+    );
+}
+
+/// Re-audit addendum N3c, owed at gate A acceptance (runbook section 6;
+/// addendum 2's punch list, item 1): the never-kept route into 7.3's
+/// "Removable and deleted, not kept" column. The add left F6@v1 unkept
+/// because its file already differed (section 9's `claim.add` row, R4),
+/// so the version is neither kept nor kept as its fingerprint only; with
+/// the file marked removable and deleted, `tm claim check` records
+/// evidence `not_checkable` with the detail "removable and deleted, not
+/// kept".
+#[test]
+fn a_never_kept_version_marked_removable_and_deleted_is_not_checkable_with_its_7_3_detail() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let registered = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        registered.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The extra table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(added["kept"], json!([]), "R4: nothing kept; got {added}");
+    let v6 = version_entry(&p, "F6", "F6@v1");
+    assert_eq!(
+        v6["kept"], "no",
+        "never kept, not fingerprint only; got {v6}"
+    );
+    let r = p.json(&["file", "removable", "F6"]);
+    assert_eq!(r["file"], "F6", "{r}");
+    std::fs::remove_file(p.repo.join("extra.tsv")).unwrap();
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        c["verdict"]["evidence"]["outcome"], "not_checkable",
+        "7.3's Removable and deleted, not kept column; got {c}"
+    );
+    assert_eq!(
+        c["verdict"]["evidence"]["detail"],
+        json!("0 F6@v1: removable and deleted, not kept"),
+        "7.3's reason for the column, reached by a version never kept; got {c}"
+    );
+}
+
+/// The guide audit's ways on: `tm table spec` on a file whose latest
+/// version is not kept and whose file on disk differs is `E3203`, with the
+/// version's own state (`ops::bytes_missing`) and the scan that versions
+/// the file; after that `tm status` the spec is set on the new version.
+#[test]
+fn table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let spec = [
+        "table",
+        "spec",
+        "extra.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ];
+    let (exit, obj) = p.refused(&spec);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("extra.tsv on disk does not hash to")
+            && message.contains("its bytes are not kept")
+            && message.contains("run `tm status` to version the file first"),
+        "looked for the file's state and the scan that versions it; got {message}"
+    );
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F6@v2"]), "{v}");
+    p.ok(&spec);
+}
+
+/// Re-audit addendum 2's punch list, item 6: a `cells` citation of a kept
+/// version whose object is gone from the record and whose file no longer
+/// matches is refused by `tm claim check` with `E3203` through the pinned
+/// key test, and the message states the version's own kept state and what
+/// is at its path, each true for it (`ops::bytes_missing`).
+#[test]
+fn the_e3203_of_a_kept_version_whose_object_is_gone_says_so_and_what_is_on_disk() {
+    let p = Project::fixture();
+    let v = version_entry(&p, "F2", "F2@v1");
+    assert_eq!(v["kept"], "bytes", "C7 and C10 kept F2@v1; got {v}");
+    let hex = v["fingerprint"].as_str().unwrap()["sha256:".len()..].to_owned();
+    let object = p
+        .tmp
+        .path()
+        .join("record/objects/sha256")
+        .join(&hex[..2])
+        .join(format!("{}.zst", &hex[2..]));
+    std::fs::remove_file(&object).unwrap();
+    let text = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("samples.tsv"),
+        text.replace("S5\ttreated\t2", "S7\ttreated\t2"),
+    )
+    .unwrap();
+    let (exit, obj) = p.refused(&["claim", "check", "C10"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E3203")),
+        "the pinned key test needs the table and its bytes are gone; got {obj}"
+    );
+    assert!(
+        message.contains("samples.tsv on disk does not hash to")
+            && message.contains("its kept object is not in the record")
+            && !message.contains("not kept"),
+        "looked for the file's state and the kept object, and no \"not kept\" of a kept version; got {message}"
+    );
+    std::fs::remove_file(p.repo.join("samples.tsv")).unwrap();
+    let (_, obj) = p.refused(&["claim", "check", "C10"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("samples.tsv is not on disk")
+            && message.contains("its kept object is not in the record"),
+        "looked for the missing file and the kept object; got {message}"
+    );
+}
+
+/// m5 (p8-prep review; the guide audit's `tm table spec` way on): the two
+/// cases `table_spec_on_a_changed_unkept_file_names_the_scan_that_versions_it`
+/// does not reach. A missing file is `E3203` with no way on, since no scan
+/// versions a missing file. A file whose stat cache row on this index holds
+/// a fingerprint other than the latest version's, here because a second
+/// index (a second cache root over the one record, 3.4) recorded F6@v2 and
+/// the file changed again, names `tm status --refresh --hash`, after which
+/// the spec is set.
+#[test]
+fn table_spec_names_no_scan_for_a_missing_file_and_refresh_hash_after_another_indexs_version() {
+    let p = Project::fixture();
+    let spec = |path: &str| -> Vec<String> {
+        [
+            "table",
+            "spec",
+            path,
+            "--key",
+            "gene_id",
+            "--types",
+            "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+            "--missing",
+            "padj:NA",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let refused = |args: &[String]| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.refused(&args)
+    };
+
+    assert_eq!(register_copy(&p, "gone.tsv"), "F6@v1");
+    std::fs::remove_file(p.repo.join("gone.tsv")).unwrap();
+    let (exit, obj) = refused(&spec("gone.tsv"));
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("gone.tsv is not on disk")
+            && message.contains("its bytes are not kept")
+            && !message.contains("tm status"),
+        "looked for the missing file's state and no scan named; got {message}"
+    );
+
+    assert_eq!(register_copy(&p, "extra.tsv"), "F7@v1");
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let second_cache = p.tmp.path().join("cache2");
+    std::fs::create_dir_all(&second_cache).unwrap();
+    let out = p
+        .tm()
+        .env("XDG_CACHE_HOME", &second_cache)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "tm status on the second index: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F7@v2"]),
+        "the second index records the edit; got {v}"
+    );
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        text.replace("G10\t-2.40", "G10\t-2.60"),
+    )
+    .unwrap();
+    let (exit, obj) = refused(&spec("extra.tsv"));
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("extra.tsv on disk does not hash to")
+            && message.contains("run `tm status --refresh --hash` to version the file first"),
+        "looked for the --refresh --hash way on, this index's row holding F7@v1's fingerprint; got {message}"
+    );
+    let v = p.json(&["status", "--refresh", "--hash"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F7@v3"]), "{v}");
+    let args = spec("extra.tsv");
+    p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// m5 (p8-prep review; punch list item 6, `ops::bytes_missing`): the two
+/// clauses of the `E3203` message no test reached, each true of its case.
+/// A version kept as its fingerprint only, its file edited, read by
+/// `tm table preview` (`files.rows`): "only its fingerprint is kept". A
+/// directory version, read as one file by `tm file panels`: "is a
+/// directory, which is never read as one file".
+#[test]
+fn the_e3203_says_only_its_fingerprint_is_kept_and_a_directory_is_never_read_as_one_file() {
+    let p = Project::fixture_after(|p| {
+        p.ok(&["file", "keep", "F2@v1", "--fingerprint-only"]);
+    });
+    let text = std::fs::read_to_string(p.repo.join("samples.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("samples.tsv"),
+        text.replace("S5\ttreated\t2", "S7\ttreated\t2"),
+    )
+    .unwrap();
+    let (exit, obj) = p.refused(&["table", "preview", "F2@v1", "--limit", "2"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("samples.tsv on disk does not hash to")
+            && message.contains("only its fingerprint is kept"),
+        "looked for the file's state and the fingerprint-only kept state; got {message}"
+    );
+
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    let (exit, obj) = p.refused(&["file", "panels", "F6@v1", "A"]);
+    let message = obj["message"].as_str().unwrap_or_default();
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3203")), "{obj}");
+    assert!(
+        message.contains("raw is a directory, which is never read as one file")
+            && message.contains("its bytes are not kept"),
+        "looked for the directory clause; got {message}"
     );
 }
 
@@ -1543,9 +2480,10 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     let v6 = version_entry(&p, "F6", "F6@v1");
     assert_eq!(v6["kept"], "no", "{v6}");
     assert_eq!(kept_objects(&p), 5);
-    // 7.3 (m2): the add says on standard error that the disk differs,
-    // since the flag follows the next scan; a second claim over the same
-    // version shows the line with the JSON output unchanged.
+    // 7.3 (m2; punch list items 9 and 14): the add says on standard error
+    // that the disk differs and what the next scan does with it; a second
+    // claim over the same version shows the line with the JSON output
+    // unchanged.
     let out = p
         .tm()
         .args([
@@ -1571,7 +2509,7 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "F6@v1: the file on disk differs from the pinned version; tm status will flag the citing claims"
+            "F6@v1: the file on disk differs from the pinned version; the next tm status records it as a new version, labeled metadata only if that scan finds its content unchanged from F6@v1 (for a file above hashing.inline_threshold, tm status --hash)"
         ),
         "looked for the disk-differs line on standard error; got {stderr}"
     );
@@ -1586,6 +2524,117 @@ fn an_add_citing_a_version_whose_file_changed_since_registration_keeps_nothing_a
     assert!(
         moved.contains(&"C11".to_owned()),
         "looked for evidence moved on C11 after tm status scanned the edit (7.3; item 66); got {moved:?}"
+    );
+}
+
+/// The lines on standard error of a claim's add or update-text, for a
+/// cited version whose file on disk differs (owner ruling on punch list
+/// items 9 and 14, 2026-12-19).
+fn disk_differs_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|l| l.contains("on disk differs from the pinned version"))
+        .collect()
+}
+
+/// Owner ruling on punch list items 9 and 14 (2026-12-19): the line says
+/// only what the next scan does and promises no flag. Item 14's case: the
+/// re-sort of a kept table is recorded as F1@v2, `metadata only`, so a
+/// claim citing F1@v1 meets a disk that differs from F1@v1 and holds
+/// F1@v2, and the next scan records nothing; no `evidence moved` follows.
+/// A directory whose file inside was edited: the scan compares the
+/// directory's own stat, which the edit leaves unchanged, so the line
+/// states the difference alone. (A file the next `tm status` versions is
+/// the R4 test's line.)
+#[test]
+fn the_disk_differs_line_says_only_what_the_next_scan_does() {
+    let p = Project::fixture();
+    let text = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(p.repo.join("de.tsv"), re_sorted(&text)).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!(["F1@v2"]), "{v}");
+    assert_eq!(
+        version_entry(&p, "F1", "F1@v2")["content_label"],
+        "metadata_only"
+    );
+    let out = p
+        .tm()
+        .args([
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "The table lists twelve genes",
+            "--cited",
+            "F1@v1",
+            "--kind",
+            "qualitative",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        disk_differs_lines(&stderr),
+        vec![
+            "F1@v1: the file on disk differs from the pinned version; it holds F1@v2, already recorded, so the next scan records no new version"
+        ],
+        "looked for item 14's line; got {stderr}"
+    );
+    let added: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(added["ref"], "C11", "{added}");
+    p.ok(&["status"]);
+    let moved = evidence_moved_subjects(&p);
+    assert!(
+        !moved.contains(&"C11".to_owned()),
+        "a metadata_only version stands for F1@v1: no flag follows; got {moved:?}"
+    );
+
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw reads",
+        "--description",
+        "A directory of one file",
+    ]);
+    assert_eq!(r["version"]["version"], "F6@v1", "{r}");
+    std::fs::write(p.repo.join("raw/a.txt"), "alphA\n").unwrap();
+    let out = p
+        .tm()
+        .args([
+            "claim",
+            "add",
+            "--report",
+            "report.md",
+            "--sentence",
+            "The raw reads were deposited",
+            "--cited",
+            "F6@v1",
+            "--kind",
+            "qualitative",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        disk_differs_lines(&stderr),
+        vec!["F6@v1: the directory on disk differs from the pinned version"],
+        "looked for the directory's line with no claim about the next scan; got {stderr}"
     );
 }
 
@@ -2049,6 +3098,45 @@ fn table_spec_preview_and_describe() {
     assert!(
         obj["message"].as_str().unwrap().contains("--format"),
         "looked for --format in the message; got {obj}"
+    );
+}
+
+/// M7 (p8-prep review; item 83's draft rule, "the format from the file's
+/// extension"): `tm table spec F1` without `--format` takes the format from
+/// F1's path, `de.tsv`, as `tm table spec de.tsv` does; the handle's own
+/// text has no extension.
+#[test]
+fn table_spec_by_handle_takes_the_format_from_the_files_path() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "D",
+        "--description",
+        "D",
+    ]);
+    let v = p.json(&[
+        "table",
+        "spec",
+        "F1",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    assert_eq!(
+        (&v["spec"]["format"], &v["rows"]),
+        (&json!("tsv"), &json!(12)),
+        "looked for tm table spec F1 to read de.tsv as tsv, 12 rows; got {v}"
+    );
+    let shown = p.json(&["file", "show", "F1"]);
+    assert_eq!(
+        shown["parse_spec"]["spec"]["format"], "tsv",
+        "the recorded spec is tsv; got {shown}"
     );
 }
 
@@ -3063,6 +4151,202 @@ fn audit_reports_zero_differences_twice_and_audit_last_reads_it_back() {
     assert!(text.contains("verdicts re-run 10, changed 7"), "{text}");
 }
 
+/// M16 (p8-prep review; 7.3: `tm audit --since` trusts a confirmation, for
+/// the files it skips; `--since`'s help, "files confirmed at or after that
+/// audit"): after an audit, a file above `hashing.inline_threshold` that a
+/// plain `tm status` left `possibly changed (unconfirmed)`, and a file that
+/// scan found missing, each have a stat cache row written after the audit
+/// but confirming nothing; `tm audit --since LAST` re-hashes the first,
+/// reporting the mismatch, and lists the second as absent, while the files
+/// the audit confirmed are skipped.
+#[test]
+fn audit_since_rehashes_a_file_left_unconfirmed_and_lists_one_found_missing_after_the_audit() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "hashing.inline_threshold", "1"]);
+    assert_eq!(register_big_table(&p), "F6@v1");
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(p.repo.join("big.tsv"))
+        .unwrap();
+    writeln!(f, "G99999999\t1").unwrap();
+    drop(f);
+    std::fs::remove_file(p.repo.join("counts.tsv")).unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        (
+            &v["scan"]["new_versions"],
+            &v["scan"]["unconfirmed"],
+            &v["scan"]["missing"]
+        ),
+        (&json!([]), &json!(["big.tsv"]), &json!(["counts.tsv"])),
+        "plain tm status leaves big.tsv unconfirmed and lists counts.tsv missing; got {v}"
+    );
+    let b = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["since"], a["event"], "{b}");
+    let files = b["report"]["files"].as_array().unwrap();
+    let entry = |path: &str| {
+        files.iter().find(|f| f["path"] == path).unwrap_or_else(|| {
+            panic!("looked for {path} among the --since audit's files; got {files:?}")
+        })
+    };
+    let big = entry("big.tsv");
+    assert!(
+        big["version"] == "F6@v1"
+            && big["observed"].is_string()
+            && big["observed"] != big["expected"],
+        "looked for big.tsv re-hashed and reported as differing from F6@v1; got {big}"
+    );
+    let counts = entry("counts.tsv");
+    assert!(
+        counts["observed"].is_null(),
+        "looked for counts.tsv listed as absent, observed null; got {counts}"
+    );
+    assert_eq!(files.len(), 2, "no other file is listed; got {files:?}");
+    let last = p.json(&["audit", "last"]);
+    assert_eq!(
+        (
+            &last["counts"]["files_rehashed"],
+            &last["counts"]["mismatches"]
+        ),
+        (&json!(1), &json!(1)),
+        "big.tsv alone is re-hashed; the files the first audit confirmed are skipped; got {last}"
+    );
+}
+
+/// M16, fix round 2 (p8-prep review, confirmation; 7.3: `--since` trusts a
+/// confirmation, for the files it skips): a second index over the one
+/// record (a second `XDG_CACHE_HOME`, 3.4) whose `tm status` ran after an
+/// audit holds rows confirmed after it; once the first index records
+/// F6@v2, the second index's row for `extra.tsv` still holds F6@v1's
+/// fingerprint, which confirms nothing about F6@v2. With F6@v1's bytes back
+/// on disk, the second index's `tm audit --since LAST` re-hashes the file
+/// and lists it, F6@v2's fingerprint expected and F6@v1's observed, while
+/// the files whose rows hold their latest version's fingerprint are skipped.
+#[test]
+fn audit_since_on_a_second_index_rehashes_a_file_whose_row_holds_an_earlier_versions_fingerprint() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+
+    let second_cache = p.tmp.path().join("cache2");
+    std::fs::create_dir_all(&second_cache).unwrap();
+    let second = |args: &[&str]| -> Value {
+        let mut full = args.to_vec();
+        full.push("--json");
+        let out = p
+            .tm()
+            .env("XDG_CACHE_HOME", &second_cache)
+            .args(&full)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "looked for exit 0 from `tm {}` on the second index; got stderr: {}",
+            full.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let v = second(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "the second index's first scan confirms every file at its latest version; got {v}"
+    );
+
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        format!("{text}G98\t0.20\t0.80\t2.0\n"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F6@v2"]),
+        "the first index records the edit; got {v}"
+    );
+    std::fs::write(p.repo.join("extra.tsv"), &text).unwrap();
+    let v1 = version_entry(&p, "F6", "F6@v1")["fingerprint"].clone();
+    let v2 = version_entry(&p, "F6", "F6@v2")["fingerprint"].clone();
+
+    let b = second(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["since"], a["event"], "{b}");
+    let files = b["report"]["files"].as_array().unwrap();
+    let extra = files
+        .iter()
+        .find(|f| f["path"] == "extra.tsv")
+        .unwrap_or_else(|| {
+            panic!(
+                "looked for extra.tsv among the second index's --since audit's files, its row holding F6@v1's fingerprint; got {files:?}"
+            )
+        });
+    assert_eq!(
+        (&extra["version"], &extra["expected"], &extra["observed"]),
+        (&json!("F6@v2"), &v2, &v1),
+        "looked for F6@v2's fingerprint expected and F6@v1's observed; got {extra}"
+    );
+    assert_eq!(files.len(), 1, "no other file is listed; got {files:?}");
+}
+
+/// M16, fix round 2 (p8-prep review, confirmation; 6.3, `tm file rename`
+/// moves the stat cache row with its confirmation time): after `tm audit`
+/// and a `tm audit --since LAST` that skips every file, every row is older
+/// than the second audit. A table edited in place, moved, and renamed with
+/// `tm file rename` keeps its row's confirmation time, so the next
+/// `tm audit --since LAST` re-hashes it and reports the mismatch.
+#[test]
+fn audit_since_rehashes_a_file_edited_and_renamed_after_an_audit_that_skipped_it() {
+    let p = Project::fixture();
+    assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let a = p.json(&["audit"]);
+    assert_eq!(a["report"]["files"], json!([]), "{a}");
+    // `at` has whole seconds (11.2): the rows are older than the second
+    // audit only if it starts in a later second than the first.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let b = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(b["report"]["files"], json!([]), "{b}");
+    let last = p.json(&["audit", "last"]);
+    assert_eq!(
+        last["counts"]["files_rehashed"],
+        json!(0),
+        "the --since audit skips every file the first audit confirmed; got {last}"
+    );
+
+    let text = std::fs::read_to_string(p.repo.join("extra.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("extra.tsv"),
+        format!("{text}G98\t0.20\t0.80\t2.0\n"),
+    )
+    .unwrap();
+    std::fs::rename(p.repo.join("extra.tsv"), p.repo.join("moved.tsv")).unwrap();
+    p.ok(&["file", "rename", "F6", "moved.tsv"]);
+
+    let c = p.json(&["audit", "--since", "LAST"]);
+    assert_eq!(c["report"]["since"], b["event"], "{c}");
+    let files = c["report"]["files"].as_array().unwrap();
+    let moved = files
+        .iter()
+        .find(|f| f["path"] == "moved.tsv")
+        .unwrap_or_else(|| {
+            panic!(
+                "looked for moved.tsv among the --since audit's files, its row confirmed before the audit it starts from; got {files:?}"
+            )
+        });
+    let v1 = version_entry(&p, "F6", "F6@v1")["fingerprint"].clone();
+    assert!(
+        moved["version"] == "F6@v1"
+            && moved["expected"] == v1
+            && moved["observed"].is_string()
+            && moved["observed"] != v1,
+        "looked for moved.tsv re-hashed and reported as differing from F6@v1; got {moved}"
+    );
+    assert_eq!(files.len(), 1, "no other file is listed; got {files:?}");
+}
+
 // --------------------------------------------------------- doctor, lock, settings
 
 /// Item 48's trust model, part (a) (owner ruling, 2026-12-07; built
@@ -3240,6 +4524,64 @@ fn with_the_pinned_bytes_unavailable_the_assertion_is_not_checkable_and_the_cach
     );
 }
 
+/// M5 (p8-prep review; owner's choice): the claim page's Evidence section
+/// names `tm claim evidence <ref> --limit N --json` with N the largest
+/// true row count among its steps, since the JSON's default limit is the
+/// page's own cap, and that command returns every row of every step; the
+/// citing-rows line, when capped, names `--limit` with its true count.
+/// With `view.rows_per_page` 3, claim 1's steps hold 12, 8, 8, and 5 rows.
+#[test]
+fn the_claim_page_names_the_limit_that_returns_every_row() {
+    let p = Project::fixture();
+    p.ok(&["settings", "set", "view.rows_per_page", "3"]);
+    let out = p.tmp.path().join("limited");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let page = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+    let named = "<code>tm claim evidence C1 --limit 12 --json</code> returns every row";
+    assert!(
+        page.contains(named),
+        "looked for {named:?} on C1's page; the page around \"tm claim evidence\": {}",
+        around(&page, "tm claim evidence", 200)
+    );
+    let all = p.json(&["claim", "evidence", "C1", "--limit", "12"]);
+    let counts: Vec<(u64, usize)> = all["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["row_count"].as_u64().unwrap(),
+                s["rows"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [(12, 12), (8, 8), (8, 8), (5, 5)],
+        "the named command returns every row of every step; got {counts:?}"
+    );
+    let capped = p.json(&["claim", "evidence", "C1"]);
+    assert_eq!(
+        capped["steps"][0]["rows"].as_array().unwrap().len(),
+        3,
+        "without --limit the JSON stops at the page's cap; got {}",
+        capped["steps"][0]
+    );
+    if let Some(i) = page.find("tm claim citing-rows C1 --limit ") {
+        let rest = &page[i + "tm claim citing-rows C1 --limit ".len()..];
+        let n: usize = rest[..rest.find(' ').unwrap()].parse().unwrap();
+        let rows = p.json(&["claim", "citing-rows", "C1", "--limit", &n.to_string()]);
+        assert_eq!(
+            (
+                rows["row_count"].as_u64(),
+                rows["rows"].as_array().map(Vec::len)
+            ),
+            (Some(n as u64), Some(n)),
+            "the named citing-rows command returns every row; got {rows}"
+        );
+    }
+}
+
 /// 7.2 and 11.20: a claim page for a version whose pinned bytes are gone
 /// shows the recorded assertion check as not checkable, never as holds or
 /// fails, its Evidence section says `claims.evidence` was refused with
@@ -3345,6 +4687,121 @@ fn a_claim_page_for_a_version_whose_bytes_are_gone_shows_the_assertion_as_not_ch
     assert_eq!(
         recorded["body"]["assertion"]["outcome"], "not_checkable",
         "the recorded verdict the page shows is the not-checkable one; got {recorded}"
+    );
+}
+
+/// M4 (p8-prep review; 7.3: `error` is shown with its code; 11.20): a
+/// check the Checker stops before the assertion records `assertion` `null`
+/// beside `error`. Here `tm table spec` sets de.tsv's spec again with
+/// `padj` a `str`, so claim 1's `padj < 0.05` no longer validates
+/// (`E6004`) at `tm claim check`. The CLI's text, the claim page, the
+/// report page, and the index cell show the assertion as `error (E6004)`,
+/// never as "no system check", and the index cell is not-all-hold with the
+/// error listed first.
+#[test]
+fn an_errored_check_shows_its_assertion_as_error_with_its_code_on_every_reader() {
+    let p = Project::initialized();
+    p.ok(&[
+        "file",
+        "register",
+        "de.tsv",
+        "--title",
+        "Differential expression, cold stress",
+        "--description",
+        "Per-gene log2 fold change, adjusted p-value, and base mean",
+    ]);
+    p.ok(&[
+        "table",
+        "spec",
+        "de.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:dec,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    p.ok(&["report", "add", "report.md"]);
+    let args = p.claim_args(1);
+    let mut full = vec!["claim", "add"];
+    full.extend(args.iter().map(String::as_str));
+    let added = p.json(&full);
+    assert_eq!(
+        (&added["ref"], &added["verdict"]["assertion"]["outcome"]),
+        (&json!("C1"), &json!("holds")),
+        "claim 1 holds under the fixture's spec; got {added}"
+    );
+    p.ok(&[
+        "table",
+        "spec",
+        "de.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,log2FoldChange:dec,padj:str,baseMean:dec",
+        "--missing",
+        "padj:NA",
+    ]);
+    let c = p.json(&["claim", "check", "C1"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["assertion"],
+            &c["verdict"]["error"]["code"]
+        ),
+        (&json!("holds"), &Value::Null, &json!("E6004")),
+        "looked for the check stopped before the assertion: evidence holds, assertion null, error E6004; got {c}"
+    );
+    let text = p.ok(&["claim", "check", "C1"]);
+    assert!(
+        text.contains("assertion: error (E6004)") && !text.contains("no system check"),
+        "looked for tm claim check's text to show the assertion as error (E6004); got {text}"
+    );
+    let out = p.tmp.path().join("errored");
+    p.ok(&["view", "--out", out.to_str().unwrap()]);
+    let error_span = "<span class=\"verdict assertion error\">error (E6004)</span>";
+    let page = std::fs::read_to_string(out.join("claims/C1.html")).unwrap();
+    assert!(
+        page.contains(&format!("<tr><th>Assertion</th><td>{error_span}")),
+        "looked for the claim page's verdict to show the assertion as error (E6004); the page around \"Assertion\": {}",
+        around(&page, "<tr><th>Assertion</th><td><span", 200)
+    );
+    assert!(
+        !page.contains("no system check"),
+        "looked for no \"no system check\" on the page of a claim with an assertion check; the page around it: {}",
+        around(&page, "no system check", 200)
+    );
+    let shown = tm_data(&page)
+        .into_iter()
+        .find(|e| e["query"] == "claims.show")
+        .expect("the claims.show call is embedded");
+    let recorded = shown["result"]["verdicts"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(
+        (
+            &recorded["body"]["assertion"],
+            &recorded["body"]["error"]["code"]
+        ),
+        (&Value::Null, &json!("E6004")),
+        "the page shows the recorded errored verdict; got {recorded}"
+    );
+    let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
+    assert!(
+        report.contains(&format!("<td>{error_span}</td>")),
+        "looked for the report page's assertion column to show error (E6004); the page around \"error (\": {}",
+        around(&report, "error (", 200)
+    );
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let cell = format!(
+        "<span class=\"checks not-all-hold\">assertion {error_span}; evidence <span class=\"verdict evidence holds\">holds</span></span>"
+    );
+    assert!(
+        index.contains(&cell),
+        "looked for C1's index cell not-all-hold with the errored assertion first; the index around \"checks\": {}",
+        around(&index, "<span class=\"checks", 300)
     );
 }
 
@@ -3794,6 +5251,58 @@ fn exit_code_3_when_the_lock_is_held_by_a_live_holder() {
     holder.join().unwrap();
     assert_eq!(obj["code"], "E2201", "{obj}");
     assert_eq!(exit, 3, "lock not acquired is exit 3; {obj}");
+}
+
+/// M9 (p8-prep review; 3.1: a command waiting for the lock prints the
+/// holder's host, process ID, and the time until a takeover is allowed):
+/// with a live holder's lock in place, `tm settings set` (opened with the
+/// index catch-up) and `tm audit` (opened without it, and locking after
+/// its first verification) each wait, name the holder on standard error,
+/// and go on once the lock file is gone.
+#[test]
+fn a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it() {
+    let p = Project::initialized();
+    let lock_path = p.tmp.path().join("record/main/lock");
+    let holder_line = |tick: u32| {
+        format!(
+            "{{\"epoch\":7,\"heartbeat\":\"2026-12-20T00:00:{:02}Z\",\"host\":\"login9\",\"pid\":4242,\"started\":\"2026-12-20T00:00:00Z\"}}\n",
+            tick % 60
+        )
+    };
+    let commands: [&[&str]; 2] = [&["settings", "set", "view.rows_per_page", "3"], &["audit"]];
+    for args in commands {
+        std::fs::write(&lock_path, holder_line(0)).unwrap();
+        let beating = {
+            let lock_path = lock_path.clone();
+            std::thread::spawn(move || {
+                for tick in 1..=8 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    std::fs::write(&lock_path, holder_line(tick)).unwrap();
+                }
+                std::fs::remove_file(&lock_path).unwrap();
+            })
+        };
+        let out = p.tm().args(args).output().unwrap();
+        beating.join().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "looked for tm {} to go on once the lock file was gone; got exit {:?} with stderr: {stderr}",
+            args.join(" "),
+            out.status.code()
+        );
+        assert!(
+            stderr.contains(
+                "tm: waiting for the lock held by login9:4242 (heartbeat 2026-12-20T00:00:"
+            ),
+            "looked for tm {} to name the holder while it waited (3.1); got stderr: {stderr}",
+            args.join(" ")
+        );
+        assert!(
+            stderr.contains("takeover allowed in "),
+            "the line gives the time until a takeover is allowed; got stderr: {stderr}"
+        );
+    }
 }
 
 #[test]
