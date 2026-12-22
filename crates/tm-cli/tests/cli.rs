@@ -547,7 +547,9 @@ fn init_attach_refuses_a_directory_without_git_and_writes_nothing() {
 /// empty each exits 1 with `E2001`, its message naming which, and writes
 /// nothing: the directory's entries and bytes are unchanged, and the
 /// second repository gets no project file, its config directory no
-/// binding, and its cache directory no index.
+/// binding, and its cache directory no index. The cache directory may hold
+/// the empty cache root `toulmin`, which `tm` creates when it resolves its
+/// directories, before `tm init` runs, to judge the root's filesystem (3.4).
 #[test]
 fn init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_nothing() {
     fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
@@ -609,9 +611,13 @@ fn init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_
             !p.repo.join(".toulmin").exists(),
             "no project file is written in the repository"
         );
+        let cache_root = cache.join("toulmin");
         assert!(
-            tree(&config).is_empty() && tree(&cache).is_empty(),
-            "no binding and no index are written; config {:?}, cache {:?}",
+            tree(&config).is_empty()
+                && tree(&cache)
+                    .iter()
+                    .all(|(path, bytes)| *path == cache_root && bytes.is_none()),
+            "no binding and no index are written: the config directory stays empty and the cache directory holds at most the empty cache root; config {:?}, cache {:?}",
             names(&tree(&config)),
             names(&tree(&cache))
         );
