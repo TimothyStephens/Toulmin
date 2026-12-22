@@ -37,7 +37,9 @@ impl Dirs {
     /// From the environment: `XDG_CONFIG_HOME` or `HOME/.config` for the
     /// config directory; `XDG_CACHE_HOME/toulmin` when set, else
     /// `$TMPDIR/toulmin-$UID`, else `/tmp/toulmin-$UID` (3.4; `tm doctor`
-    /// judges locality).
+    /// judges locality). Choosing the cache root creates it as the user's
+    /// own 0700 directory and passes over a candidate that is another
+    /// user's ([`crate::index::locate::cache_root`]).
     #[must_use]
     pub fn from_env() -> Dirs {
         let config = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -83,7 +85,8 @@ fn home() -> PathBuf {
         .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
-fn uid() -> u32 {
+/// This process's user ID, as the owner of `/proc/self`.
+pub(crate) fn uid() -> u32 {
     use std::os::unix::fs::MetadataExt as _;
     std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
 }
@@ -539,6 +542,39 @@ mod tests {
         std::fs::write(dirs.binding_path("p-00000000000000bb"), "{\"binding\":1}\n").unwrap();
         let e = Binding::read(&dirs, "p-00000000000000bb").unwrap_err();
         assert_eq!(e.catalog_code(), Some(Code::E2010));
+    }
+
+    /// Opening a project makes the cache root the user's own 0700
+    /// directory: a root that is not a directory is refused with `E2003`,
+    /// and an open root of this user's is tightened to 0700.
+    #[test]
+    fn opening_a_project_refuses_an_unusable_cache_root_and_tightens_an_open_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = crate::testutil::Fixture::init();
+        let cache = f.tmp.path().join("cache");
+        let real = f.tmp.path().join("real-cache");
+        std::fs::rename(&cache, &real).unwrap();
+        std::fs::write(&cache, b"not a directory").unwrap();
+        let open = || {
+            crate::Core::open(
+                &f.repo,
+                Dirs::under(f.tmp.path()),
+                tm_formats::envelope::SourceKind::Cli,
+            )
+        };
+        let e = open()
+            .err()
+            .unwrap_or_else(|| panic!("a file as the cache root opened"));
+        assert!(
+            e.catalog_code() == Some(Code::E2003) && e.to_string().contains("not a directory"),
+            "{e}"
+        );
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::rename(&real, &cache).unwrap();
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+        open().unwrap_or_else(|e| panic!("{e}"));
+        let mode = std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     /// A project ID not of item 73's form is refused with `E2010` before

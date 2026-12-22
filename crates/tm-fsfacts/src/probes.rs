@@ -265,9 +265,124 @@ pub fn is_local_writable_directory(dir: &Path) -> Result<bool, Error> {
     Ok(dir.is_dir() && !is_network(dir)? && is_writable(dir))
 }
 
+/// Make `dir` a directory only `uid` can enter, for the node-local cache
+/// (the design's "Security and privacy": the owner's 0700 directory).
+/// Missing parents are created as usual and `dir` itself with mode 0700.
+/// An existing `dir` must be a directory owned by `uid`, or a symbolic
+/// link owned by `uid` to one (a cache placed on another filesystem); its
+/// group and other permission bits are then cleared, which also tightens
+/// a directory an older `tm` created with the umask's mode. Returns
+/// `Ok(None)` when `dir` is ready, or `Ok(Some(reason))` when it exists in
+/// a form that must not be used: on a shared machine another user can
+/// create `/tmp/toulmin-<uid>` first, as a directory or as a link to one
+/// of theirs, and read or replace what `tm` writes there. A user cannot
+/// create a link owned by someone else, so a link of `uid`'s own is
+/// followed.
+///
+/// # Errors
+/// `Error::Io` when creating, inspecting, or changing `dir` fails.
+pub fn private_directory(dir: &Path, uid: u32) -> Result<Option<String>, Error> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(Error::io(dir, e)),
+    }
+    let link = std::fs::symlink_metadata(dir).map_err(|e| Error::io(dir, e))?;
+    if link.file_type().is_symlink() && link.uid() != uid {
+        return Ok(Some(format!(
+            "{} is a symbolic link owned by uid {}, not by this user (uid {uid})",
+            dir.display(),
+            link.uid()
+        )));
+    }
+    let meta = std::fs::metadata(dir).map_err(|e| Error::io(dir, e))?;
+    if !meta.is_dir() {
+        return Ok(Some(format!("{} is not a directory", dir.display())));
+    }
+    if meta.uid() != uid {
+        return Ok(Some(format!(
+            "{} is owned by uid {}, not by this user (uid {uid})",
+            dir.display(),
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| Error::io(dir, e))?;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing directory is created 0700; an existing one of this user
+    /// is tightened to 0700, also through a link of this user's; a link or
+    /// a directory of another uid, or a file, is refused with a reason and
+    /// left as it was.
+    #[test]
+    fn private_directory_creates_tightens_or_refuses() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        let me = std::fs::metadata(tmp).unwrap().uid();
+        let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().mode() & 0o777;
+
+        let fresh = tmp.join("parent").join("toulmin-1000");
+        assert_eq!(private_directory(&fresh, me).unwrap(), None);
+        assert_eq!(mode(&fresh), 0o700);
+
+        let open = tmp.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(private_directory(&open, me).unwrap(), None);
+        assert_eq!(mode(&open), 0o700);
+
+        let target = tmp.join("theirs");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = tmp.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let why = private_directory(&link, me.wrapping_add(1)).unwrap();
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("symbolic link owned by")),
+            "{why:?}"
+        );
+        assert_eq!(mode(&target), 0o777, "the link's target is left as it was");
+        assert_eq!(private_directory(&link, me).unwrap(), None);
+        assert_eq!(
+            mode(&target),
+            0o700,
+            "a link of this user's leads to the directory it names"
+        );
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let file = tmp.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let why = private_directory(&file, me).unwrap();
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("not a directory")),
+            "{why:?}"
+        );
+
+        let why = private_directory(&target, me.wrapping_add(1)).unwrap();
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("owned by uid")),
+            "{why:?}"
+        );
+        assert_eq!(
+            mode(&target),
+            0o777,
+            "another user's directory is left as it was"
+        );
+    }
 
     #[test]
     fn probes_on_tmp() {

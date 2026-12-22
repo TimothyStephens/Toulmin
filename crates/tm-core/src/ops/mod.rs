@@ -82,7 +82,8 @@ impl Core {
     /// head, load the settings, and detect the command's `src` facts.
     ///
     /// # Errors
-    /// Item 73's codes; `Error::Index`; `Error::Record`.
+    /// Item 73's codes; `E2003` when the cache root is not this user's own
+    /// directory ([`Core::with_project`]); `Error::Index`; `Error::Record`.
     pub fn open(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
         let project = Project::open(repo_root, dirs)?;
         Core::with_project(project, source)
@@ -96,21 +97,39 @@ impl Core {
     /// stands ([`Core::reload_settings`] under the lock).
     ///
     /// # Errors
-    /// Item 73's codes; `Error::Index`.
+    /// Item 73's codes; `E2003` as for [`Core::open`]; `Error::Index`.
     pub fn open_unsynced(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
         let project = Project::open(repo_root, dirs)?;
         Core::with_project_synced(project, source, false)
     }
 
-    /// As [`Core::open`] for an already resolved project.
+    /// As [`Core::open`] for an already resolved project. The cache root
+    /// is made the user's own 0700 directory before the index is opened in
+    /// it (the design's "Security and privacy").
     ///
     /// # Errors
+    /// `E2003` when the cache root is not this user's own directory (or a
+    /// link of this user's to one); `Error::Io` when it cannot be created
+    /// or changed;
     /// `Error::Index`; `Error::Record`.
     pub fn with_project(project: Project, source: SourceKind) -> Result<Core> {
         Core::with_project_synced(project, source, true)
     }
 
     fn with_project_synced(project: Project, source: SourceKind, sync: bool) -> Result<Core> {
+        let root = &project.dirs.cache_root;
+        match tm_fsfacts::probes::private_directory(root, crate::project::uid()) {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                return Err(Error::code(
+                    Code::E2003,
+                    format!(
+                        "the cache directory is not this user's own: {why}; set XDG_CACHE_HOME to a directory of your own"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
         let mut idx = index::open(&project.index_path())?;
         if sync {
             index::sync(&mut idx, &project.record, index::MainLock::NotHeld)?;
