@@ -371,6 +371,10 @@ impl Record {
         Ok(())
     }
 
+    /// Each kept object decoded and hashed as a stream, so an object of
+    /// any size costs one buffer: an object that does not decode, or whose
+    /// bytes hash to another fingerprint, is `kept_byte_changed`; a failure
+    /// to read the file itself is an error, as before.
     fn verify_objects(&self, findings: &mut Vec<Finding>) -> Result<()> {
         for fp in self.objects()? {
             let path = self.object_path(&fp);
@@ -381,22 +385,59 @@ impl Record {
                 object: Some(fp.clone()),
                 message: msg,
             };
-            let compressed = match std::fs::read(&path) {
-                Ok(b) => b,
-                Err(e) => return Err(crate::Error::io(&path, e)),
+            let file = std::fs::File::open(&path).map_err(|e| crate::Error::io(&path, e))?;
+            let mut source = Recorded {
+                inner: file,
+                error: None,
             };
-            match zstd::decode_all(&compressed[..]) {
-                Ok(bytes) => {
-                    let computed = id_from_digest(&Sha256::digest(&bytes));
-                    if computed != fp {
-                        findings.push(finding(format!("bytes hash to {computed}")));
-                    }
-                }
-                Err(e) => findings.push(finding(format!("does not decode: {e}"))),
+            match hash_decoded(&mut source) {
+                Ok(computed) if computed == fp => {}
+                Ok(computed) => findings.push(finding(format!("bytes hash to {computed}"))),
+                Err(e) => match source.error.take() {
+                    Some(read) => return Err(crate::Error::io(&path, read)),
+                    None => findings.push(finding(format!("does not decode: {e}"))),
+                },
             }
         }
         Ok(())
     }
+}
+
+/// A reader that keeps the first error its inner reader returned, so a
+/// failure reading the object's file can be told apart from a zstd frame
+/// that does not decode, which the decoder reports through the same
+/// `io::Error` type.
+struct Recorded<R> {
+    inner: R,
+    error: Option<std::io::Error>,
+}
+
+impl<R: std::io::Read> std::io::Read for Recorded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|e| {
+            if self.error.is_none() && e.kind() != std::io::ErrorKind::Interrupted {
+                self.error = Some(std::io::Error::new(e.kind(), e.to_string()));
+            }
+        })
+    }
+}
+
+/// The fingerprint of the bytes a zstd stream decodes to, read in 1 MiB
+/// pieces.
+fn hash_decoded(compressed: &mut dyn std::io::Read) -> std::io::Result<EventId> {
+    use std::io::Read as _;
+    let mut decoder = zstd::stream::read::Decoder::new(compressed)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match decoder.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(id_from_digest(&hasher.finalize()))
 }
 
 fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &mut Vec<Finding>) {
@@ -563,6 +604,40 @@ mod tests {
             poll: Duration::from_millis(20),
             host: Some("test".into()),
         }
+    }
+
+    /// The object check reads each kept object as a stream: an intact
+    /// object gives no finding, one replaced by the compression of other
+    /// bytes gives `kept_byte_changed` naming the bytes' hash, and one that
+    /// is not a zstd frame gives `kept_byte_changed` "does not decode".
+    #[test]
+    fn kept_objects_are_checked_as_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT).unwrap();
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let fp = id_from_digest(&Sha256::digest(&bytes));
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        let kept = |findings: &[Finding]| -> Vec<String> {
+            findings
+                .iter()
+                .filter(|f| f.kind == FindingKind::KeptByteChanged)
+                .map(|f| f.message.clone())
+                .collect()
+        };
+        assert_eq!(kept(&r.verify().unwrap()), Vec::<String>::new());
+        let path = r.object_path(&fp);
+        std::fs::write(&path, zstd::encode_all(&b"other bytes"[..], 3).unwrap()).unwrap();
+        let other = id_from_digest(&Sha256::digest(b"other bytes"));
+        assert_eq!(
+            kept(&r.verify().unwrap()),
+            vec![format!("bytes hash to {other}")]
+        );
+        std::fs::write(&path, b"not a zstd frame").unwrap();
+        let messages = kept(&r.verify().unwrap());
+        assert!(
+            messages.len() == 1 && messages[0].starts_with("does not decode: "),
+            "looked for one does-not-decode finding; got {messages:?}"
+        );
     }
 
     /// 3.1: a packed open segment longer than `HEAD.offset` is tamper-only
