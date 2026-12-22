@@ -187,9 +187,11 @@ pub fn init(
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository (checked first, before
-/// anything is written); `E2007` no `record.json`; `E2004` the
-/// repository's project file names another project; `E2006` a binding for
-/// the project names another record; `Error::Io`.
+/// anything is written); `E2007` no `record.json`; `E2010` the record's
+/// project ID is not of `tm init`'s form, so it would name no binding
+/// (checked before anything is written); `E2004` the repository's project
+/// file names another project; `E2006` a binding for the project names
+/// another record; `Error::Io`.
 pub fn attach(
     _cap: &OwnerCap,
     repo_root: &Path,
@@ -201,6 +203,15 @@ pub fn attach(
     let record_abs = canonical_path(record_path)?;
     let record = Record::open(&record_abs)?;
     let project_id = record.header().project_id.clone();
+    if !crate::project::is_project_id(&project_id) {
+        return Err(Error::code(
+            Code::E2010,
+            format!(
+                "the record at {} names project ID {project_id:?}, which is not `p-` and 16 lowercase hex digits",
+                record_abs.display()
+            ),
+        ));
+    }
     match ProjectFile::read(&repo_root)? {
         Some(p) if p.project_id != project_id => {
             return Err(Error::code(
