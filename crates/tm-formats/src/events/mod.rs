@@ -32,8 +32,9 @@ use crate::steps::{OP_VERSION, Steps};
 use crate::typed_value::{DateTime, TypedValue};
 use crate::version;
 
-/// The form a body value must have. `Any` is a value whose form 11.16 does
-/// not state, accepted as any JSON value in gate A.
+/// The form a body value must have. `Any` accepts any JSON value: it marks
+/// a member whose form one `Form` cannot state (`origin.run`, a manifest's
+/// `entries`), which the caller checks by hand after `check_object`.
 #[derive(Debug)]
 pub(crate) enum Form {
     Any,
@@ -638,6 +639,24 @@ mod tests {
         assert_eq!(
             ok(json!(["F1@v1", "F1@v1"])),
             Err(Some("/body/against/1".into()))
+        );
+    }
+
+    #[test]
+    fn a_report_path_is_not_empty() {
+        let ok = KnownEvent::new(
+            EventType::ReportRegistered,
+            &json!({"report": "T1", "path": "report/paper.md"}),
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let empty = KnownEvent::new(
+            EventType::ReportRegistered,
+            &json!({"report": "T1", "path": ""}),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (empty.code, empty.field.as_deref()),
+            (Code::E1002, Some("/body/path"))
         );
     }
 }
