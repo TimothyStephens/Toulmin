@@ -668,4 +668,80 @@ mod tests {
         assert!(other.exists(), "only `.rebuild-*` is swept");
         assert!(index.integrity_ok().unwrap());
     }
+
+    /// Full review row 16: each condition `sync` decides on, forced by
+    /// editing the index's head row: no head, another schema version, a
+    /// head ahead of the chain, and a head whose event is not at its
+    /// position rebuild; a head equal to `HEAD` is current; a head on the
+    /// chain but behind it catches up.
+    #[test]
+    fn sync_rebuilds_on_a_forged_head_and_catches_up_from_an_earlier_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("record");
+        tm_record::gen_chain::bench(30, &dir);
+        let record = Record::open(&dir).unwrap();
+        let mut index = open(&tmp.path().join("cache").join("index.sqlite")).unwrap();
+        let run = |index: &mut Index| sync(index, &record, MainLock::NotHeld).unwrap();
+        assert_eq!(run(&mut index), Sync::Rebuilt { events: 30 }, "no head row");
+        assert_eq!(run(&mut index), Sync::Current, "the head is HEAD");
+        for (sql, why) in [
+            (
+                "UPDATE head SET schema_version = schema_version + 1 WHERE chain = 'main'",
+                "another schema version",
+            ),
+            (
+                "UPDATE head SET seq = seq + 1 WHERE chain = 'main'",
+                "a head ahead of the chain",
+            ),
+            (
+                "UPDATE head SET seq = seq - 1, last_id = 'sha256:' || printf('%064d', 0) \
+                 WHERE chain = 'main'",
+                "a head whose event is not at its position",
+            ),
+        ] {
+            index.execute_batch(sql).unwrap();
+            assert_eq!(run(&mut index), Sync::Rebuilt { events: 30 }, "{why}");
+            assert_eq!(run(&mut index), Sync::Current, "{why}, then rebuilt");
+        }
+        index
+            .execute_batch(
+                "UPDATE head SET (last_id, seq, segment, offset) = \
+                 (SELECT id, seq, segment, offset FROM events WHERE chain = 'main' \
+                  ORDER BY seq DESC LIMIT 1 OFFSET 3) WHERE chain = 'main'",
+            )
+            .unwrap();
+        let behind = run(&mut index);
+        assert!(
+            matches!(behind, Sync::CaughtUp { .. }),
+            "a head three events behind catches up; got {behind:?}"
+        );
+        assert_eq!(run(&mut index), Sync::Current, "then current");
+    }
+
+    /// Full review row 16: an index file that fails SQLite's integrity
+    /// check (here, not a database at all) is removed and recreated empty
+    /// by `open`, with no head row, so the next `sync` rebuilds it.
+    #[test]
+    fn an_index_that_fails_its_integrity_check_is_recreated_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache").join("index.sqlite");
+        let index = open(&path).unwrap();
+        index
+            .execute_batch(
+                "INSERT INTO stat_cache (path, snapshot, fingerprint, confirmed_at) \
+                 VALUES ('a.tsv', '{}', 'sha256:00', '2026-11-28T00:00:00Z');",
+            )
+            .unwrap();
+        drop(index);
+        std::fs::write(&path, vec![0xA5_u8; 8192]).unwrap();
+        let mut index = open(&path).unwrap();
+        assert!(index.integrity_ok().unwrap());
+        let mut tx = index.begin().unwrap();
+        assert!(tx.head("main").unwrap().is_none(), "no head row");
+        let rows = tx
+            .query_rows("SELECT COUNT(*) FROM stat_cache", &[])
+            .unwrap();
+        assert_eq!(rows[0].get(0).as_u64(), Some(0), "nothing survives");
+        tx.rollback().unwrap();
+    }
 }
