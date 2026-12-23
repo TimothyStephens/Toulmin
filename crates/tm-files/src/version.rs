@@ -98,11 +98,16 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Hash and snapshot a regular file (a symbolic link is followed).
+    /// Snapshot, then hash, a regular file (a symbolic link is followed).
+    /// The snapshot is taken before the bytes are read: the caller caches
+    /// it as confirming the fingerprint, so a write during or after the
+    /// hash must leave the file's stat facts different from it, and the
+    /// next scan hashes the file again.
     ///
     /// # Errors
     /// `Error::Io`.
     pub fn of_file(path: &Path, settings: &HashSettings) -> Result<Candidate> {
+        let snapshot = Snapshot::take(path)?;
         let hashed = hash_file(path, settings)?;
         let decompressed = if is_compressed_name(path) {
             Some(decompressed_fingerprint(path, settings)?)
@@ -112,13 +117,14 @@ impl Candidate {
         Ok(Candidate {
             fingerprint: hashed.fingerprint,
             size: hashed.bytes,
-            snapshot: Snapshot::take(path)?,
+            snapshot,
             manifest: None,
             decompressed,
         })
     }
 
-    /// Walk, hash, and snapshot a directory (item 28).
+    /// Snapshot, then walk and hash, a directory (item 28); the snapshots
+    /// come before the reads, as in [`Candidate::of_file`].
     ///
     /// # Errors
     /// `E3003` for a non-UTF-8 entry; `Error::Io`.
@@ -127,11 +133,12 @@ impl Candidate {
         ignore: &[String],
         settings: &HashSettings,
     ) -> Result<Candidate> {
+        let snapshot = Snapshot::take(path)?;
         let manifest = Manifest::build(path, ignore, settings)?;
         Ok(Candidate {
             fingerprint: manifest.fingerprint()?,
             size: manifest.size(),
-            snapshot: Snapshot::take(path)?,
+            snapshot,
             manifest: Some(manifest.to_json()?),
             decompressed: None,
         })

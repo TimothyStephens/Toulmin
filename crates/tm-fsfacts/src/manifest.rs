@@ -81,7 +81,9 @@ impl ManifestDiff {
 }
 
 impl Manifest {
-    /// Walk `dir`, snapshot and hash every entry not excluded.
+    /// Walk `dir`, snapshot and hash every entry not excluded. Every
+    /// entry's snapshot is taken before any entry is hashed, so an entry
+    /// written during the hashing has stat facts newer than its snapshot.
     ///
     /// # Errors
     /// `E3003` for a non-UTF-8 path inside the directory; `Error::Io` for
@@ -97,10 +99,13 @@ impl Manifest {
         walk(dir, dir, &excludes, &mut found)?;
         found.sort_by(|a, b| cmp_text(&a.0, &b.0));
         let paths: Vec<PathBuf> = found.iter().map(|(_, p)| p.clone()).collect();
+        let snapshots = paths
+            .iter()
+            .map(|p| Snapshot::take(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let hashed = hash_files(&paths, settings);
         let mut entries = Vec::with_capacity(found.len());
-        for ((rel, full), h) in found.into_iter().zip(hashed) {
-            let snapshot = Snapshot::take(&full)?;
+        for (((rel, _), snapshot), h) in found.into_iter().zip(snapshots).zip(hashed) {
             entries.push(Entry {
                 path: rel,
                 snapshot,
