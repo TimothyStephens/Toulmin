@@ -32,36 +32,41 @@ fi
 
 # Check 2: `test-support` only under a crate's [dev-dependencies] (or a
 # target's), and nowhere in the workspace manifest. The manifests are
-# arguments, so the check runs against a negative manifest in CI too (see
-# below): the root manifest is any path not under crates/.
+# arguments, so the check runs against negative manifests in CI too (see
+# below). Crate manifests are parsed as TOML, so an entry split over
+# several lines or a dependency renamed with `package = "tm-owner-cap"`
+# is read as Cargo reads it; the workspace manifest (the one with a
+# [workspace] table) must not name the feature on any line.
 check_manifests() {
   python3 -I - "$@" <<'PY'
-import re, sys
+import sys, tomllib
 bad = []
 for path in sys.argv[1:]:
     if path.endswith("/tm-owner-cap/Cargo.toml"):
         continue  # declares the feature; enables nothing
-    is_root = not path.startswith("crates/")
-    table = ""
-    for n, raw in enumerate(open(path, encoding="utf-8"), 1):
-        line = raw.split("#", 1)[0].rstrip()
-        m = re.match(r"^\s*\[+\s*([^\]]*?)\s*\]+\s*$", line)
-        if m:
-            table = m.group(1)
-            continue
-        if "test-support" not in line:
-            continue
-        if is_root:
-            # Nothing in the workspace manifest may name the feature: its
-            # [workspace.dependencies] entry is every crate's normal build.
-            bad.append(f"{path}:{n}: {line.strip()}")
-            continue
-        in_dev = table == "dev-dependencies" or table.endswith(".dev-dependencies")
-        names_cap = "tm-owner-cap" in line or table.endswith("dependencies.tm-owner-cap")
-        if table == "features" or (names_cap and not in_dev) or (
-            not in_dev and "tm-owner-cap" in table
-        ):
-            bad.append(f"{path}:{n}: {line.strip()}")
+    with open(path, "rb") as f:
+        doc = tomllib.load(f)
+    if "workspace" in doc:
+        # Nothing in the workspace manifest may name the feature: its
+        # [workspace.dependencies] entry is every crate's normal build.
+        for n, raw in enumerate(open(path, encoding="utf-8"), 1):
+            line = raw.split("#", 1)[0].rstrip()
+            if "test-support" in line:
+                bad.append(f"{path}:{n}: {line.strip()}")
+        continue
+    tables = [(k, doc.get(k, {})) for k in ("dependencies", "build-dependencies")]
+    for target, t in doc.get("target", {}).items():
+        for k in ("dependencies", "build-dependencies"):
+            tables.append((f"target.{target}.{k}", t.get(k, {})))
+    for where, deps in tables:
+        for key, spec in deps.items():
+            spec = spec if isinstance(spec, dict) else {}
+            if spec.get("package", key) == "tm-owner-cap" and "test-support" in spec.get("features", []):
+                bad.append(f"{path}: [{where}] {key} enables test-support")
+    for feature, items in doc.get("features", {}).items():
+        for item in items:
+            if "test-support" in item:
+                bad.append(f"{path}: [features] {feature} = {item!r}")
 if bad:
     print("FAIL: tm-owner-cap/test-support enabled outside a crate's [dev-dependencies]:", file=sys.stderr)
     print("\n".join(bad), file=sys.stderr)
@@ -71,21 +76,42 @@ PY
 }
 if ! check_manifests Cargo.toml crates/*/Cargo.toml; then status=1; fi
 
-# Check 2's own test: a copy of the workspace manifest whose tm-owner-cap
-# entry enables the feature must fail, so the check is known to see the
-# root manifest.
+# Check 2's own tests: manifests that enable the feature must fail, so the
+# check is known to see the workspace manifest, an entry split over lines,
+# and a renamed dependency.
 negative=$(mktemp -d)
 sed 's|^tm-owner-cap = { path = "crates/tm-owner-cap", version = "=0.1.0" }|tm-owner-cap = { path = "crates/tm-owner-cap", version = "=0.1.0", features = ["test-support"] }|' \
   Cargo.toml > "$negative/Cargo.toml"
+cat > "$negative/split.toml" <<'TOML'
+[package]
+name = "split"
+
+[dependencies]
+tm-owner-cap = { workspace = true, features = [
+    "test-support",
+] }
+TOML
+cat > "$negative/renamed.toml" <<'TOML'
+[package]
+name = "renamed"
+
+[dependencies.cap]
+package = "tm-owner-cap"
+workspace = true
+features = ["test-support"]
+TOML
 if ! grep -q 'features = \["test-support"\]' "$negative/Cargo.toml"; then
   echo "FAIL: the negative manifest was not produced (the root tm-owner-cap entry changed shape?)" >&2
   status=1
-elif check_manifests "$negative/Cargo.toml" >/dev/null 2>&1; then
-  echo "FAIL: check 2 accepted a workspace manifest enabling test-support" >&2
-  status=1
-else
-  echo "OK: check 2 refuses a workspace manifest enabling test-support"
 fi
+for m in Cargo.toml split.toml renamed.toml; do
+  if check_manifests "$negative/$m" >/dev/null 2>&1; then
+    echo "FAIL: check 2 accepted $m, which enables test-support" >&2
+    status=1
+  else
+    echo "OK: check 2 refuses $m, which enables test-support"
+  fi
+done
 rm -rf "$negative"
 
 # Check 3. Binary crates: a crates/<name>/src/main.rs, a [[bin]] table, or
