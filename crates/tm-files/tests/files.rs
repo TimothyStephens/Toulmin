@@ -1074,6 +1074,67 @@ fn a_snappy_parquet_table_parses() {
     );
 }
 
+/// Typed Parquet cells are checked as text is (item 47): a Float64 NaN
+/// follows the spec's `nan` (here missing) and an infinity its `inf` (here
+/// the value), as the tokens `nan` and `inf` would; an integer column the
+/// writer stored as DECIMAL(18, 0) reads as `int`.
+#[test]
+fn typed_parquet_nan_inf_and_scale_zero_decimals_follow_the_spec() {
+    use arrow::array::{ArrayRef, Decimal128Array, Float64Array, StringArray};
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let n = Decimal128Array::from(vec![7_i128, 9, 11])
+        .with_precision_and_scale(18, 0)
+        .unwrap();
+    let batch = arrow::record_batch::RecordBatch::try_from_iter([
+        (
+            "k",
+            std::sync::Arc::new(StringArray::from(vec!["a", "b", "c"])) as ArrayRef,
+        ),
+        (
+            "f",
+            std::sync::Arc::new(Float64Array::from(vec![f64::NAN, f64::INFINITY, 1.5])) as ArrayRef,
+        ),
+        ("n", std::sync::Arc::new(n) as ArrayRef),
+    ])
+    .unwrap();
+    let path = tmp.path().join("typed.parquet");
+    let mut writer = parquet::arrow::ArrowWriter::try_new(
+        fs::File::create(&path).unwrap(),
+        batch.schema(),
+        None,
+    )
+    .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let spec = ParseSpec::from_json(&json!({
+        "spec": 1,
+        "format": "parquet",
+        "delimiter": null,
+        "header": null,
+        "nan": "missing",
+        "inf": "value",
+        "encoding": "utf-8",
+        "columns": [
+            {"name": "k", "type": "str", "missing": []},
+            {"name": "f", "type": "float64", "missing": []},
+            {"name": "n", "type": "int", "missing": []}
+        ],
+        "key": ["k"]
+    }))
+    .unwrap();
+    let table = parse(&path, &spec, &st).unwrap();
+    let rows = typed_rows(&table, &spec).unwrap();
+    assert_eq!(rows[0][1], TypedValue::Missing, "NaN under nan: missing");
+    assert_eq!(rows[1][1], TypedValue::Inf(true), "+inf under inf: value");
+    let ints: Vec<String> = rows.iter().map(|r| format!("{:?}", r[2])).collect();
+    assert_eq!(
+        rows.iter().map(|r| r[2].tag()).collect::<Vec<_>>(),
+        vec![tm_formats::typed_value::Tag::Int; 3],
+        "a DECIMAL(18, 0) column reads as int; got {ints:?}"
+    );
+}
+
 #[test]
 fn pdf_pages_image_panels_and_the_e3301_refusal() {
     let root = fixtures();

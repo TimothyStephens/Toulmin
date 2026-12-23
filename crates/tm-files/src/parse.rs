@@ -481,38 +481,52 @@ fn fraction_len(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, f)| f.len())
 }
 
+/// A NaN or an infinity as the spec's `nan` or `inf` says: missing, or the
+/// value itself.
+fn special_as(sp: TypedValue, spec: &ParseSpec) -> TypedValue {
+    let policy = if matches!(sp, TypedValue::Nan) {
+        spec.nan
+    } else {
+        spec.inf
+    };
+    match policy {
+        tm_formats::parse_spec::SpecialAs::Missing => TypedValue::Missing,
+        tm_formats::parse_spec::SpecialAs::Value => sp,
+    }
+}
+
 fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Result<TypedValue> {
     let t = column.ty;
     let text = match cell {
         Cell::Value(TypedValue::Missing) => return Ok(TypedValue::Missing),
+        // A typed Parquet cell: accept it when it fits the column's type.
         Cell::Value(v) => {
-            // A typed Parquet cell: accept it when it fits the column's type.
-            let ok = matches!(
-                (t, v),
+            return match (t, v) {
                 (SpecType::Int, TypedValue::Int(_))
-                    | (SpecType::Str, TypedValue::Str(_))
-                    | (SpecType::Bool, TypedValue::Bool(_))
-                    | (SpecType::Date, TypedValue::Date(_))
-                    | (SpecType::DateTime, TypedValue::DateTime(_))
-                    | (
-                        SpecType::Dec | SpecType::Float64,
-                        TypedValue::Int(_) | TypedValue::Dec(_)
-                    )
-                    | (SpecType::Float64, TypedValue::Nan | TypedValue::Inf(_))
-            );
-            if !ok {
-                return Err(e3102(
+                | (SpecType::Str, TypedValue::Str(_))
+                | (SpecType::Bool, TypedValue::Bool(_))
+                | (SpecType::Date, TypedValue::Date(_))
+                | (SpecType::DateTime, TypedValue::DateTime(_))
+                | (SpecType::Dec | SpecType::Float64, TypedValue::Dec(_)) => Ok(v.clone()),
+                (SpecType::Dec | SpecType::Float64, TypedValue::Int(n)) => {
+                    Ok(TypedValue::Dec(BigDecimal::from(n.clone())))
+                }
+                // Writers store integer columns as DECIMAL(p, 0), as this
+                // crate's own cache does: an integral decimal is an int.
+                (SpecType::Int, TypedValue::Dec(d)) if d.is_integer() => Ok(TypedValue::Int(
+                    d.with_scale(0).into_bigint_and_exponent().0,
+                )),
+                // Item 47: a typed cell is checked as its text is, so a
+                // NaN or an infinity follows the spec's `nan` or `inf`.
+                (SpecType::Float64, TypedValue::Nan | TypedValue::Inf(_)) => {
+                    Ok(special_as(v.clone(), spec))
+                }
+                _ => Err(e3102(
                     row,
                     &column.name,
                     format!("a {:?} value in a {} column", v.tag(), t.as_str()),
-                ));
-            }
-            return Ok(match (t, v) {
-                (SpecType::Dec | SpecType::Float64, TypedValue::Int(n)) => {
-                    TypedValue::Dec(BigDecimal::from(n.clone()))
-                }
-                _ => v.clone(),
-            });
+                )),
+            };
         }
         Cell::Text(s) => s.as_str(),
     };
@@ -531,15 +545,7 @@ fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Resu
                 ),
             ));
         }
-        let policy = if matches!(sp, TypedValue::Nan) {
-            spec.nan
-        } else {
-            spec.inf
-        };
-        return Ok(match policy {
-            tm_formats::parse_spec::SpecialAs::Missing => TypedValue::Missing,
-            tm_formats::parse_spec::SpecialAs::Value => sp,
-        });
+        return Ok(special_as(sp, spec));
     }
     if t == SpecType::Float64 {
         // Read as written, no trimming (11.7, ruling D11 of 2026-11-20).
