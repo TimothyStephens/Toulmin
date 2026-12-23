@@ -27,7 +27,10 @@ from typed_values import (
 )
 
 SPEC_TYPES = ("int", "dec", "str", "bool", "date", "datetime", "float64")
-SPEC_KEYS = {"spec", "format", "delimiter", "header", "columns", "key", "nan", "inf", "encoding"}
+# In 11.7's order, which is the order an absent member is reported in; a
+# set here would report a different one from run to run (string hashing is
+# randomized per process).
+SPEC_KEYS = ("spec", "format", "delimiter", "header", "columns", "key", "nan", "inf", "encoding")
 CELL_DEC_RE = re.compile(DEC_RE.pattern + r"([eE][+-]?[0-9]+)?")
 FLOAT_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 NAN_TOKENS = {"nan"}
@@ -59,6 +62,12 @@ def _schema_error(code, field, msg):
     return CheckError(code, msg, field)
 
 
+def _utf16(name):
+    """Sort key: canonical JSON's member order, by UTF-16 code units (11.1),
+    the order tm-formats reports the first unknown member in."""
+    return name.encode("utf-16-be")
+
+
 def check_spec(spec):
     """Validate a parse spec's shape (11.7): E3105 for a schema violation,
     E3103 for a key naming no column, E3104 for an encoding other than
@@ -68,10 +77,11 @@ def check_spec(spec):
     for k in SPEC_KEYS:
         if k not in spec:
             raise _schema_error("E3105", "/" + k, f"{k} is required")
-    for k in spec:
-        if k not in SPEC_KEYS:
-            raise _schema_error("E3105", "/" + k, "unknown member")
-    if spec["spec"] != 1:
+    extra = [k for k in spec if k not in SPEC_KEYS]
+    if extra:
+        raise _schema_error("E3105", "/" + min(extra, key=_utf16), "unknown member")
+    # `True == 1` in Python, so the type is checked first.
+    if not isinstance(spec["spec"], int) or isinstance(spec["spec"], bool) or spec["spec"] != 1:
         raise _schema_error("E3105", "/spec", "unknown spec version")
     fmt = spec["format"]
     if fmt not in ("csv", "tsv", "parquet"):
@@ -117,7 +127,7 @@ def check_spec(spec):
         else:
             extra = set(c) - {"name", "type", "missing"}
         if extra:
-            raise _schema_error("E3105", f"{f}/{sorted(extra)[0]}", "unknown member")
+            raise _schema_error("E3105", f"{f}/{min(extra, key=_utf16)}", "unknown member")
     key = spec["key"]
     if not isinstance(key, list) or not key:
         raise _schema_error("E3105", "/key", "key is a non-empty list")
@@ -163,7 +173,15 @@ def parse_cell(text, column, spec, where):
     if t == "dec":
         if not CELL_DEC_RE.fullmatch(text):
             raise fail(f"{text!r} is not a dec")
-        d = to_positional(Decimal(text))
+        d = Decimal(text)
+        # Bound the positional form before writing it out: `1e999999999`
+        # would otherwise be a billion zeros. Past 38 digits on either side
+        # of the point it cannot be a DECIMAL(38, s) cell, as in tm-files;
+        # zero is `0` before the point at any exponent.
+        _, digits, exp = d.as_tuple()
+        if -exp > 38 or (not d.is_zero() and len(digits) + exp > 38):
+            raise fail(f"{text!r} needs more than 38 digits")
+        d = to_positional(d)
         q, changed = quantize_exact(d, column["scale"])
         if changed:
             raise fail(f"{text!r} changes when written at scale {column['scale']}")
@@ -214,8 +232,13 @@ def read_table(data, spec):
         raise CheckError("E3102", f"file is not UTF-8: {e}", None) from None
     if text.startswith("﻿"):
         text = text[1:]
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=spec["delimiter"])
-    records = list(reader)
+    # strict: a field such as `"1"5` (text after a closing quote) is an
+    # error, as DuckDB's reader makes it, not the text `15`.
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=spec["delimiter"], strict=True)
+    try:
+        records = list(reader)
+    except csv.Error as e:
+        raise CheckError("E3102", f"line {reader.line_num}: {e}", None) from None
     columns = spec["columns"]
     names = [c["name"] for c in columns]
     if spec["header"]:
