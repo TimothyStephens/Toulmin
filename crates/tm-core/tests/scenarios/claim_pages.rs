@@ -3,7 +3,9 @@
 //! per step, the "other claims citing these rows" section, and one analysis
 //! tree node per cited version labeled with the registered input.
 
-use tm_core::ops::settings_set;
+use std::path::Path;
+
+use tm_core::ops::{report_add, settings_set};
 
 use crate::common::{Fx, has};
 
@@ -152,4 +154,43 @@ fn a_claim_page_at_three_rows_per_page_shows_the_cap_and_the_row_beyond_it() {
         "its table holds one cited, emphasized row numbered 5",
     );
     has(beyond, "G05", "the row is G05's");
+}
+
+/// Full review row 24 (owner ruling of 2026-12-23; 11.20): a report page
+/// reads every claim, so a span in a second report that cites C1, a claim
+/// added with the first report, links to C1's page and shows its two
+/// outcomes instead of "no verdict".
+#[test]
+fn a_span_citing_a_claim_of_another_report_shows_its_verdict_and_link() {
+    let mut fx = Fx::with_claims();
+    std::fs::write(
+        fx.repo.join("notes.md"),
+        "# Notes\n\n[G05 has the fifth highest fold change among significant genes]{.claim ref=C1}.\n",
+    )
+    .unwrap();
+    let added = report_add::add(&mut fx.core, &fx.cap, Path::new("notes.md")).unwrap();
+    assert_eq!(added.spans, 1, "the second report holds one span");
+    let out = fx.export("cross-report");
+    let name = format!("reports/{}.html", added.report);
+    let page = std::fs::read_to_string(out.join(&name)).unwrap();
+    has(
+        &page,
+        "<a href=\"../claims/C1.html\">C1</a>",
+        &format!("{name}: the span links to C1's page"),
+    );
+    has(
+        &page,
+        "<span class=\"verdict evidence holds\">holds</span>",
+        &format!("{name}: C1's evidence outcome"),
+    );
+    has(
+        &page,
+        "<span class=\"verdict assertion holds\">holds</span>",
+        &format!("{name}: C1's assertion outcome"),
+    );
+    assert!(
+        !page.contains("no verdict"),
+        "{name}: no span lacks its verdict; page opens: {}",
+        crate::common::excerpt(&page)
+    );
 }

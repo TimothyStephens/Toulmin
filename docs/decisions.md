@@ -3417,3 +3417,9 @@ Not restored: row 73 (`csv.reader(strict=True)`, so `"1"5` is E3102). The refusa
 
 **Why.** The owner's rulings of 2026-12-23 on the decision list (options A for rows 13, 37, 48, 80 and 88; "as recommended" for the reference rows, which made row 73 wait for the DuckDB 2.0 check). Rows 24, 27 and 15 are separate entries.
 
+
+## 2026-12-23 full review row 24: a report page reads every claim, so a span citing another report's claim shows its verdict (owner)
+
+**What.** 11.20 first: `reports/T<n>.html` reads `reports.spans` and `claims.list` unfiltered, where it read `claims.list` filtered to the report. `view::pages::report` passes the default filter. A span in one report that cites a claim added with another report now links to that claim's page and shows its evidence and assertion outcomes and flags; before, it showed "no verdict" and no link, though its drift state was right. The page's `tm-data` entry for `claims.list` is the unfiltered list, the same JSON `tm claim list --json` gives, so the G9 parity test still applies.
+
+**Why.** Full review of b64633c, row 24; the owner chose this option (2026-12-23). Rejected: a `refs` filter on `claims.list` with a `--ref` flag on the CLI, which keeps pages compact but adds a query parameter and a flag; a link without a verdict, which leaves 11.20's "beside each span, that claim's evidence outcome…" unmet for those spans; and refusing cross-report citation, which changes what a span may cite. Cost: every report page embeds the whole claim list, small at gate A sizes.

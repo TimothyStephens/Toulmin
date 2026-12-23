@@ -1083,10 +1083,10 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
         params: json!({"report": report.to_string()}),
         result: Ok(spans_json.clone()),
     });
-    let filter = ClaimFilter {
-        report: Some(report),
-        ..ClaimFilter::default()
-    };
+    // Every claim, not only this report's: a span may cite a claim added
+    // with another report, and shows its verdict and link all the same
+    // (11.20; owner ruling of 2026-12-23 on full review row 24).
+    let filter = ClaimFilter::default();
     let claims_json = claims::claims_list_json(core, &filter)?;
     calls.push(Call {
         query: "claims.list",
