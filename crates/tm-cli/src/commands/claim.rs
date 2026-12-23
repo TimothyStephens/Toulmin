@@ -129,7 +129,9 @@ fn add_confirming(
     match outcome {
         claim_add::Outcome::Added(a) => {
             warn_disk_differs(&a.check);
-            let unavailable = unavailable_reason(core, a.check.event.body())?;
+            // The claim is on the chain: a failure from here on says so.
+            let unavailable = unavailable_reason(core, a.check.event.body())
+                .map_err(|e| e.after_commit(&claim_add::recorded(a.claim_ref, &a.event)))?;
             added(core, &a, unavailable.as_deref())
         }
         claim_add::Outcome::NeedsConfirmation {
@@ -227,7 +229,12 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::Check { r#ref: claim_ref } => {
             let r = claim_check::recheck(&mut core, cap, claim_ref)?;
             let body = r.checked.event.body();
-            let unavailable = unavailable_reason(&mut core, body)?;
+            let unavailable = unavailable_reason(&mut core, body).map_err(|e| {
+                e.after_commit(&format!(
+                    "{claim_ref}'s check was recorded (event {})",
+                    r.event
+                ))
+            })?;
             let mut text = format!("{claim_ref} checked again ({})\n", r.event);
             text.push_str(&verdict_text(body, unavailable.as_deref()));
             owner_done(
@@ -279,7 +286,9 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
             };
             warn_disk_differs(&u.check);
             let body = u.check.event.body();
-            let unavailable = unavailable_reason(&mut core, body)?;
+            let unavailable = unavailable_reason(&mut core, body).map_err(|e| {
+                e.after_commit(&format!("{claim_ref} was revised (event {})", u.revised))
+            })?;
             let mut text = format!("{claim_ref} revised: sentence is now {:?}\n", u.sentence);
             for k in &u.kept {
                 let _ = writeln!(

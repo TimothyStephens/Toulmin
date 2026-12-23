@@ -5,7 +5,7 @@ use tm_claims::claim::retracted_event;
 use tm_formats::id::{ClaimRef, EventId};
 use tm_owner_cap::OwnerCap;
 
-use crate::ops::report_check::rescan;
+use crate::ops::report_check::{preflight, rescan};
 use crate::ops::{Core, owner};
 use crate::read::claims::claim_row;
 use crate::{Code, Error, Result};
@@ -33,8 +33,11 @@ pub fn retract(
     }
     let ev = retracted_event(claim_ref, reason)?;
     let mut locked = core.lock(cap)?;
+    preflight(locked.core, None)?;
     let committed = locked.commit(&owner(cap), &[ev])?;
-    rescan(locked.core)?;
-    locked.release()?;
-    Ok(committed.own()[0].clone())
+    let event = committed.own()[0].clone();
+    let done = format!("{claim_ref} was retracted (event {event})");
+    rescan(locked.core).map_err(|e| e.after_commit(&done))?;
+    locked.release().map_err(|e| e.after_commit(&done))?;
+    Ok(event)
 }

@@ -117,6 +117,30 @@ impl Error {
         }
     }
 
+    /// This error as reported after a command's events are on the chain:
+    /// its message names what was recorded and says not to run the command
+    /// again, so a failure after the commit is not taken for a refusal and
+    /// retried into a second claim (full review row 27). A catalog error
+    /// keeps its code and field; an I/O error its path and kind; an index,
+    /// engine or render error is returned unchanged (those come only from
+    /// the index or a template, after the record is safe).
+    #[must_use]
+    pub fn after_commit(self, done: &str) -> Error {
+        let note = |message: &str| format!("{done}; then: {message}; do not run the command again");
+        if let Some(f) = self.as_format() {
+            let mut f = f.clone();
+            f.message = note(&f.message);
+            return Error::Format(f);
+        }
+        match self {
+            Error::Io { path, source } => Error::Io {
+                source: std::io::Error::new(source.kind(), note(&source.to_string())),
+                path,
+            },
+            other => other,
+        }
+    }
+
     /// The catalog error itself, when this is one at any depth.
     #[must_use]
     pub fn as_format(&self) -> Option<&FormatError> {
@@ -216,4 +240,33 @@ pub(crate) fn read_text(path: &Path) -> Result<String> {
 #[must_use]
 pub fn now_at() -> String {
     tm_record::now_at()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Full review row 27: an error after a commit names what was recorded
+    /// and keeps its code and field, or its path.
+    #[test]
+    fn an_error_after_a_commit_names_what_was_recorded() {
+        let e = Error::at(Code::E6004, "/x", "bad").after_commit("C5 was recorded (event e)");
+        assert_eq!(e.catalog_code(), Some(Code::E6004));
+        let f = e.as_format().unwrap();
+        assert_eq!(f.field.as_deref(), Some("/x"));
+        assert_eq!(
+            f.message,
+            "C5 was recorded (event e); then: bad; do not run the command again"
+        );
+        let io = Error::io(
+            "report.md",
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8"),
+        )
+        .after_commit("C5 was recorded (event e)");
+        let text = io.to_string();
+        assert!(
+            text.starts_with("report.md: C5 was recorded (event e); then: not UTF-8"),
+            "{text}"
+        );
+    }
 }

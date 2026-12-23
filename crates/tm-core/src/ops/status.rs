@@ -14,7 +14,7 @@ use tm_owner_cap::OwnerCap;
 
 use crate::ops::file_register::candidate;
 use crate::ops::read_in::ReadIn;
-use crate::ops::report_check::rescan;
+use crate::ops::report_check::{preflight, rescan};
 use crate::ops::{
     Core, FileRow, Locked, files, kept_bytes, latest_version, owner, parse_pinned, read_version,
     spec_on_chain,
@@ -264,18 +264,31 @@ pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Res
             }
         }
     }
+    // Every report must scan before the file events are recorded (full
+    // review row 27): the rescan below runs after the commit.
+    preflight(locked.core, None)?;
     let committed = locked.commit(&owner(cap), &events)?;
+    let done = format!("{} event(s) were recorded", committed.ids.len());
+    let after = |e: Error| {
+        if committed.ids.is_empty() {
+            e
+        } else {
+            e.after_commit(&done)
+        }
+    };
     let at = locked.core.at.clone();
-    {
+    let cached: Result<()> = (|| {
         let mut tx = locked.core.tx()?;
         for (path, snapshot, fp) in &cache_writes {
             stat_cache::put(&mut tx, path, *snapshot, fp.as_ref(), &at)?;
         }
         tx.commit()?;
-    }
-    let spans = rescan(locked.core)?.len();
-    let flags = compute(locked.core)?;
-    locked.release()?;
+        Ok(())
+    })();
+    cached.map_err(after)?;
+    let spans = rescan(locked.core).map_err(after)?.len();
+    let flags = compute(locked.core).map_err(after)?;
+    locked.release().map_err(after)?;
     Ok(Status {
         read_in,
         scan,

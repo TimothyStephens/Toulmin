@@ -1636,6 +1636,49 @@ fn json_with_stdin(p: &Project, args: &[&str], stdin: &str) -> (i32, Value) {
     (out.status.code().unwrap_or(-1), v)
 }
 
+/// Full review row 27 (owner ruling of 2026-12-23): a registered report
+/// that does not read (a byte that is not UTF-8) refuses `tm claim add`
+/// before anything is recorded, where the add used to record the claim and
+/// then fail its rescan, so a retry wrote a second claim. With the report
+/// readable again the add goes through, as C11.
+#[test]
+fn an_unreadable_report_refuses_claim_add_before_anything_is_recorded() {
+    let p = Project::fixture();
+    let report = p.repo.join("report.md");
+    let good = std::fs::read(&report).unwrap();
+    let mut bad = good.clone();
+    bad.extend_from_slice(b"\nA line with a stray byte: \xff\n");
+    std::fs::write(&report, &bad).unwrap();
+    let before = head_position(&p);
+    let args = [
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Six samples were sequenced",
+        "--cited",
+        "F2@v1",
+        "--kind",
+        "qualitative",
+    ];
+    let out = p.tm().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("report.md"),
+        "the refusal names the report; got {stderr}"
+    );
+    assert_eq!(head_position(&p), before, "nothing was appended");
+    assert_eq!(p.json(&["claim", "list"]).as_array().unwrap().len(), 10);
+    std::fs::write(&report, &good).unwrap();
+    let added = p.json(&args);
+    assert_eq!(
+        added["ref"], "C11",
+        "the refused add allocated no ref; got {added}"
+    );
+}
+
 /// Full review row 17: `tm file keep` above `keep.warn_mib` asks; an
 /// empty standard input or `n` keeps nothing and says so (exit 0, `tm
 /// file keep`'s own decline has no code), `y` keeps the bytes.

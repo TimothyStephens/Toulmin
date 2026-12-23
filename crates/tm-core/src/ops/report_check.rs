@@ -77,6 +77,32 @@ fn rows_of(report: ReportHandle, spans: &[tm_claims::Span]) -> Vec<SpanRow> {
     out
 }
 
+/// Scan every registered report, and `also` (a repository-relative path
+/// about to be registered), without writing anything: the check a command
+/// makes before its commit, so a report that does not read refuses the
+/// command with nothing recorded, instead of failing the rescan after the
+/// commit (full review row 27). A missing report file is skipped, as the
+/// rescan skips it.
+///
+/// # Errors
+/// `Error::Index`; `Error::Io` for a report file that exists but does not
+/// read.
+pub fn preflight(core: &mut Core, also: Option<&str>) -> Result<()> {
+    let list = {
+        let mut tx = core.tx()?;
+        let r = reports(&mut tx)?;
+        tx.rollback()?;
+        r
+    };
+    let paths = list.iter().map(|r| r.path.as_str()).chain(also);
+    for rel in paths {
+        if core.project.abs(rel).is_file() {
+            spans_of_report(core, rel)?;
+        }
+    }
+    Ok(())
+}
+
 /// Rescan every registered report and rewrite `spans` (11.17). A report
 /// whose file is missing keeps no rows. Returns every span.
 ///

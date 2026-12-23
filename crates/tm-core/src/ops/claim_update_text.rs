@@ -134,6 +134,9 @@ pub fn update_text(
     };
     let revised = revised_event(claim_ref, &next)?;
     let mut locked = core.lock(cap)?;
+    // Every report must scan before anything is checked, kept or recorded
+    // (full review row 27): the rescan after the commit reads them all.
+    crate::ops::report_check::preflight(locked.core, None)?;
     let actor = owner(cap);
     let ids = locked.preview_ids(&actor, std::slice::from_ref(&revised))?;
     let limit = locked.core.settings.rows_per_page();
@@ -144,6 +147,7 @@ pub fn update_text(
     events.extend(kept_now.iter().map(|(_, _, ev)| ev.clone()));
     let committed = locked.commit(&actor, &events)?;
     let own = committed.own();
+    let done = format!("{claim_ref} was revised (event {})", own[0]);
     let kept = kept_now
         .iter()
         .enumerate()
@@ -153,8 +157,8 @@ pub fn update_text(
             event: own[2 + i].clone(),
         })
         .collect();
-    rescan(locked.core)?;
-    locked.release()?;
+    rescan(locked.core).map_err(|e| e.after_commit(&done))?;
+    locked.release().map_err(|e| e.after_commit(&done))?;
     Ok(Outcome::Updated(Box::new(Updated {
         sentence: next.sentence,
         revised: own[0].clone(),

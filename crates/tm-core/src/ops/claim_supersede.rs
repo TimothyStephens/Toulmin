@@ -53,6 +53,11 @@ pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) ->
         keeps,
         |new| Ok(vec![superseded_event(old, new)?]),
     )?;
-    locked.release()?;
+    locked.release().map_err(|e| {
+        e.after_commit(&crate::ops::claim_add::recorded(
+            added.claim_ref,
+            &added.event,
+        ))
+    })?;
     Ok(Outcome::Added(Box::new(added)))
 }

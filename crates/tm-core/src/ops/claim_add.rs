@@ -466,6 +466,9 @@ pub fn add_locked(
     keeps: Vec<PlannedKeep>,
     extra: impl FnOnce(ClaimRef) -> Result<Vec<KnownEvent>>,
 ) -> Result<Added> {
+    // Every report must scan before anything is checked, kept or recorded
+    // (full review row 27): the rescan after the commit reads them all.
+    super::report_check::preflight(locked.core, None)?;
     let claim_ref = allocate(locked)?;
     if let Some(e) = expected
         && e != claim_ref
@@ -501,6 +504,7 @@ pub fn add_locked(
     events.extend(extra(claim_ref)?);
     let committed = locked.commit(&actor, &events)?;
     let own = committed.own();
+    let done = recorded(claim_ref, &own[0]);
     let kept = kept_now
         .iter()
         .enumerate()
@@ -510,11 +514,12 @@ pub fn add_locked(
             event: own[2 + i].clone(),
         })
         .collect();
-    let spans = rescan(locked.core)?
+    let spans = rescan(locked.core)
+        .map_err(|e| e.after_commit(&done))?
         .iter()
         .filter(|s| s.claim_ref == claim_ref)
         .count();
-    let flags = flags_of_claim(locked.core, claim_ref)?;
+    let flags = flags_of_claim(locked.core, claim_ref).map_err(|e| e.after_commit(&done))?;
     Ok(Added {
         claim_ref,
         event: own[0].clone(),
@@ -552,6 +557,15 @@ pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Outcome> {
         keeps,
         |_| Ok(Vec::new()),
     )?;
-    locked.release()?;
+    locked
+        .release()
+        .map_err(|e| e.after_commit(&recorded(added.claim_ref, &added.event)))?;
     Ok(Outcome::Added(Box::new(added)))
+}
+
+/// What a claim add or supersede recorded, for [`crate::Error::after_commit`]
+/// on an error that follows its commit.
+#[must_use]
+pub fn recorded(claim_ref: ClaimRef, event: &EventId) -> String {
+    format!("{claim_ref} was recorded (event {event})")
 }

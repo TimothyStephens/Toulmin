@@ -10,7 +10,7 @@ use tm_formats::events::{EventType, KnownEvent};
 use tm_formats::id::ReportHandle;
 use tm_owner_cap::OwnerCap;
 
-use crate::ops::report_check::rescan;
+use crate::ops::report_check::{preflight, rescan};
 use crate::ops::{Core, next_report_handle, owner, reports};
 use crate::{Code, Error, Result};
 
@@ -75,14 +75,20 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
             EventType::ReportRegistered,
             &json!({"report": h.to_string(), "path": rel}),
         )?;
+        // The new report and every registered one must scan before the
+        // event is recorded (full review row 27).
+        preflight(locked.core, Some(&rel))?;
         locked.commit(&owner(cap), &[ev])?;
         (h, true)
     };
-    let spans = rescan(locked.core)?
+    let done = format!("{rel} was registered as {handle}");
+    let after = |e: Error| if registered { e.after_commit(&done) } else { e };
+    let spans = rescan(locked.core)
+        .map_err(after)?
         .iter()
         .filter(|s| s.report == handle)
         .count();
-    locked.release()?;
+    locked.release().map_err(after)?;
     Ok(ReportAdded {
         report: handle,
         path: rel,
