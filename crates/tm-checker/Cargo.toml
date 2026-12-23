@@ -10,7 +10,6 @@ publish.workspace = true
 arrow.workspace = true
 bigdecimal.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tm-duckdb.workspace = true
 tm-formats.workspace = true
 
