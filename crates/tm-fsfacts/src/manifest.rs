@@ -221,12 +221,14 @@ fn walk(
         // A link to a regular file is an entry under the link's path with
         // the target's facts; a link to a directory is not walked, so a
         // cycle cannot occur; a dangling link, sockets, pipes, and devices
-        // are not entries (item 28).
+        // are not entries (item 28). A link that resolves to nothing is
+        // dangling whatever the reason: a missing target, a loop of links,
+        // a path through a regular file, or a name too long.
         let ft = entry.file_type().map_err(|e| Error::io(&full, e))?;
         let (is_dir, is_file) = if ft.is_symlink() {
             match std::fs::metadata(&full) {
                 Ok(md) => (false, md.is_file()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, false),
+                Err(e) if resolves_to_nothing(&e) => (false, false),
                 Err(e) => return Err(Error::io(&full, e)),
             }
         } else {
@@ -241,6 +243,18 @@ fn walk(
         }
     }
     Ok(())
+}
+
+/// True when a link's target cannot be reached: missing, a loop of links
+/// (`ELOOP`, matched by number since `ErrorKind::FilesystemLoop` is not
+/// stable), a path through a regular file, or a name too long.
+fn resolves_to_nothing(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::InvalidFilename
+    ) || e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
 }
 
 /// A parsed exclude list.

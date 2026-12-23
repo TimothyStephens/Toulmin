@@ -267,6 +267,29 @@ fn links_to_files_are_entries_links_to_directories_and_dangling_links_are_not() 
     assert_eq!(p.entries[0].fingerprint, target.fingerprint);
 }
 
+/// Item 28: a link that resolves to nothing for any reason (a link to
+/// itself, a loop of links, a path through a regular file), a FIFO, and a
+/// socket are not entries, and none of them stops the walk.
+#[test]
+fn unresolvable_links_pipes_and_sockets_are_not_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("top.txt"), b"top");
+    std::os::unix::fs::symlink("self", root.join("self")).unwrap();
+    std::os::unix::fs::symlink("loop_b", root.join("loop_a")).unwrap();
+    std::os::unix::fs::symlink("loop_a", root.join("loop_b")).unwrap();
+    std::os::unix::fs::symlink("top.txt/sub", root.join("through_a_file")).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(root.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo");
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+    let m = Manifest::build(root, &[], &HashSettings::default()).unwrap();
+    let paths: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["top.txt"]);
+}
+
 #[test]
 fn non_utf8_entry_is_e3003() {
     use std::os::unix::ffi::OsStrExt;
