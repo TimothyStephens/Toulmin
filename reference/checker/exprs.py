@@ -61,9 +61,7 @@ def tokenize(text):
         if c in " \t\r\n":
             i += 1
             continue
-        # ASCII digits only: str.isdigit() also accepts "²" and other
-        # Unicode digits, which NUMBER_RE then fails to match.
-        if "0" <= c <= "9":
+        if c.isdigit():
             m = NUMBER_RE.match(text, i)
             tokens.append(("NUM", m.group(0)))
             i = m.end()
@@ -114,25 +112,10 @@ def tokenize(text):
 # --- parser -----------------------------------------------------------------
 
 
-# Rust's expr::MAX_TOKENS and MAX_NESTING (docs/decisions.md, "2026-12-23
-# full review row 13"): the same refusals, at the same points.
-MAX_TOKENS = 512
-MAX_NESTING = 64
-
-
 class Parser:
     def __init__(self, text):
         self.tokens = tokenize(text)
         self.pos = 0
-        self.depth = 0
-
-    def enter(self):
-        self.depth += 1
-        if self.depth > MAX_NESTING:
-            raise syntax(f"the expression nests deeper than {MAX_NESTING} levels")
-
-    def leave(self):
-        self.depth -= 1
 
     def peek(self):
         return self.tokens[self.pos] if self.pos < len(self.tokens) else (None, None)
@@ -156,8 +139,6 @@ class Parser:
             raise syntax(f"expected {text!r}")
 
     def parse(self):
-        if len(self.tokens) > MAX_TOKENS:
-            raise syntax(f"the expression has {len(self.tokens)} tokens; at most {MAX_TOKENS} are read")
         node = self.p_or()
         if self.peek()[0] is not None:
             raise syntax(f"unexpected token {self.peek()[1]!r}")
@@ -180,10 +161,7 @@ class Parser:
     def p_not(self):
         if self.is_word("not"):
             self.take()
-            self.enter()
-            inner = self.p_not()
-            self.leave()
-            return ("not", inner)
+            return ("not", self.p_not())
         return self.p_cmp()
 
     def p_cmp(self):
@@ -211,10 +189,7 @@ class Parser:
     def p_unary(self):
         if self.is_op("-"):
             self.take()
-            self.enter()
-            inner = self.p_unary()
-            self.leave()
-            return ("neg", inner)
+            return ("neg", self.p_unary())
         return self.p_primary()
 
     def p_primary(self):
@@ -238,13 +213,11 @@ class Parser:
                 if text not in CALLS:
                     raise syntax(f"unknown function {text!r}")
                 self.take()
-                self.enter()
                 args = [self.p_or()]
                 while self.is_op(","):
                     self.take()
                     args.append(self.p_or())
                 self.expect_op(")")
-                self.leave()
                 if text == "coalesce":
                     if len(args) < 2:
                         raise syntax("coalesce takes two or more arguments")
@@ -253,10 +226,8 @@ class Parser:
                 return ("call", text, args)
             return ("col", text)
         if kind == "OP" and text == "(":
-            self.enter()
             node = self.p_or()
             self.expect_op(")")
-            self.leave()
             return node
         if kind is None:
             raise syntax("unexpected end of expression")

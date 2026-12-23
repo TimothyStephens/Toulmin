@@ -65,9 +65,7 @@ def validate_shape(a):
     if "kind" not in a:
         raise _absent("/kind")
     kind = a["kind"]
-    if not isinstance(kind, str):
-        raise _wrong("/kind", "kind is a string")
-    if kind not in FIELDS:
+    if not isinstance(kind, str) or kind not in FIELDS:
         raise _not_allowed("/kind", f"unknown kind {kind!r}")
     fields = FIELDS[kind]
     for key in fields:
@@ -89,9 +87,7 @@ def validate_shape(a):
             out[side] = _side(a[side], "/" + side)
     if "op" in fields:
         op = a["op"]
-        if not isinstance(op, str):
-            raise _wrong("/op", "op is a string")
-        if op not in OPS:
+        if not isinstance(op, str) or op not in OPS:
             raise _not_allowed("/op", f"unknown op {op!r}")
         if kind == "compare_rows" and op == "between":
             raise _not_allowed("/op", "compare_rows does not take between")

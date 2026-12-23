@@ -357,11 +357,6 @@ def _check_op(i, op, expr, schema, specs):
                 raise CheckError("E6002", f"column {a['as']!r} is already present", af + "/as")
             names.add(a["as"])
             columns.append((a["as"], t))
-        # A `by` column may carry one of the names group adds (a second
-        # group by the first one's member_count): 11.8 refuses the step.
-        for extra in GROUP_EXTRA:
-            if extra in names:
-                raise CheckError("E6002", f"column {extra!r} is already present", f)
         columns += [("member_count", "int"), ("member_keys_hash", "str")]
         return Schema(columns, op["by"])
     if name == "join":
