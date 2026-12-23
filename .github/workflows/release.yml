@@ -1,7 +1,8 @@
 # Item 7 (G12). On a version tag: the static musl `tm` binary and the glibc
 # 2.17 fallback, each with a sha256 checksum, attached to a GitHub release.
-# `tm-agent` and `tm-bridge` are added by gate B.
-# Until crates/tm-cli exists (P8) the workflow stops with a notice.
+# `tm-agent` and `tm-bridge` are added by gate B. Run by hand
+# (workflow_dispatch) it builds and checks both binaries and uploads them
+# as artifacts, and publishes nothing: a release needs a tag.
 
 name: release
 
@@ -21,20 +22,7 @@ env:
   CARGO_ZIGBUILD_VERSION: 0.24.1
 
 jobs:
-  gate:
-    runs-on: ubuntu-24.04
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: check
-        run: |
-          if [ -d crates/tm-cli ]; then echo "ready=yes" >> "$GITHUB_OUTPUT"
-          else echo "::notice::no release before P8: crates/tm-cli does not exist"; echo "ready=no" >> "$GITHUB_OUTPUT"; fi
-
   musl:
-    needs: gate
-    if: needs.gate.outputs.ready == 'yes'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -64,8 +52,6 @@ jobs:
           path: dist/
 
   glibc217:
-    needs: gate
-    if: needs.gate.outputs.ready == 'yes'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -93,6 +79,7 @@ jobs:
 
   publish:
     needs: [musl, glibc217]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
