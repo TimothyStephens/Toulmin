@@ -200,6 +200,27 @@ fn walk(
     for entry in rd {
         let entry = entry.map_err(|e| Error::io(dir, e))?;
         let full = entry.path();
+        // A link to a regular file is an entry under the link's path with
+        // the target's facts; a link to a directory is not walked, so a
+        // cycle cannot occur; a dangling link, sockets, pipes, and devices
+        // are not entries (item 28). A link that resolves to nothing is
+        // dangling whatever the reason: a missing target, a loop of links,
+        // a path through a regular file, or a name too long.
+        let ft = entry.file_type().map_err(|e| Error::io(&full, e))?;
+        let (is_dir, is_file) = if ft.is_symlink() {
+            match std::fs::metadata(&full) {
+                Ok(md) => (false, md.is_file()),
+                Err(e) if resolves_to_nothing(&e) => (false, false),
+                Err(e) => return Err(Error::io(&full, e)),
+            }
+        } else {
+            (ft.is_dir(), ft.is_file())
+        };
+        // The type comes first: what is not an entry is skipped before its
+        // name is read, so a socket with a non-UTF-8 name is not E3003.
+        if !is_dir && !is_file {
+            continue;
+        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             return Err(FormatError::new(
@@ -223,27 +244,11 @@ fn walk(
             }
             None => name.clone(),
         };
-        // A link to a regular file is an entry under the link's path with
-        // the target's facts; a link to a directory is not walked, so a
-        // cycle cannot occur; a dangling link, sockets, pipes, and devices
-        // are not entries (item 28). A link that resolves to nothing is
-        // dangling whatever the reason: a missing target, a loop of links,
-        // a path through a regular file, or a name too long.
-        let ft = entry.file_type().map_err(|e| Error::io(&full, e))?;
-        let (is_dir, is_file) = if ft.is_symlink() {
-            match std::fs::metadata(&full) {
-                Ok(md) => (false, md.is_file()),
-                Err(e) if resolves_to_nothing(&e) => (false, false),
-                Err(e) => return Err(Error::io(&full, e)),
-            }
-        } else {
-            (ft.is_dir(), ft.is_file())
-        };
         if is_dir {
             if !excludes.excluded_dir(&rel) {
                 walk(root, &full, excludes, out)?;
             }
-        } else if is_file && !excludes.excluded_file(&rel) {
+        } else if !excludes.excluded_file(&rel) {
             out.push((rel, full));
         }
     }

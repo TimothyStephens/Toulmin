@@ -302,3 +302,19 @@ fn non_utf8_entry_is_e3003() {
         other @ tm_fsfacts::Error::Io { .. } => panic!("{other}"),
     }
 }
+
+/// What is not an entry is skipped before its name is read: a socket and
+/// a dangling link with non-UTF-8 names do not stop the walk (item 28).
+#[test]
+fn a_non_entry_with_a_non_utf8_name_is_skipped() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("top.txt"), b"top");
+    let name = |b: &[u8]| root.join(std::ffi::OsStr::from_bytes(b));
+    let _socket = std::os::unix::net::UnixListener::bind(name(b"sock\xff")).unwrap();
+    std::os::unix::fs::symlink("missing", name(b"link\xfe")).unwrap();
+    let m = Manifest::build(root, &[], &HashSettings::default()).unwrap();
+    let paths: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["top.txt"]);
+}
