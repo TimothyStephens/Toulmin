@@ -204,6 +204,9 @@ pub fn statement(
             );
         }
         Op::Take { n } => {
+            // DuckDB's LIMIT is a BIGINT; past it, take n means every row
+            // (11.8: fewer rows than n gives them all), not an engine error.
+            let n = (*n).min(i64::MAX.unsigned_abs());
             let _ = write!(
                 sql,
                 "SELECT {} FROM {from} ORDER BY {} LIMIT {n}",
@@ -408,6 +411,25 @@ mod tests {
             "looked for two header lines, then the SELECT; got {:?}",
             st.sql
         );
+    }
+
+    /// Full review row 82: a `take` past `DuckDB`'s `BIGINT` is every row, so
+    /// its LIMIT is clamped to `i64::MAX` instead of failing as E5001.
+    #[test]
+    fn a_take_past_bigint_limits_at_i64_max() {
+        let t = one_column();
+        for n in [u64::MAX, 1 << 63] {
+            let st = statement(&Op::Take { n }, "step0", &t, None)
+                .unwrap_or_else(|| panic!("take is a SQL step"));
+            assert!(
+                st.sql.ends_with(&format!("LIMIT {}", i64::MAX)),
+                "{}",
+                st.sql
+            );
+        }
+        let st = statement(&Op::Take { n: 3 }, "step0", &t, None)
+            .unwrap_or_else(|| panic!("take is a SQL step"));
+        assert!(st.sql.ends_with("LIMIT 3"), "{}", st.sql);
     }
 
     /// 11.10: the spelling `DuckDB` accepts, and that it orders by bytes;
