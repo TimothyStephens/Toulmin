@@ -11,6 +11,8 @@ use tm_core::audit::{self, Args};
 use tm_core::ops::{claim_check, version_by_handle};
 use tm_core::read::claims::bytes_unavailable_reason;
 use tm_core::read::files::files_show;
+use tm_core::{Core, Dirs};
+use tm_formats::envelope::SourceKind;
 
 use crate::common::Fx;
 
@@ -105,11 +107,17 @@ fn two_audits_after_the_adds_are_clean_and_the_kept_objects_are_re_hashed() {
     );
 }
 
+/// The second audit runs in a Core opened afresh a second later, as a
+/// second `tm audit` would (`open_unsynced`): nothing it reports comes
+/// from the first Core's memory, and its `at` is its own.
 #[test]
 fn two_audits_on_an_untouched_project_differ_only_in_at() {
     let mut fx = Fx::with_claims();
     let first = audit::audit(&mut fx.core, &fx.cap, &Args::default()).expect("first audit");
-    let second = audit::audit(&mut fx.core, &fx.cap, &Args::default()).expect("second audit");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut core = Core::open_unsynced(&fx.repo, Dirs::under(fx.tmp.path()), SourceKind::Cli)
+        .expect("a second open of the project");
+    let second = audit::audit(&mut core, &fx.cap, &Args::default()).expect("second audit");
     for (name, r) in [("first", &first), ("second", &second)] {
         assert_eq!(
             r.counts.mismatches, 0,
@@ -150,8 +158,8 @@ fn two_audits_on_an_untouched_project_differ_only_in_at() {
     let mut b = second.json.clone();
     let (at1, at2) = (a["at"].as_str().unwrap(), b["at"].as_str().unwrap());
     assert!(
-        at1.ends_with('Z') && at2.ends_with('Z') && at2 >= at1,
-        "looked for two RFC 3339 UTC times, the second not before the first; got {at1} then {at2}"
+        at1.ends_with('Z') && at2.ends_with('Z') && at2 > at1,
+        "looked for two RFC 3339 UTC times, the second after the first; got {at1} then {at2}"
     );
     a["at"] = serde_json::Value::Null;
     b["at"] = serde_json::Value::Null;
