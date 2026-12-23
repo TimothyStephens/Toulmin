@@ -1161,6 +1161,124 @@ fn typed_parquet_nan_inf_and_scale_zero_decimals_follow_the_spec() {
     );
 }
 
+/// Full review row 9: a Parquet table of every typed column item 47 reads
+/// (Int64, Boolean, Date32, a UTC microsecond timestamp, Utf8), each with
+/// a null, reads as the spec's types, a null as `missing`.
+#[test]
+fn typed_parquet_columns_of_every_type_read_with_nulls_as_missing() {
+    use arrow::array::{
+        ArrayRef, BooleanArray, Date32Array, Int64Array, StringArray, TimestampMicrosecondArray,
+    };
+    use tm_formats::typed_value::{Date, DateTime};
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let col = |a: ArrayRef| a;
+    let batch = arrow::record_batch::RecordBatch::try_from_iter([
+        (
+            "k",
+            col(std::sync::Arc::new(StringArray::from(vec!["a", "b", "c"]))),
+        ),
+        (
+            "i",
+            col(std::sync::Arc::new(Int64Array::from(vec![
+                Some(-7),
+                None,
+                Some(9),
+            ]))),
+        ),
+        (
+            "b",
+            col(std::sync::Arc::new(BooleanArray::from(vec![
+                Some(true),
+                Some(false),
+                None,
+            ]))),
+        ),
+        (
+            "d",
+            col(std::sync::Arc::new(Date32Array::from(vec![
+                Some(0),
+                None,
+                Some(19_700),
+            ]))),
+        ),
+        (
+            "t",
+            col(std::sync::Arc::new(
+                TimestampMicrosecondArray::from(vec![None, Some(1_500_000), Some(0)])
+                    .with_timezone("UTC"),
+            )),
+        ),
+        (
+            "s",
+            col(std::sync::Arc::new(StringArray::from(vec![
+                Some("x"),
+                Some(""),
+                None,
+            ]))),
+        ),
+    ])
+    .unwrap();
+    let path = tmp.path().join("all.parquet");
+    let mut writer = parquet::arrow::ArrowWriter::try_new(
+        fs::File::create(&path).unwrap(),
+        batch.schema(),
+        None,
+    )
+    .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let spec = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "parquet", "delimiter": null, "header": null,
+        "nan": "missing", "inf": "missing", "encoding": "utf-8",
+        "columns": [
+            {"name": "k", "type": "str", "missing": []},
+            {"name": "i", "type": "int", "missing": []},
+            {"name": "b", "type": "bool", "missing": []},
+            {"name": "d", "type": "date", "missing": []},
+            {"name": "t", "type": "datetime", "missing": []},
+            {"name": "s", "type": "str", "missing": []}
+        ],
+        "key": ["k"]
+    }))
+    .unwrap();
+    let rows = typed_rows(&parse(&path, &spec, &st).unwrap(), &spec).unwrap();
+    let int = |n: i64| TypedValue::Int(n.into());
+    let date = |days: i64| TypedValue::Date(Date::from_days(days).unwrap());
+    let instant = |nanos: i64| TypedValue::DateTime(DateTime::from_epoch_nanos(nanos).unwrap());
+    let text = |t: &str| TypedValue::Str(t.to_owned());
+    let missing = TypedValue::Missing;
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                text("a"),
+                int(-7),
+                TypedValue::Bool(true),
+                date(0),
+                missing.clone(),
+                text("x")
+            ],
+            vec![
+                text("b"),
+                missing.clone(),
+                TypedValue::Bool(false),
+                missing.clone(),
+                instant(1_500_000_000),
+                text("")
+            ],
+            vec![
+                text("c"),
+                int(9),
+                missing.clone(),
+                date(19_700),
+                instant(0),
+                missing
+            ],
+        ]
+    );
+}
+
 #[test]
 fn pdf_pages_image_panels_and_the_e3301_refusal() {
     let root = fixtures();

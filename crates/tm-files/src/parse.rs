@@ -530,7 +530,7 @@ fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Resu
                 _ => Err(e3102(
                     row,
                     &column.name,
-                    format!("a {:?} value in a {} column", v.tag(), t.as_str()),
+                    format!("a {} value in a {} column", v.tag().as_str(), t.as_str()),
                 )),
             };
         }
