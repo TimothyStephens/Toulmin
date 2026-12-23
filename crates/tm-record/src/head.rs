@@ -253,4 +253,37 @@ mod tests {
         let err = h.write_checked(dir.path(), Some(3)).unwrap_err();
         assert_eq!(err.catalog_code(), Some(Code::E2102));
     }
+
+    /// 11.21 step 3's lock re-read: a lock file carrying another epoch (the
+    /// lock taken over while this writer paused) stops the write with
+    /// `E2102`, leaving `HEAD` as it was and no `HEAD.tmp`; the epoch the
+    /// writer holds lets it through.
+    #[test]
+    fn a_lock_of_another_epoch_fences_the_head_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = Head::initial(genesis("main", "p"));
+        before.write(dir.path()).unwrap();
+        let holder = crate::LockHolder {
+            host: "taker".into(),
+            pid: 1,
+            started: "2026-11-11T12:00:00Z".into(),
+            heartbeat: "2026-11-11T12:00:00Z".into(),
+            epoch: 4,
+        };
+        write_small_json(&dir.path().join("lock"), &holder.to_json()).unwrap();
+        let after = Head {
+            epoch: 3,
+            seq: 9,
+            ..before.clone()
+        };
+        let err = after.write_checked(dir.path(), Some(3)).unwrap_err();
+        assert!(
+            err.catalog_code() == Some(Code::E2102) && err.to_string().contains("epoch 4"),
+            "{err}"
+        );
+        assert_eq!(Head::read(dir.path()).unwrap(), before, "HEAD is unchanged");
+        assert!(!dir.path().join("HEAD.tmp").exists());
+        after.write_checked(dir.path(), Some(4)).unwrap();
+        assert_eq!(Head::read(dir.path()).unwrap(), after);
+    }
 }
