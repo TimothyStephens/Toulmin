@@ -488,6 +488,25 @@ fn init_attach_binds_a_second_checkout_to_the_record() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// Full review row 79: a usage error is exit 2 even where no project
+/// opens: `--start`/`--limit` with a keyed handle is refused before the
+/// project is looked for, not reported as E2004 (exit 1).
+#[test]
+fn a_range_flag_with_a_keyed_handle_is_usage_before_the_project_opens() {
+    let p = Project::empty();
+    for verb in [["file", "rows"], ["table", "preview"]] {
+        let out = p
+            .tm()
+            .args(verb)
+            .args(["F1@v1#gene=TP53", "--limit", "3"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{verb:?}: {stderr}");
+        assert!(stderr.contains("neither applies"), "{verb:?}: {stderr}");
+    }
+}
+
 /// M14 (p8-prep review; section 9's `project.init` permission, "the
 /// project root is a git repository"): `tm init --attach` in a directory
 /// without `.git` is `E2009`, as `tm init --record` is, and writes neither
