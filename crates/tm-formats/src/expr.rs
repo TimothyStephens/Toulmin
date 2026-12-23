@@ -265,7 +265,9 @@ fn lex(src: &str, at: &str) -> Result<Vec<Tok>, Error> {
     let mut out = Vec::new();
     while i < b.len() {
         let c = b[i];
-        if c.is_ascii_whitespace() {
+        // 11.18.1: whitespace is a space, tab, CR or LF; a form feed is
+        // not (`is_ascii_whitespace` would take it).
+        if matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
             i += 1;
             continue;
         }

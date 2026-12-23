@@ -292,3 +292,66 @@ From `reviews/2026-11-24-p7-context.md`, findings A and B: two differences that 
   | `0.Z01e4302` (4,301 fraction zeros, then `1`) | 0 | valid | valid | valid |
 
   The reference as of cfce625, before 527bfc1, gives Rust's result on all seven (rerun from `git archive`): the 2026-11-26 fix introduced the crash. The last two pass because the mantissa's digits are never converted with `int()`; `Decimal` reads them. Under the ruling, Python converts the stripped exponent digits instead, as `canonical_json._parse_int` guards the same limit: the sign is read from the text, and `int()` is given the exponent with its sign and leading zeros removed, which the 18-digit check in front has already bounded.
+
+## Full review of b64633c (2026-12-22), owner rulings of 2026-12-23
+
+Each split below was found by the full review (`reviews/2026-12-22-full-review.md`, row numbers given) on input no conformance case reached; the fixes were first made, then reverted under the `reference/` no-edit rule, then ruled by the owner as listed (docs/decisions.md, "2026-12-23 full review: owner rulings on the open rows").
+
+### D23. A `group` by a column named `member_count` or `member_keys_hash`: Python accepts it, Rust `E6002` at `/ops/<i>` (row 8)
+
+- Sentence: 11.8, a step that would add a column whose name is already present is `E6002`.
+- **Ruling (2026-12-23).** Rust is right. Applied: `ops.py` refuses the `by` name at the step; case `conformance/formats/steps/invalid/group_by_member_count.json`.
+
+### D24. An expression past 512 tokens or 64 levels of nesting: Rust `E6006`, Python accepts or exceeds its recursion limit (row 13)
+
+- Sentence: none before the ruling; 11.18.1 now states both limits and that the token count is checked before the parse.
+- **Ruling (2026-12-23).** The limits go into 11.18.1. Applied: `exprs.py` makes both refusals at the same points as `tm-formats`; the four `conformance/formats/expr/` cases (`nesting_64_levels`, `err_nesting_65_levels`, `err_unary_65_levels`, `err_513_tokens`) pin them.
+
+### D25. A form feed between tokens: Rust skips it, Python `E6006` (row 37)
+
+- Sentence: 11.18.1 said only "Whitespace between tokens is ignored".
+- **Ruling (2026-12-23).** Whitespace is a space, tab, CR or LF. Applied in Rust (`tm-formats`' lexer); Python unchanged. Case `conformance/formats/expr/err_form_feed.json`.
+
+### D26. Two faults at the top level of a steps document: Rust reports the undefined member, Python the bad value (row 48)
+
+- Case: `{"steps":2,…,"x":1}`: Rust `E6002` at `/x`, Python `E6002` at `/steps`.
+- Sentence: none before the ruling (D17 fixed the order inside an op only); 11.8 now gives the top-level order: required members, the first undefined member in 11.1's order, then the values.
+- **Ruling (2026-12-23).** Rust's order. Applied: `ops.py`'s `validate_shape` checks presence, then undefined members, then values; case `conformance/formats/steps/invalid/top_level_undefined_before_bad_version.json`.
+
+### D27. A non-ASCII digit in an expression: Python crashes, Rust `E6006` (row 49)
+
+- Case: `a > ²`: Python's `str.isdigit()` accepted `²`, `NUMBER_RE` did not match it, and `tokenize` raised `AttributeError`.
+- Sentence: 11.18.1's grammar (`DIGIT` is `0`-`9`), and since the ruling on D25 "a non-ASCII digit … is a syntax error".
+- **Ruling (2026-12-23).** Rust is right. Applied: `tokenize` starts a number on `0`-`9` only. Case `conformance/formats/expr/err_superscript_digit.json`.
+
+### D28. A non-string `kind` or `op` in an assertion: Python `E6002`, Rust `E6004` (row 68)
+
+- Sentence: 11.9's codes follow 11.8: `E6004` for a wrong JSON type.
+- **Ruling (2026-12-23).** Rust is right. Applied: `validate_shape` checks the type before the choice; cases `conformance/formats/assertions/schema/kind_not_a_string.json` and `op_not_a_string.json`.
+
+### D29. A field with text after its closing quote: Python reads `"1"5` as `15`, DuckDB refuses it (row 73), open
+
+- Case: a CSV cell `"1"5`. Python's `csv.reader` runs with `strict=False` and reads `15`. DuckDB 1.2.0 (a scratch venv, in the review) refuses it; the bundled engine is DuckDB 2.0.0, which has not been run on it: its Python wheel stops with an illegal instruction in the sandbox.
+- **Ruling (2026-12-23).** Python follows DuckDB once the bundled 2.0 engine is confirmed to refuse it. To confirm, on the host:
+  `python3 -m venv /tmp/d2 && /tmp/d2/bin/pip install duckdb==2.0.0 && printf 'k,v\n"1"5,x\n' > /tmp/q.csv && /tmp/d2/bin/python -c "import duckdb; print(duckdb.sql(\"SELECT * FROM read_csv('/tmp/q.csv', header=true, delim=',', quote='\\\"', escape='\\\"', all_varchar=true, auto_detect=false, ignore_errors=false, null_padding=false, allow_quoted_nulls=false, columns={'k': 'VARCHAR', 'v': 'VARCHAR'})\").fetchall())"`
+  (the options `tm-files`' `read_csv_source` passes). An error confirms; then `tables.py` reads with `strict=True` and a `csv.Error` is `E3102` naming the line, as first written in 795848e.
+
+### D30. Two absent parse-spec members: which one Python reports changes from run to run (row 85)
+
+- Sentence: determinism; `tm-formats` reports the first absent member in 11.7's order and the first unknown one in canonical order.
+- **Ruling (2026-12-23).** Rust's order. Applied: `SPEC_KEYS` is a tuple in 11.7's order, and unknown members (top level and per column) are reported in canonical (UTF-16) order.
+
+### D31. A `dec` cell such as `1e999999999`: Python raises `InvalidOperation` or `MemoryError`, Rust `E3102` (row 86)
+
+- Sentence: 11.7 (a `dec` cell is `Decimal128(38, s)`, item 47).
+- **Ruling (2026-12-23).** Rust is right. Applied: `parse_cell` bounds the positional width (38 digits before or after the point; zero at any exponent) before writing the value out.
+
+### D32. `"spec": true` in a parse spec: Python accepts it (`True == 1`), Rust `E3105` (row 87)
+
+- **Ruling (2026-12-23).** Rust is right. Applied: `check_spec` refuses a `bool` `spec`.
+
+### D33. A header written decomposed: Rust matches the NFC column, Python `E3103` (row 88)
+
+- Case: `crates/tm-checker/tests/cases/header_decomposed_name` (header `cafe` + U+0301, spec column `café`). Python before the ruling: verdict `error`, `E3103` at `/columns/1/name`.
+- Sentence: none before the ruling; 11.7 now says the header's names are read in NFC.
+- **Ruling (2026-12-23).** Rust's reading. Applied: `read_table` normalizes the header's names to NFC; the case's `expected.json` is the Python output (verdict `holds`), and `big_int.rs` runs it in Rust.

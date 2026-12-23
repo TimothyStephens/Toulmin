@@ -78,6 +78,9 @@ def subject(kind, case):
     return id_or_code(lambda: id_of(case["input"]))
 
 
+LISTING_LINE = r"^\S+ sha256:[0-9a-f]{64} (sha256:[0-9a-f]{64}|E[0-9]{4})$"
+
+
 def listing():
     lines = []
     for rel in case_files():
@@ -163,8 +166,14 @@ class ActionFile(unittest.TestCase):
 
 class CaseIds(unittest.TestCase):
     def test_every_case_file(self):
+        # One line per case file, in order: its path, its own ID, and the
+        # ID or code of its subject, the listing CI diffs against Rust's.
         text = listing()
-        self.assertEqual(len(text.splitlines()), len(case_files()))
+        lines = text.splitlines()
+        self.assertEqual([line.split(" ")[0] for line in lines], case_files())
+        for line in lines:
+            with self.subTest(line.split(" ")[0]):
+                self.assertRegex(line, LISTING_LINE)
         out = os.environ.get("TM_FORMATS_IDS_OUT")
         if out:
             with open(out, "w", encoding="utf-8") as f:
