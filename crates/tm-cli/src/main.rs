@@ -92,7 +92,7 @@ fn since(s: &str) -> Result<Since, String> {
 
 /// Toulmin links every claim in a report to the exact evidence behind it.
 #[derive(Parser)]
-#[command(name = "tm", version, about, long_about = None)]
+#[command(name = "tm", version, long_about = None)]
 struct Cli {
     /// Print the result as JSON. For a read verb this is the query's
     /// result, the same JSON a static page's tm-data entry holds for the
@@ -138,7 +138,7 @@ enum Command {
     #[command(subcommand)]
     Settings(SettingsCmd),
     /// The second process of the rename-visibility probe (item 30a), run
-    /// by `tm init` and `tm doctor` with this binary as the child
+    /// by tm init and tm doctor with this binary as the child
     #[command(hide = true, name = "probe-child")]
     ProbeChild,
 }
@@ -201,7 +201,7 @@ pub enum FileCmd {
         /// A provider checksum list (GNU or BSD form) compared once
         #[arg(long)]
         checksums: Option<PathBuf>,
-        /// Register the identity without hashing (`tm file hash` later)
+        /// Register the identity without hashing (hash it later with tm file hash)
         #[arg(long)]
         defer_hash: bool,
     },
@@ -271,7 +271,7 @@ pub enum FileCmd {
         /// F<n>@v<m>, or F<n> for its latest version
         handle: String,
         /// Keep only the fingerprint (the claims citing it are labeled
-        /// `evidence not kept`)
+        /// "evidence not kept")
         #[arg(long)]
         fingerprint_only: bool,
     },
@@ -364,7 +364,7 @@ pub enum TableCmd {
         /// Columns to return, comma-separated
         #[arg(long, value_delimiter = ',', conflicts_with = "steps")]
         columns: Option<Vec<String>>,
-        /// A steps file (11.8); its `tables` name the versions read
+        /// A steps file (11.8); its "tables" member names the versions read
         #[arg(long)]
         steps: Option<PathBuf>,
     },
