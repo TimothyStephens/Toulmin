@@ -1615,6 +1615,144 @@ fn a_declined_or_unanswerable_size_confirmation_refuses_the_add_with_e3204_and_y
     assert_eq!(v6["kept"], "bytes", "{v6}");
 }
 
+/// `tm <args> --json` with `stdin` on standard input: the exit code and
+/// the parsed standard output.
+fn json_with_stdin(p: &Project, args: &[&str], stdin: &str) -> (i32, Value) {
+    let out = p
+        .tm()
+        .args(args)
+        .arg("--json")
+        .write_stdin(stdin)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "looked for JSON from tm {args:?} with stdin {stdin:?}; got {e}: {}\nstderr: {}",
+            excerpt(&text),
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        )
+    });
+    (out.status.code().unwrap_or(-1), v)
+}
+
+/// Full review row 17: `tm file keep` above `keep.warn_mib` asks; an
+/// empty standard input or `n` keeps nothing and says so (exit 0, `tm
+/// file keep`'s own decline has no code), `y` keeps the bytes.
+#[test]
+fn file_keep_above_warn_mib_asks_and_only_y_keeps() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let objects = kept_objects(&p);
+    for stdin in ["", "n\n"] {
+        let (exit, v) = json_with_stdin(&p, &["file", "keep", "F6@v1"], stdin);
+        assert_eq!((exit, &v["kept"]), (0, &json!(false)), "{stdin:?}: {v}");
+        assert_eq!(kept_objects(&p), objects, "{stdin:?}: nothing copied");
+    }
+    let (exit, v) = json_with_stdin(&p, &["file", "keep", "F6@v1"], "y\n");
+    assert_eq!((exit, &v["kept"]), (0, &json!(true)), "{v}");
+    assert_eq!(kept_objects(&p), objects + 1);
+    assert_eq!(version_entry(&p, "F6", "F6@v1")["kept"], "bytes");
+}
+
+/// Full review row 17: `tm claim update-text` keeping a cited version
+/// above `keep.warn_mib` asks as `claim add` does: no answer or `n` is
+/// E3204 with nothing appended or copied, `y` records the revision and
+/// keeps the version. The add kept nothing because the file differed
+/// (R4); the file is then put back.
+#[test]
+fn claim_update_text_above_warn_mib_asks_and_only_y_keeps() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    let big = p.repo.join("big.tsv");
+    let registered = std::fs::read_to_string(&big).unwrap();
+    std::fs::write(
+        &big,
+        registered.replacen("G00000000\t0\n", "G00000000\t1\n", 1),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The big table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(added["kept"], json!([]), "R4: nothing kept; got {added}");
+    std::fs::write(&big, &registered).unwrap();
+    let mut report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    report.push_str("\n[The big table was measured again]{.claim ref=C11}.\n");
+    std::fs::write(p.repo.join("report.md"), report).unwrap();
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let before = head_position(&p);
+    let objects = kept_objects(&p);
+    for stdin in ["", "n\n"] {
+        let (exit, v) = json_with_stdin(&p, &["claim", "update-text", "C11"], stdin);
+        assert_eq!(
+            (exit, v["code"].as_str()),
+            (1, Some("E3204")),
+            "{stdin:?}: {v}"
+        );
+        assert_eq!(head_position(&p), before, "{stdin:?}: nothing appended");
+        assert_eq!(kept_objects(&p), objects, "{stdin:?}: nothing copied");
+    }
+    let (exit, v) = json_with_stdin(&p, &["claim", "update-text", "C11"], "y\n");
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["sentence"], "The big table was measured again", "{v}");
+    assert_eq!(v["kept"][0]["version"], "F6@v1", "{v}");
+    assert_eq!(kept_objects(&p), objects + 1);
+}
+
+/// Full review row 17: `tm claim supersede` citing a version above
+/// `keep.warn_mib` asks as `claim add` does: no answer or `n` is E3204
+/// with nothing appended and the old claim untouched, `y` supersedes it
+/// and keeps the version.
+#[test]
+fn claim_supersede_above_warn_mib_asks_and_only_y_keeps() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let before = head_position(&p);
+    let objects = kept_objects(&p);
+    let args = [
+        "claim",
+        "supersede",
+        "C7",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Six samples were sequenced, per the big table",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ];
+    for stdin in ["", "n\n"] {
+        let (exit, v) = json_with_stdin(&p, &args, stdin);
+        assert_eq!(
+            (exit, v["code"].as_str()),
+            (1, Some("E3204")),
+            "{stdin:?}: {v}"
+        );
+        assert_eq!(head_position(&p), before, "{stdin:?}: nothing appended");
+        assert_eq!(kept_objects(&p), objects, "{stdin:?}: nothing copied");
+    }
+    assert_ne!(p.json(&["claim", "show", "C7"])["state"], "superseded");
+    let (exit, v) = json_with_stdin(&p, &args, "y\n");
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["ref"], "C11", "the refusals allocated no ref; got {v}");
+    assert_eq!(v["kept"][0]["version"], "F6@v1", "{v}");
+    assert_eq!(kept_objects(&p), objects + 1);
+    assert_eq!(p.json(&["claim", "show", "C7"])["state"], "superseded");
+}
+
 /// Review m3 (2026-12-16): 7.3's "Missing, not kept" column, reached by
 /// an R4 add (the file edited, so nothing kept) whose file is then deleted:
 /// `tm claim check` records evidence `not_checkable` with the detail
