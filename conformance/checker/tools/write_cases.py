@@ -4,22 +4,25 @@
 Every row count, final row, description sentence, and verdict in this file was
 worked by hand from checker.md. The script does no evaluation: it writes the
 case files, resolves the three hashes (`member_keys_hash`, `final_rows_hash`,
-`key_map_hash`) with the reference canonical JSON in ../reference-formats, and
-emits checker/cases/NOTES.md with the arithmetic behind every case.
+`key_map_hash`) with the reference canonical JSON in reference/formats, and
+emits conformance/checker/cases/NOTES.md with the arithmetic behind every case.
+It rewrites conformance/checker/cases/ and conformance/checker/assertions/eval/
+in place; CI runs it and fails on any difference from the committed files.
 
-Run: python3 -I tools/write_cases.py
+Run (from any directory): python3 -I conformance/checker/tools/write_cases.py
 """
 import json
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "reference-formats"))
+CHECKER = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(CHECKER))
+sys.path.insert(0, os.path.join(REPO, "reference", "formats"))
 from ids import id_of  # noqa: E402
 
-CASES_DIR = os.path.join(ROOT, "checker", "cases")
-EVAL_DIR = os.path.join(ROOT, "checker", "assertions", "eval")
+CASES_DIR = os.path.join(CHECKER, "cases")
+EVAL_DIR = os.path.join(CHECKER, "assertions", "eval")
 
 
 # ---- typed values ---------------------------------------------------------

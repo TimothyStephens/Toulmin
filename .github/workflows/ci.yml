@@ -125,6 +125,14 @@ jobs:
           done
           python3 -I reference/checker/validate.py --check conformance/formats/steps/invalid/*.json conformance/formats/steps/valid/*.json
           python3 -I reference/checker/validate.py --check conformance/formats/assertions/schema/*.json
+      - name: checker cases regenerate byte-identically
+        # The hand-worked cases are only as frozen as their generator: run
+        # it in place and fail on any changed or new file.
+        run: |
+          python3 -I conformance/checker/tools/write_cases.py
+          git diff --exit-code -- conformance/checker
+          test -z "$(git status --porcelain --untracked-files=all -- conformance/checker)"
+          echo "conformance/checker regenerates byte-identically"
 
   differential:
     name: differential (${{ matrix.runner }})
