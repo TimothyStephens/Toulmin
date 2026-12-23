@@ -3,7 +3,7 @@
 //! and verification share.
 
 use std::fmt::Write as _;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -381,16 +381,6 @@ pub fn resume_seal(main: &Path, n: u64) -> Result<()> {
     } else {
         seal(main, n)
     }
-}
-
-/// Decode a reader fully (used by tests and the object store).
-///
-/// # Errors
-/// `std::io::Error` from zstd.
-pub fn decode_all(mut r: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    r.read_to_end(&mut buf)?;
-    zstd::decode_all(&buf[..])
 }
 
 #[cfg(test)]

@@ -9,8 +9,9 @@
 #![allow(clippy::result_large_err, reason = "errors are the cold path")]
 
 pub mod append;
-/// Item 40's generator, behind the `gen-chain` feature the crate's own
-/// tests and example enable; not part of the library's API.
+/// Item 40's generator, behind the `gen-chain` feature that this crate's
+/// tests and example and `tm-core`'s dev-dependency enable; not part of
+/// the library's API, and in no build of the binary.
 #[cfg(feature = "gen-chain")]
 pub mod gen_chain;
 pub mod head;
