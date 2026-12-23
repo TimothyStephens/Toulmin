@@ -3379,3 +3379,10 @@ The m6 entry (2026-12-20) keeps its "until B's next scan", followed by the separ
 **What.** `deny.toml`'s `[advisories]` sets `unmaintained = "workspace"`: an unmaintained crate fails the check only when a workspace crate depends on it directly. `.github/workflows/ci.yml` pins `EmbarkStudios/cargo-deny-action` to commit `bb119f768ea239e765aeaef5769558d4f21213aa` (tag v2.1.5, cargo-deny 0.22.2) instead of the moving `v2` tag. Run here with cargo-deny 0.21.0, the check no longer reports RUSTSEC-2026-0374 (basic-toml, through askama) or RUSTSEC-2026-0543 (chrono, through arrow); bans, licenses and sources pass.
 
 **Why.** Full review of b64633c, row 33: the gate's result depended on the installed cargo-deny, not on the repository. 0.22 changed the default scope to `workspace` (the 2026-11-23 RUSTSEC-2026-0595 entry), so CI passed and 0.21 failed on the same tree; the scope is now written down, and the action no longer moves under it. Rejected: ignoring the two advisories by ID, which would also silence them if a workspace crate came to depend on either directly.
+
+## 2026-12-23 full review row 80: `files.list`'s text search is a case-insensitive substring match, not SQL `LIKE`
+
+**What.** 11.17 says "`files.list` text search is `LIKE` over `title`, `description`, and `path`". `tm-core`'s `read::files::list` filters in Rust: the search text and the three fields, joined, are lowercased (Unicode) and the text must occur in them as a substring, so `%` and `_` match only themselves and non-ASCII letters match across case, where SQLite's `LIKE` treats `%` and `_` as wildcards and folds ASCII case only. The field's rustdoc said `LIKE`; it now says what the code does. The code is unchanged.
+
+**Why.** Full review of b64633c, row 80 (the doc). Recorded because the behaviour departs from 11.17's wording; whether the design text or the code should change is the owner's call. A literal substring is what someone searching for a title fragment expects, and needs no escaping of `%` or `_` in the CLI's `--text`.
+

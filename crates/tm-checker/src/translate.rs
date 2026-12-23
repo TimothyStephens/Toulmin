@@ -50,7 +50,9 @@ pub fn q(name: &str) -> String {
 pub struct Statement {
     /// The SQL, a header comment naming the columns, then one `SELECT`.
     pub sql: String,
-    /// Extra columns the encoded input needs.
+    /// Whether the encoded input table needs its key-JSON column: true when
+    /// the steps hold a `group`, whose `member_keys_hash` is computed over
+    /// the members' input keys.
     pub key_json: bool,
     /// Columns that need a double for `mean`.
     pub doubles: Vec<usize>,

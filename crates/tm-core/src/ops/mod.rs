@@ -225,7 +225,8 @@ impl Core {
     /// 75).
     ///
     /// # Errors
-    /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record.
+    /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record;
+    /// `Error::Index` from the index catch-up; `E1002` from read-in.
     pub fn lock<'a>(&'a mut self, cap: &'a OwnerCap) -> Result<Locked<'a>> {
         let opts = self.settings.lock_options();
         let lock = self.project.record.lock(&opts, self.on_wait)?;

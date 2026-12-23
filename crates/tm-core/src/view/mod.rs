@@ -364,8 +364,9 @@ pub fn outcome_html(check: &str, outcome: Option<&str>, error_code: Option<&str>
     }
 }
 
-/// One cell listing a claim's checks (the index, a report page, a file
-/// page; 11.20): a check that does not hold is listed first, and the cell's
+/// One cell listing a claim's checks (a claim link on the index, a claim
+/// page, or a file page; 11.20; a report page shows the two outcomes in
+/// columns of their own, through `outcome_html`): a check that does not hold is listed first, and the cell's
 /// class is `checks all-hold` only when every check holds (a qualitative
 /// claim's one check is its evidence: `assertion` is the shown outcome,
 /// `crate::read::claims::shown_assertion`, `None` only for a claim with no
