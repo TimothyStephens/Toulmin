@@ -53,6 +53,9 @@ pub struct ChecksumLine {
     pub hex: String,
     /// The name as written (relative to the checksum file's directory).
     pub name: String,
+    /// The line's 1-based number in the file, blank and comment lines
+    /// counted, for messages.
+    pub line: usize,
 }
 
 /// Parse a checksum file. Blank lines and `#` comments are skipped; every
@@ -86,6 +89,7 @@ pub fn parse_checksums(text: &str) -> Result<Vec<ChecksumLine>> {
                 algorithm,
                 hex: hex.to_ascii_lowercase(),
                 name: name.to_owned(),
+                line: i + 1,
             });
             continue;
         }
@@ -103,6 +107,7 @@ pub fn parse_checksums(text: &str) -> Result<Vec<ChecksumLine>> {
             algorithm,
             hex: hex.to_ascii_lowercase(),
             name: name.to_owned(),
+            line: i + 1,
         });
     }
     Ok(out)
@@ -210,8 +215,8 @@ pub fn compare(lines: &[ChecksumLine], entries: &[Entry]) -> Result<Compared> {
         return Err(unreadable(0, "the checksum list names nothing"));
     };
     let algorithm = first.algorithm;
-    if let Some(mixed) = lines.iter().position(|l| l.algorithm != algorithm) {
-        return Err(unreadable(mixed + 1, "mixed MD5 and SHA-256 lines"));
+    if let Some(mixed) = lines.iter().find(|l| l.algorithm != algorithm) {
+        return Err(unreadable(mixed.line, "mixed MD5 and SHA-256 lines"));
     }
     let mut mismatches = Vec::new();
     for l in lines {

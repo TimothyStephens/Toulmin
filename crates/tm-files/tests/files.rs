@@ -1257,6 +1257,18 @@ fn both_checksum_forms_on_the_fixture_tables() {
     }
     let md5 = parse_checksums(&md5_list).unwrap();
     assert!(md5.iter().all(|l| l.algorithm == Algorithm::Md5));
+    // Mixed algorithms are refused at the first line of the other one,
+    // numbered as in the file (the comment and blank line count).
+    let mixed = format!(
+        "# provider list\n\n{}  {}\n{}  {}\n",
+        hex(&entries[0].fingerprint),
+        entries[0].name,
+        md5_hex(&entries[1].path).unwrap(),
+        entries[1].name
+    );
+    let err = compare(&parse_checksums(&mixed).unwrap(), &entries).unwrap_err();
+    assert_eq!(err.catalog_code(), Some(Code::E3006));
+    assert!(err.to_string().contains("line 4"), "{err}");
     let c4 = compare(&md5, &entries).unwrap();
     assert_eq!(c4.algorithm, Algorithm::Md5);
     assert_eq!(c4.mismatches, ["samples.tsv"]);
