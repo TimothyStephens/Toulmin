@@ -34,6 +34,10 @@ cd "$(dirname "$0")/.."
 n="${1:?usage: scripts/differential.sh N [SEED]}"
 seed="${2:-$(date +%s)}"
 case "$n$seed" in *[!0-9]*) echo "differential: N and SEED are non-negative integers" >&2; exit 2;; esac
+if [ "$n" -lt 1 ]; then
+  echo "differential: N is at least 1; zero cases would compare nothing" >&2
+  exit 2
+fi
 py="${REFCHECK_PY:-}"
 if [ -z "$py" ]; then
   if [ ! -f reference/checker/refcheck.py ]; then
@@ -53,6 +57,13 @@ gen="$PWD/target/debug/examples/gencases"
 work=$(mktemp -d "${TMPDIR:-/tmp}/tm-differential.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 "$gen" --out "$work/cases" --n "$n" --seed "$seed"
+# The comparison counts what is on disk, so a generator that wrote fewer
+# cases than asked would otherwise pass on the ones it did write.
+found=$(find "$work/cases" -mindepth 1 -maxdepth 1 -type d | wc -l)
+if [ "$found" -ne "$n" ]; then
+  echo "differential: gencases wrote $found case directories, not $n" >&2
+  exit 1
+fi
 mkdir -p "$work/out"
 
 # One case: both sides, outputs and exit codes under out/<case>/.
