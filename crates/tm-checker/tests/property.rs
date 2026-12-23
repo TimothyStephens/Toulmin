@@ -1,7 +1,10 @@
 //! Item 60: property and metamorphic tests, 1,000 cases each (Verification
 //! Plan, Property and metamorphic). Tables are generated with a unique
 //! `str` key, a `dec` column with missing values and ties, an `int`
-//! column, and a small-domain `str` column; steps are drawn from every op.
+//! column, and a small-domain `str` column; steps are drawn from every op,
+//! a `join` to a second table keyed by the small-domain column included,
+//! and the pipeline's assertion from three kinds (`count` two ways and
+//! `exists`).
 //!
 //! 1. Permuting the input rows changes nothing.
 //! 2. A filter that does not reference `rank` commutes with a sort.
@@ -109,6 +112,38 @@ fn batch(rows: &[Row], order: &[usize], extra: bool) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// The right table of a `join`: `g` (its key) `a` and `b`, each with an
+/// `int` `w`; `c` has no row, so an inner join drops the left's `c` rows.
+fn right_table() -> InputTable {
+    let spec = ParseSpec::from_json(&json!({
+        "spec":1,"format":"csv","delimiter":",","header":true,
+        "columns":[{"name":"g","type":"str","missing":[]},{"name":"w","type":"int","missing":[]}],
+        "key":["g"],"nan":"missing","inf":"missing","encoding":"utf-8"
+    }))
+    .unwrap_or_else(|e| panic!("spec: {e}"));
+    let g = to_arrow(
+        &[TypedValue::str_nfc("a"), TypedValue::str_nfc("b")],
+        SpecType::Str,
+        0,
+    )
+    .unwrap_or_else(|e| panic!("arrow: {e}"));
+    let w = to_arrow(
+        &[TypedValue::Int(10.into()), TypedValue::Int(20.into())],
+        SpecType::Int,
+        0,
+    )
+    .unwrap_or_else(|e| panic!("arrow: {e}"));
+    let schema = Schema::new(vec![
+        Field::new("g", arrow_type(SpecType::Str, 0), true),
+        Field::new("w", arrow_type(SpecType::Int, 0), true),
+    ]);
+    InputTable {
+        handle: "F2@v1".to_owned(),
+        spec,
+        batch: RecordBatch::try_new(Arc::new(schema), vec![g, w]).unwrap_or_else(|e| panic!("{e}")),
+    }
+}
+
 fn run(batch: RecordBatch, extra: bool, ops: &[Value], assertion: &Value) -> RunResult {
     let mut tables = BTreeMap::new();
     tables.insert(
@@ -119,7 +154,12 @@ fn run(batch: RecordBatch, extra: bool, ops: &[Value], assertion: &Value) -> Run
             batch,
         },
     );
-    let steps = json!({"steps":1,"tables":{"t":"F1@v1"},"from":"t","ops":ops});
+    let mut names = json!({"t":"F1@v1"});
+    if ops.iter().any(|o| o["op"] == "join") {
+        tables.insert("u".to_owned(), right_table());
+        names["u"] = json!("F2@v1");
+    }
+    let steps = json!({"steps":1,"tables":names,"from":"t","ops":ops});
     let settings = EngineSettings::default();
     tm_checker::run(&Request {
         tables: &tables,
@@ -133,6 +173,19 @@ fn run(batch: RecordBatch, extra: bool, ops: &[Value], assertion: &Value) -> Run
 
 fn count_any() -> Value {
     json!({"assert":1,"kind":"count","op":"ge","expected":{"t":"int","v":"0"}})
+}
+
+/// An assertion every pipeline's final table can be checked against: a
+/// row count either way, or whether row `r00` is present (a one-value
+/// `str` row, which a grouped table's `g` key also takes).
+fn assertion() -> impl Strategy<Value = Value> {
+    prop_oneof![
+        Just(count_any()),
+        (0u64..15).prop_map(|n| {
+            json!({"assert":1,"kind":"count","op":"le","expected":{"t":"int","v":n.to_string()}})
+        }),
+        Just(json!({"assert":1,"kind":"exists","row":[{"t":"str","v":"r00"}]})),
+    ]
 }
 
 fn filter() -> impl Strategy<Value = Value> {
@@ -193,22 +246,29 @@ fn rank(ties: Option<&'static str>) -> impl Strategy<Value = Value> {
         })
 }
 
-/// A pipeline: optional derive, filter, sort or rank, optional take, and
-/// sometimes a group.
+/// A pipeline: optional derive, optional join to `u` on `g`, filter, sort
+/// or rank, optional take, then sometimes a group or else sometimes a
+/// select.
 fn pipeline() -> impl Strategy<Value = Vec<Value>> {
     (
         prop::bool::ANY,
+        prop::option::of(prop::sample::select(vec!["inner", "left"])),
         prop::option::of(filter()),
         prop_oneof![sort(), rank(None)],
         prop::option::of(0u64..6),
         prop::option::of(prop::sample::select(vec![
             "sum", "mean", "min", "max", "median", "count",
         ])),
+        prop::option::of(prop::sample::subsequence(vec!["x", "y", "g"], 1..=2)),
     )
-        .prop_map(|(derive, f, order, take, group)| {
+        .prop_map(|(derive, join, f, order, take, group, select)| {
             let mut ops = Vec::new();
             if derive {
                 ops.push(json!({"op":"derive","v":1,"as":"z","expr":"x * y - x / 3"}));
+            }
+            if let Some(kind) = join {
+                ops.push(json!({"op":"join","v":1,"right":"u",
+                    "on":[{"left":"g","right":"g"}],"kind":kind}));
             }
             ops.extend(f);
             ops.push(order);
@@ -219,6 +279,8 @@ fn pipeline() -> impl Strategy<Value = Vec<Value>> {
                 let column = if derive { "z" } else { "x" };
                 ops.push(json!({"op":"group","v":1,"by":["g"],
                     "aggregates":[{"as":"agg","fn":func,"column":column}]}));
+            } else if let Some(columns) = select {
+                ops.push(json!({"op":"select","v":1,"columns":columns}));
             }
             ops
         })
@@ -260,10 +322,11 @@ proptest! {
             (Just(r), Just((0..n).collect::<Vec<_>>()).prop_shuffle())
         }),
         ops in pipeline(),
+        check in assertion(),
     ) {
         let natural: Vec<usize> = (0..rows.len()).collect();
-        let a = run(batch(&rows, &natural, false), false, &ops, &count_any());
-        let b = run(batch(&rows, &order, false), false, &ops, &count_any());
+        let a = run(batch(&rows, &natural, false), false, &ops, &check);
+        let b = run(batch(&rows, &order, false), false, &ops, &check);
         ok(&a)?;
         same(&a, &b)?;
     }
@@ -325,10 +388,14 @@ proptest! {
     }
 
     #[test]
-    fn an_unrelated_column_changes_nothing(rows in rows(), ops in pipeline()) {
+    fn an_unrelated_column_changes_nothing(
+        rows in rows(),
+        ops in pipeline(),
+        check in assertion(),
+    ) {
         let natural: Vec<usize> = (0..rows.len()).collect();
-        let a = run(batch(&rows, &natural, false), false, &ops, &count_any());
-        let b = run(batch(&rows, &natural, true), true, &ops, &count_any());
+        let a = run(batch(&rows, &natural, false), false, &ops, &check);
+        let b = run(batch(&rows, &natural, true), true, &ops, &check);
         ok(&a)?;
         prop_assert_eq!(a.verdict.outcome, b.verdict.outcome);
         prop_assert_eq!(&a.verdict.steps, &b.verdict.steps);
