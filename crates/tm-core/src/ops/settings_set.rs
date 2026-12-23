@@ -1,5 +1,5 @@
-//! `settings.set`, `settings.show`, and `settings.unset` (section 9; 11.19;
-//! item 74).
+//! `settings.set` and `settings.unset` (section 9; 11.19; item 74);
+//! `settings.show` is `crate::read::settings::settings_show`.
 
 use serde_json::{Value, json};
 use tm_formats::events::{EventType, KnownEvent};
@@ -11,7 +11,9 @@ use crate::ops::{Core, owner};
 use crate::settings;
 
 /// The `settings.changed` event for `key` going from the current value to
-/// `value` (`None` for an unset).
+/// `value` (`None` for an unset). Called under the lock, after the settings
+/// are reloaded, so `previous` is the value a set committed while this one
+/// waited, not the value this process opened with.
 fn changed(core: &Core, key: &str, value: Option<&TypedValue>) -> Result<KnownEvent> {
     let previous = core
         .settings
@@ -34,8 +36,9 @@ fn changed(core: &Core, key: &str, value: Option<&TypedValue>) -> Result<KnownEv
 /// `E7001` unknown key; `E7002` bad value; the lock's and the append's.
 pub fn set(core: &mut Core, cap: &OwnerCap, key: &str, values: &[String]) -> Result<TypedValue> {
     let value = settings::parse_value(key, values)?;
-    let ev = changed(core, key, Some(&value))?;
     let mut locked = core.lock(cap)?;
+    locked.core.reload_settings()?;
+    let ev = changed(locked.core, key, Some(&value))?;
     locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     core.reload_settings()?;
@@ -48,16 +51,10 @@ pub fn set(core: &mut Core, cap: &OwnerCap, key: &str, values: &[String]) -> Res
 /// `E7001` unknown key; the lock's and the append's.
 pub fn unset(core: &mut Core, cap: &OwnerCap, key: &str) -> Result<()> {
     settings::def(key)?;
-    let ev = changed(core, key, None)?;
     let mut locked = core.lock(cap)?;
+    locked.core.reload_settings()?;
+    let ev = changed(locked.core, key, None)?;
     locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     core.reload_settings()
-}
-
-/// `tm settings show` (section 10's `settings.show`): every key with its
-/// value, default, and the event that set it.
-#[must_use]
-pub fn show(core: &Core) -> Value {
-    core.settings.show()
 }

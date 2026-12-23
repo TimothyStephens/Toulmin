@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use serde_json::json;
 use tm_core::ops::settings_set;
+use tm_core::read::settings::settings_show;
 use tm_owner_cap::OwnerCap;
 
 use super::{Run, done, open, owner_done, str_of};
@@ -14,7 +15,7 @@ pub fn run(cap: &OwnerCap, cmd: SettingsCmd) -> Run {
     let mut core = open()?;
     match cmd {
         SettingsCmd::Show => {
-            let v = settings_set::show(&core);
+            let v = settings_show(&core);
             let mut text = String::new();
             if let Some(rows) = v.as_array() {
                 for r in rows {
