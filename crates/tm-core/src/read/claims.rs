@@ -441,6 +441,19 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -
     )?;
     tx.rollback()?;
     let subject = claim_ref.to_string();
+    // A span flag's subject is `T<n>:<line>:<pos>`; the claim's own spans
+    // say which are its (the flag's reason holds the owner's free text).
+    let span_subjects: std::collections::BTreeSet<String> = spans
+        .iter()
+        .map(|s| {
+            format!(
+                "{}:{}:{}",
+                s.text(0).unwrap_or_default(),
+                s.int(1).unwrap_or_default(),
+                s.int(2).unwrap_or_default()
+            )
+        })
+        .collect();
     let current = revisions.last().map_or_else(
         || Content {
             sentence: String::new(),
@@ -465,7 +478,7 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -
         "revisions": revisions.iter().map(|(id, at, c)| json!({"event": id, "at": at, "content": content_json(c)})).collect::<Vec<_>>(),
         "verdicts": verdicts.iter().map(|v| verdict_json(v, limit)).collect::<Vec<_>>(),
         "reviews": reviews.iter().map(review_json).collect::<Vec<_>>(),
-        "flags": all_flags.iter().filter(|f| (f.subject_kind == "claim" && f.subject == subject) || (f.subject_kind == "span" && f.reason.contains(&format!(" {subject} ")))).map(Flag::to_json).collect::<Vec<_>>(),
+        "flags": all_flags.iter().filter(|f| (f.subject_kind == "claim" && f.subject == subject) || (f.subject_kind == "span" && span_subjects.contains(&f.subject))).map(Flag::to_json).collect::<Vec<_>>(),
         "spans": spans.iter().map(|s| json!({
             "report": s.text(0),
             "line": s.int(1),
