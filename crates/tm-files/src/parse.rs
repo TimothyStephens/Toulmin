@@ -267,7 +267,7 @@ fn read_csv_source(path: &Path, spec: &ParseSpec, names: &[String]) -> String {
         .collect();
     format!(
         "read_csv({}, header={}, delim={}, quote='\"', escape='\"', all_varchar=true, auto_detect=false, \
-         ignore_errors=false, null_padding=false, columns={{{}}})",
+         ignore_errors=false, null_padding=false, allow_quoted_nulls=false, columns={{{}}})",
         sql_str(&path.to_string_lossy()),
         spec.header.unwrap_or(false),
         sql_str(&spec.delimiter.unwrap_or(',').to_string()),
@@ -310,8 +310,14 @@ fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Resul
                 .collect(),
         );
     }
+    // In a one-column file DuckDB reads an empty line as a NULL row (its
+    // null string is empty: `StringValueResult::EmptyLine`), where 11.7
+    // skips a blank line; with quoted nulls off, a NULL there can only be
+    // such a line. An empty field of a wider file stays the empty text.
+    let one_column = names.len() == 1;
     let rows = batch.num_rows();
     Ok((0..rows)
+        .filter(|&r| !(one_column && columns.first().is_some_and(|c| c[r].is_none())))
         .map(|r| {
             columns
                 .iter()

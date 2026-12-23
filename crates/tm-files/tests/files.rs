@@ -671,6 +671,21 @@ fn a_blank_line_in_a_table_file_is_skipped() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0], s("a"));
     assert_eq!(rows[1][0], s("b"));
+    // A one-column file too: DuckDB reads its empty line as a NULL row,
+    // which is skipped; a quoted empty field is the empty text, a row.
+    let one = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "csv", "delimiter": ",", "header": true,
+        "columns": [{"name": "k", "type": "str", "missing": []}],
+        "key": ["k"], "nan": "value", "inf": "value", "encoding": "utf-8"
+    }))
+    .unwrap();
+    let path = tmp.path().join("one.csv");
+    fs::write(&path, "k\na\n\nb\n\"\"\n\n").unwrap();
+    let rows = typed_rows(&parse(&path, &one, &st).unwrap(), &one).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(),
+        vec![s("a"), s("b"), s("")]
+    );
 }
 
 #[test]
