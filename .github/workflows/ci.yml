@@ -134,6 +134,28 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all -- conformance/checker)"
           echo "conformance/checker regenerates byte-identically"
 
+  static-view-actions:
+    name: static view review script in headless Chromium
+    # Full review row 15 (owner ruling 2026-12-23): the Rust tests check a
+    # copy of what actions.js writes; this runs the script itself on a real
+    # export and applies its download.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: drop stale DuckDB sources (see the lint job)
+        run: rm -rf target/duckdb-sources target/*/duckdb-sources
+      - run: cargo build --locked -p tm-cli
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Playwright and Chromium
+        run: |
+          pip install "playwright==1.65.2"
+          python -m playwright install --with-deps chromium
+      - run: python scripts/ci/static-view-actions.py target/debug/tm
+
   differential:
     name: differential (${{ matrix.runner }})
     # Two GitHub-hosted runner classes with different CPUs (item 89):
