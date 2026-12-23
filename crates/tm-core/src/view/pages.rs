@@ -1293,6 +1293,15 @@ fn steps_section(
     let no_steps = if kind == "qualitative" {
         "A qualitative claim has no system check beyond evidence exists (7.2); the verdict above is the whole of it."
             .to_owned()
+    } else if evidence["verdict"].as_str() == Some("error") {
+        // The run stopped before its first table (a spec changed under
+        // the claim, the engine failing to open): say so, with the code,
+        // since the recorded verdict above may still read holds.
+        format!(
+            "No step table could be shown: the check run now stopped with {} ({}) before its first table.",
+            text(&evidence["error"]["code"]),
+            text(&evidence["error"]["message"])
+        )
     } else {
         "No step table could be shown.".to_owned()
     };
@@ -1740,4 +1749,32 @@ pub fn audit_page(core: &mut Core, in_export: InExport<'_>) -> Result<Page> {
         path: "audit.html".to_owned(),
         calls,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// A recomputed check that stopped before its first table says so on
+    /// the page, with its code and message, instead of the bare "No step
+    /// table could be shown."
+    #[test]
+    fn a_check_that_stops_before_its_first_table_names_its_error() {
+        let evidence = json!({
+            "verdict": "error",
+            "steps": [],
+            "error": {"code": "E6004", "message": "column padj is now str"}
+        });
+        let (steps, _, recomputed, no_steps) =
+            super::steps_section(&evidence, "quantitative", false);
+        assert_eq!(steps, Vec::<super::StepView>::new());
+        assert!(recomputed.is_some());
+        assert!(
+            no_steps.contains("E6004") && no_steps.contains("column padj is now str"),
+            "{no_steps}"
+        );
+        let fine = json!({"verdict": "holds", "steps": []});
+        let (_, _, _, no_steps) = super::steps_section(&fine, "quantitative", false);
+        assert_eq!(no_steps, "No step table could be shown.");
+    }
 }
