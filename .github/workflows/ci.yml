@@ -172,7 +172,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install && rustup show
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Pinned by commit: v2.1.5, which installs cargo-deny 0.22.2. A moving
+      # tag would change the checker under an unchanged deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
           command: check
           arguments: --locked
