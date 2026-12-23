@@ -473,7 +473,7 @@ pub fn apply_batch(index: &mut Index, batch: &[StoredEvent]) -> Result<u64> {
     let Some(last) = batch.last() else {
         return Ok(0);
     };
-    let mut tx = index.begin()?;
+    let mut tx = index.begin_write()?;
     let mut n = 0u64;
     for e in batch {
         if apply::fold_event(&mut tx, e)? {

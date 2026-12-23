@@ -225,6 +225,22 @@ impl Index {
             tx: self.conn.transaction()?,
         })
     }
+
+    /// Begin one transaction that will write, taking SQLite's write lock at
+    /// the start (`BEGIN IMMEDIATE`). A deferred transaction that reads
+    /// and then writes, as a fold does, gets `SQLITE_BUSY` at once when
+    /// another connection is writing, without the busy timeout; an
+    /// immediate one waits for it.
+    ///
+    /// # Errors
+    /// Any `rusqlite` error, `SQLITE_BUSY` after the busy timeout included.
+    pub fn begin_write(&mut self) -> Result<IndexTx<'_>, Error> {
+        Ok(IndexTx {
+            tx: self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?,
+        })
+    }
 }
 
 /// One transaction over the index (11.17).
@@ -351,6 +367,49 @@ mod tests {
         let mut tx = index.begin().unwrap();
         assert!(tx.head("main").unwrap().is_some());
         tx.rollback().unwrap();
+    }
+
+    /// Two connections folding at once: the second, which reads before it
+    /// writes, waits for the first's commit instead of failing with
+    /// "database is locked".
+    #[test]
+    fn a_write_transaction_waits_for_another_writer() {
+        let dir = std::env::temp_dir().join(format!(
+            "tm-index-write-wait-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("index.sqlite");
+        let mut first = Index::open(&path).unwrap();
+        first
+            .execute_batch("CREATE TABLE t (n INTEGER); PRAGMA journal_mode = DELETE;")
+            .unwrap();
+        let (begun, wait) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let mut tx = first.begin_write().unwrap();
+            tx.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+            begun.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            tx.commit().unwrap();
+        });
+        wait.recv().unwrap();
+        let mut second = Index::open(&path).unwrap();
+        let mut tx = second.begin_write().unwrap();
+        let rows = tx.query_rows("SELECT count(*) FROM t", &[]).unwrap();
+        assert_eq!(
+            rows[0].int(0),
+            Some(1),
+            "the first writer's row is committed"
+        );
+        tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+        tx.commit().unwrap();
+        holder.join().unwrap();
+        drop(second);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
