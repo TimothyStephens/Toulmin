@@ -166,12 +166,14 @@ pub const PROBE_TO: &str = "TM_PROBE_TO";
 /// Two-process rename visibility (3.1; 2.3): this process writes a file in
 /// `dir`, `child` (run with [`PROBE_FROM`] and [`PROBE_TO`] set) renames it,
 /// and this process must then see the new name with the same content and
-/// not the old one, after a directory refresh. `Ok(false)` when the rename
-/// is not visible within `timeout` or the child fails.
+/// not the old one, after a directory refresh. `Ok(false)` when the child
+/// fails, does not finish within `timeout`, or has finished and the rename
+/// is not visible; visibility is checked once, after the child exits. The
+/// probe's files are removed on every return, errors included.
 ///
 /// # Errors
-/// `Error::Io` when the probe files cannot be written or the child cannot
-/// be spawned.
+/// `Error::Io` when the probe file cannot be written, the child cannot be
+/// spawned, or its status cannot be read (the child is then killed).
 pub fn rename_visibility_probe(
     dir: &Path,
     child: &mut Command,
@@ -186,6 +188,10 @@ pub fn rename_visibility_probe(
         .create_new(true)
         .open(&from)
         .map_err(|e| Error::io(&from, e))?;
+    let _files = ProbeFiles {
+        from: from.clone(),
+        to: to.clone(),
+    };
     f.write_all(content.as_bytes())
         .map_err(|e| Error::io(&from, e))?;
     f.sync_all().map_err(|e| Error::io(&from, e))?;
@@ -197,8 +203,14 @@ pub fn rename_visibility_probe(
         .map_err(|e| Error::io(dir, e))?;
     let start = Instant::now();
     let status = loop {
-        if let Some(s) = proc.try_wait().map_err(|e| Error::io(dir, e))? {
-            break Some(s);
+        match proc.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = proc.kill();
+                let _ = proc.wait();
+                return Err(Error::io(dir, e));
+            }
         }
         if start.elapsed() > timeout {
             let _ = proc.kill();
@@ -216,9 +228,22 @@ pub fn rename_visibility_probe(
             .is_ok();
         read_ok && seen == content && !from.exists()
     };
-    let _ = std::fs::remove_file(&from);
-    let _ = std::fs::remove_file(&to);
     Ok(visible)
+}
+
+/// The rename probe's two files, removed when the probe returns: a file
+/// left in a record directory makes the next `tm init` there refuse it as
+/// not empty (`E2001`).
+struct ProbeFiles {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+impl Drop for ProbeFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.from);
+        let _ = std::fs::remove_file(&self.to);
+    }
 }
 
 /// The child's half of [`rename_visibility_probe`], for a binary that is
@@ -402,6 +427,20 @@ mod tests {
         assert_eq!(unescape("/mnt/with\\040space"), "/mnt/with space");
         assert_eq!(unescape("plain"), "plain");
         assert_eq!(unescape("x\\"), "x\\");
+    }
+
+    /// A probe whose child cannot be spawned returns the error and leaves
+    /// no probe file behind.
+    #[test]
+    fn a_failed_rename_probe_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut missing = Command::new(dir.path().join("no-such-program"));
+        assert!(rename_visibility_probe(dir.path(), &mut missing, Duration::from_secs(5)).is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "looked for no probe file; got {left:?}");
     }
 
     #[test]
