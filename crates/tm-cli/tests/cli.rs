@@ -665,13 +665,12 @@ fn status_reads_in_scans_and_lists_flags() {
     assert_eq!(only.as_array().unwrap().len(), 1, "{only}");
     assert_eq!(only[0]["subject"], "C2", "{only}");
     let by_subject = p.json(&["status", "--flags", "--subject", "C2"]);
+    let by_subject = by_subject.as_array().unwrap();
+    // C2 has at least the "assertion fails" flag above, so an empty list
+    // would mean the filter dropped it.
     assert!(
-        by_subject
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|f| f["subject"] == "C2"),
-        "{by_subject}"
+        !by_subject.is_empty() && by_subject.iter().all(|f| f["subject"] == "C2"),
+        "{by_subject:?}"
     );
 }
 
