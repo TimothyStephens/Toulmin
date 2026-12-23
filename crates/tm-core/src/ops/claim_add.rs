@@ -536,7 +536,8 @@ pub fn add_locked(
 ///
 /// # Errors
 /// Section 9's `claim.add` codes (`E3202` and the keep's `E3203` among
-/// them); the lock's and the append's.
+/// them); `Error::Io` for a registered report that does not read, found before anything is recorded; the lock's and the append's. An error after the commit
+/// names the claim recorded ([`crate::Error::after_commit`]).
 pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Outcome> {
     let report = report_by_handle_or_path(core, &args.report)?;
     let content = build_content(core, args)?;

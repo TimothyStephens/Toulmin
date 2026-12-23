@@ -69,7 +69,8 @@ impl Outcome {
 /// # Errors
 /// `E6201` unknown ref; `E6202` a retracted or superseded claim; `E6301`
 /// no span for the ref in the registered report; the check's codes;
-/// `E3202` and the keep's `E3203`; the lock's and the append's.
+/// `E3202` and the keep's `E3203`; `Error::Io` for a registered report that does not read, found before anything is recorded; the lock's and the append's.
+/// An error after the commit names the revision recorded.
 pub fn update_text(
     core: &mut Core,
     cap: &OwnerCap,

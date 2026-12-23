@@ -39,8 +39,8 @@ pub fn is_markdown(rel: &str) -> bool {
 ///
 /// # Errors
 /// `E6601` not a Markdown file; `E3001` outside the project, or not a file
-/// inside it (item 44's existence check, as `file.register` makes it); the
-/// lock's and the append's.
+/// inside it (item 44's existence check, as `file.register` makes it);
+/// `Error::Io` for a registered report that does not read, found before anything is recorded (the new one included); the lock's and the append's.
 pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> {
     let rel = core.relative(path)?;
     if !is_markdown(&rel) {

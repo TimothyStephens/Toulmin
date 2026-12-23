@@ -199,7 +199,8 @@ fn hand_edit(
 ///
 /// # Errors
 /// The lock's and the append's; `Error::Io` for a path that stats but does
-/// not read; `Error::Index`.
+/// not read, and `Error::Io` for a registered report that does not read, found before anything is recorded; `Error::Index`. An error after the commit names
+/// how many events were recorded.
 pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Result<Status> {
     let mut locked = core.lock(cap)?;
     let read_in = locked.read_in.clone();

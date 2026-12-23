@@ -14,7 +14,8 @@ use crate::{Code, Error, Result};
 ///
 /// # Errors
 /// `E6201` unknown ref; `E6202` a claim already retracted or superseded;
-/// `E1002` an empty reason; the lock's and the append's.
+/// `E1002` an empty reason; `Error::Io` for a registered report that does not read, found before anything is recorded; the lock's and the append's. An error
+/// after the commit names the retraction recorded.
 pub fn retract(
     core: &mut Core,
     cap: &OwnerCap,
