@@ -273,8 +273,17 @@ fn registration_on_fixtures() {
             "{bad:?}"
         );
     }
+    // Item 44 and decisions 2026-11-12: a path not in NFC is refused, not
+    // rewritten, so the identity is the spelling on disk.
     assert_eq!(
-        check_input_path("data/caf\u{65}\u{301}.tsv").unwrap(),
+        check_input_path("data/caf\u{65}\u{301}.tsv")
+            .unwrap_err()
+            .catalog_code(),
+        Some(Code::E3001),
+        "NFD"
+    );
+    assert_eq!(
+        check_input_path("data/caf\u{e9}.tsv").unwrap(),
         "data/caf\u{e9}.tsv",
         "NFC"
     );
