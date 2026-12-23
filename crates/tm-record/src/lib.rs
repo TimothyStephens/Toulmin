@@ -111,6 +111,9 @@ pub struct Record {
     header: RecordHeader,
     segment_limit: u64,
     read_only: bool,
+    /// The last packed segment `read_at` decoded. A packed segment is
+    /// written once, when it is sealed, so its bytes never change.
+    packed: std::sync::Mutex<Option<(u64, std::sync::Arc<[u8]>)>>,
 }
 
 impl Record {

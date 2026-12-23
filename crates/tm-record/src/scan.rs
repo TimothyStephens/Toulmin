@@ -4,12 +4,14 @@
 //! reads that position; the Record never reads the index.
 
 use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 use tm_formats::envelope::{Line, read_line};
 use tm_formats::id::EventId;
 
 use crate::head::Head;
-use crate::segment::{self, Frame, FrameError, Loaded, split_lines};
+use crate::segment::{self, Form, Frame, FrameError, Loaded, split_lines};
 use crate::{Code, Error, Record, Result};
 
 /// Where an event's line starts (11.3).
@@ -182,6 +184,14 @@ impl Scan<'_> {
                     header.b, header.len
                 )),
             })?;
+            // A batch that ends at or before `after` holds no event past it:
+            // skip it without parsing its lines.
+            if self
+                .after
+                .is_some_and(|p| p.segment == n && frame.end <= p.offset)
+            {
+                continue;
+            }
             for e in frame_events(n, &frame)? {
                 if self.after.is_none_or(|p| e.position > p) {
                     self.pending.push_back(e);
@@ -240,11 +250,12 @@ impl Record {
     }
 
     /// The event at a position (the Core's resolve-by-ID path, section 9).
+    /// A plain segment is read from the position to the end of the line,
+    /// not whole; a packed one is decoded once and kept for the next call.
     ///
     /// # Errors
     /// `E2103` when no committed event line starts there; `Error::Io`.
     pub fn read_at(&self, position: Position) -> Result<StoredEvent> {
-        let main = self.main_dir();
         let head = self.head()?;
         if position.segment == 0 || position.segment > head.segment {
             return Err(corrupt(format!(
@@ -252,24 +263,79 @@ impl Record {
                 position.segment
             )));
         }
-        let loaded = segment::load(&main, position.segment)?
-            .ok_or_else(|| corrupt(format!("segment {} is missing", position.segment)))?;
-        let end = committed_end(&head, position.segment, &loaded);
-        if position.offset >= end {
-            return Err(corrupt(format!(
+        let end_of = |len: u64| {
+            if position.segment == head.segment {
+                head.offset.min(len)
+            } else {
+                len
+            }
+        };
+        let beyond = |end: u64| {
+            corrupt(format!(
                 "segment {} offset {} is beyond the committed end {end}",
                 position.segment, position.offset
-            )));
-        }
-        let start = usize::try_from(position.offset).unwrap_or(usize::MAX);
-        let rest = &loaded.bytes[start..usize::try_from(end).unwrap_or(usize::MAX)];
-        let nl = rest.iter().position(|b| *b == b'\n').ok_or_else(|| {
+            ))
+        };
+        let no_line = || {
             corrupt(format!(
                 "segment {} offset {}: no line ends before the committed end",
                 position.segment, position.offset
             ))
-        })?;
-        parse_stored(position, &rest[..nl])
+        };
+        let path = segment::plain_path(&self.main_dir(), position.segment);
+        match std::fs::File::open(&path) {
+            Ok(mut file) => {
+                let io = |e| Error::io(&path, e);
+                let end = end_of(file.metadata().map_err(io)?.len());
+                if position.offset >= end {
+                    return Err(beyond(end));
+                }
+                file.seek(SeekFrom::Start(position.offset)).map_err(io)?;
+                let mut line = Vec::new();
+                BufReader::new(file.take(end - position.offset))
+                    .read_until(b'\n', &mut line)
+                    .map_err(io)?;
+                if line.pop() != Some(b'\n') {
+                    return Err(no_line());
+                }
+                parse_stored(position, &line)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let bytes = self.packed_segment(position.segment)?;
+                let end = end_of(bytes.len() as u64);
+                if position.offset >= end {
+                    return Err(beyond(end));
+                }
+                let start = usize::try_from(position.offset).unwrap_or(usize::MAX);
+                let rest = &bytes[start..usize::try_from(end).unwrap_or(usize::MAX)];
+                let nl = rest.iter().position(|b| *b == b'\n').ok_or_else(no_line)?;
+                parse_stored(position, &rest[..nl])
+            }
+            Err(e) => Err(Error::io(&path, e)),
+        }
+    }
+
+    /// Segment `n`'s bytes when only its packed form exists, decoded once
+    /// per process and kept until another packed segment is read.
+    fn packed_segment(&self, n: u64) -> Result<Arc<[u8]>> {
+        let mut kept = self
+            .packed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((m, bytes)) = kept.as_ref()
+            && *m == n
+        {
+            return Ok(Arc::clone(bytes));
+        }
+        let loaded = segment::load(&self.main_dir(), n)?
+            .ok_or_else(|| corrupt(format!("segment {n} is missing")))?;
+        let bytes: Arc<[u8]> = loaded.bytes.into();
+        // A plain file that appeared since the open above is the open
+        // segment, which can still grow: never keep it.
+        if loaded.form == Form::Packed {
+            *kept = Some((n, Arc::clone(&bytes)));
+        }
+        Ok(bytes)
     }
 
     /// Find an event by ID with a linear scan from the first segment (the

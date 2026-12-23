@@ -167,6 +167,11 @@ pub fn sync(index: &mut Index, record: &Record, lock: MainLock) -> Result<Sync> 
             events: rebuild(index, record, lock)?,
         });
     }
+    if h.seq == record_head.seq && h.last_id == record_head.last_id.as_str() {
+        // HEAD names the event the index folded last, and an ID commits to
+        // the whole chain before it: current, with no segment read.
+        return Ok(Sync::Current);
+    }
     if h.seq == 0 {
         // Nothing folded yet, nothing to check.
         let n = fold_after(index, record, None)?;

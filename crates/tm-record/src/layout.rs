@@ -97,6 +97,7 @@ impl Record {
             header,
             segment_limit: SEGMENT_LIMIT,
             read_only: false,
+            packed: std::sync::Mutex::default(),
         };
         let head = Head::initial(record.genesis());
         head.write(&record.main_dir())?;
@@ -139,6 +140,7 @@ impl Record {
             header,
             segment_limit: SEGMENT_LIMIT,
             read_only,
+            packed: std::sync::Mutex::default(),
         })
     }
 }
