@@ -116,35 +116,31 @@ pub fn hash_files(paths: &[PathBuf], settings: &HashSettings) -> Vec<Result<Hash
         return paths.iter().map(|p| hash_file(p, settings)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<Option<Result<Hashed, Error>>> = (0..paths.len()).map(|_| None).collect();
-    let slots = std::sync::Mutex::new(&mut results);
-    thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= paths.len() {
-                        break;
+    // Each worker returns what it hashed, by index; a worker's panic is
+    // raised again here, as `thread::scope` would raise it.
+    let mut done: Vec<(usize, Result<Hashed, Error>)> = thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= paths.len() {
+                            break;
+                        }
+                        mine.push((i, hash_file(&paths[i], settings)));
                     }
-                    let r = hash_file(&paths[i], settings);
-                    if let Ok(mut guard) = slots.lock() {
-                        guard[i] = Some(r);
-                    }
-                }
-            });
-        }
-    });
-    results
-        .into_iter()
-        .map(|r| {
-            r.unwrap_or_else(|| {
-                Err(Error::io(
-                    "",
-                    std::io::Error::other("hashing thread panicked"),
-                ))
+                    mine
+                })
             })
-        })
-        .collect()
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]

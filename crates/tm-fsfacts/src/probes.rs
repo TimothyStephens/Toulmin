@@ -33,7 +33,9 @@ const NETWORK: &[(u64, &str)] = &[
 ];
 
 const LOCAL: &[(u64, &str)] = &[
-    (0xEF53, "ext4"),
+    // One magic number for ext2, ext3 and ext4: statfs cannot tell them
+    // apart, and all three are local.
+    (0xEF53, "ext2/3/4"),
     (0x5846_5342, "xfs"),
     (0x9123_683E, "btrfs"),
     (0x0102_1994, "tmpfs"),
