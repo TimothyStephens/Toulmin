@@ -270,12 +270,13 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
     })
 }
 
-/// `tm claim add`'s refusals that need no lock, in section 9's order:
-/// citability, the `cells` keys at add time (`E6003`; `E3203` when the
-/// cited version's pinned bytes are unavailable, so no table can validate
-/// them), the steps and assertion against the cited specs (the first 11.8
-/// or 11.9 error), and a `page` citation on a file without a page tree
-/// (`E3302`).
+/// `tm claim add`'s refusals that need no lock (section 9's checks), first
+/// failure first: citability; then each citation in the order given, a
+/// `cells` citation's keys at add time (`E6003`; `E3203` when the cited
+/// version's pinned bytes are unavailable, so no table can validate them)
+/// and a `page` citation on a file without a page tree (`E3302`); then the
+/// steps and assertion against the cited specs (the first 11.8 or 11.9
+/// error).
 ///
 /// # Errors
 /// `E6001`, `E6002`, `E6003`, `E3203`, `E6004`, `E6005`, `E6006`, `E3302`.
