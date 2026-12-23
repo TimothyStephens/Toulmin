@@ -2,12 +2,16 @@
 //!
 //! [`OwnerCap`] is the value every Core owner operation and the Record's
 //! main-chain append take. It has a private field and no `Clone`, `Copy`,
-//! `Debug`, or `Default`, so the only way to hold one is to construct it,
-//! and the only constructor is behind the `construct` cargo feature, which
-//! `tm-cli` enables and no other crate does. `tm-agent` and `tm-bridge` are
-//! built standalone in CI with the feature off, and
-//! `scripts/ci/check-owner-cap.sh` fails if any crate other than `tm-cli`
-//! names the constructor.
+//! `Debug`, or `Default`, so the only way to hold one is to construct it.
+//! There are two constructors, each behind a cargo feature:
+//! `OwnerCap::new_for_cli` (`construct`), which `tm-cli` enables and no
+//! other crate does, and `OwnerCap::for_tests` (`test-support`), which a
+//! crate enables only in its `[dev-dependencies]`, so it is in no binary.
+//! `scripts/ci/check-owner-cap.sh` checks all three halves of that: no
+//! crate but this one and `tm-cli` names `new_for_cli`; no manifest enables
+//! `test-support` outside `[dev-dependencies]`; and every binary crate but
+//! `tm-cli` (none in gate A; `tm-agent` and `tm-bridge` in gate B) builds
+//! standalone without `construct`.
 
 /// Proof that the caller is the owner's `tm` process. Every crate may name
 /// this type; only `tm-cli` constructs it.
