@@ -384,13 +384,37 @@ fn lex(src: &str, at: &str) -> Result<Vec<Tok>, Error> {
     Ok(out)
 }
 
+/// The most tokens an expression may hold. The parse tree is no deeper
+/// than its token count, and checking, rendering and dropping it recurse
+/// once per level, so this bounds that recursion for any input. See
+/// docs/decisions.md, "2026-12-23 full review row 13".
+pub const MAX_TOKENS: usize = 512;
+
+/// The deepest nesting an expression may have: parentheses, unary minus,
+/// `not`, and function-call arguments, each a level. The parser recurses
+/// several frames per level.
+pub const MAX_NESTING: usize = 64;
+
 struct P<'a> {
     toks: Vec<Tok>,
     i: usize,
     at: &'a str,
+    depth: usize,
 }
 
 impl P<'_> {
+    /// One more level of nesting, refused past [`MAX_NESTING`].
+    fn enter(&mut self) -> Result<(), Error> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(syntax(
+                self.at,
+                format!("the expression nests deeper than {MAX_NESTING} levels"),
+            ));
+        }
+        Ok(())
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.i)
     }
@@ -434,7 +458,10 @@ impl P<'_> {
     fn not(&mut self) -> Result<Expr, Error> {
         if self.peek_kw("not") {
             self.i += 1;
-            return Ok(Expr::Not(Box::new(self.not()?)));
+            self.enter()?;
+            let inner = self.not()?;
+            self.depth -= 1;
+            return Ok(Expr::Not(Box::new(inner)));
         }
         self.cmp()
     }
@@ -499,7 +526,10 @@ impl P<'_> {
     fn unary(&mut self) -> Result<Expr, Error> {
         if self.peek_op("-") {
             self.i += 1;
-            return Ok(Expr::Neg(Box::new(self.unary()?)));
+            self.enter()?;
+            let inner = self.unary()?;
+            self.depth -= 1;
+            return Ok(Expr::Neg(Box::new(inner)));
         }
         self.primary()
     }
@@ -517,11 +547,13 @@ impl P<'_> {
             Tok::Str(s) => Ok(Expr::Lit(Lit::Str(s))),
             Tok::Quoted(s) => Ok(Expr::Col(s)),
             Tok::Op("(") => {
+                self.enter()?;
                 let e = self.or()?;
                 if !self.peek_op(")") {
                     return Err(self.err("expected ')'"));
                 }
                 self.i += 1;
+                self.depth -= 1;
                 Ok(e)
             }
             Tok::Ident(s) => match s.as_str() {
@@ -547,6 +579,7 @@ impl P<'_> {
             return Err(syntax(self.at, format!("unknown function {name:?}")));
         };
         self.i += 1; // "("
+        self.enter()?;
         let mut args = vec![self.or()?];
         while self.peek_op(",") {
             self.i += 1;
@@ -556,6 +589,7 @@ impl P<'_> {
             return Err(self.err("expected ',' or ')'"));
         }
         self.i += 1;
+        self.depth -= 1;
         let ok = if f == Func::Coalesce {
             args.len() >= 2
         } else {
@@ -583,13 +617,29 @@ impl P<'_> {
 /// Parse an expression. `at` is the pointer of the expression string.
 ///
 /// # Errors
-/// `E6006` for anything 11.18.1 does not derive; `E6004` for a numeric
-/// literal outside the context's range, checked as the parser reaches it
+/// `E6006` for anything 11.18.1 does not derive, for more than
+/// [`MAX_TOKENS`] tokens (checked after the tokens, before the parse), and
+/// for nesting deeper than [`MAX_NESTING`]; `E6004` for a numeric literal
+/// outside the context's range, checked as the parser reaches it
 /// (11.18.1: a token error anywhere, or a syntax error before the
 /// literal, comes first).
 pub fn parse(src: &str, at: &str) -> Result<Expr, Error> {
     let toks = lex(src, at)?;
-    let mut p = P { toks, i: 0, at };
+    if toks.len() > MAX_TOKENS {
+        return Err(syntax(
+            at,
+            format!(
+                "the expression has {} tokens; at most {MAX_TOKENS} are read",
+                toks.len()
+            ),
+        ));
+    }
+    let mut p = P {
+        toks,
+        i: 0,
+        at,
+        depth: 0,
+    };
     let e = p.or()?;
     if p.i != p.toks.len() {
         return Err(p.err("unexpected token after the expression"));
@@ -836,6 +886,23 @@ pub fn comparable(a: Option<Tag>, b: Option<Tag>, eq_ne: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inputs that would recurse past the stack are refused with `E6006`:
+    /// 100,000 unary minus signs or parentheses (the token limit), a long
+    /// chain (the token limit), and 65 nested `not` (the nesting limit).
+    #[test]
+    fn deep_or_long_expressions_are_e6006_not_a_stack_overflow() {
+        let minus = format!("{}x", "-".repeat(100_000));
+        let parens = format!("{}x{}", "(".repeat(50_000), ")".repeat(50_000));
+        let chain = format!("x{}", " or x".repeat(20_000));
+        let nots = format!("{}x", "not ".repeat(MAX_NESTING + 1));
+        for src in [&minus, &parens, &chain, &nots] {
+            let e = parse(src, "/where").unwrap_err();
+            assert_eq!((e.code, e.field.as_deref()), (Code::E6006, Some("/where")));
+        }
+        let at_limit = format!("{}x", "not ".repeat(MAX_NESTING));
+        assert!(parse(&at_limit, "/where").is_ok());
+    }
 
     fn r(s: &str) -> String {
         parse(s, "/x").unwrap().render()
