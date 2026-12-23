@@ -116,8 +116,9 @@ pub(crate) fn nonempty_string<'a>(
     Ok(s)
 }
 
-/// A member that must be one of `allowed`; anything else (including a
-/// non-string) is `c.missing`, the "choice not among its listed values" rule.
+/// A member that must be one of `allowed`. A string not among them is
+/// `c.missing`, the "choice not among its listed values" rule; an absent
+/// member or a non-string is `c.wrong_type`.
 pub(crate) fn choice<'a>(
     m: &'a Map<String, Value>,
     key: &str,
