@@ -117,6 +117,6 @@ def _review(m, at):
         raise _err(_ptr(at, "revision"), "`revision` is an event ID")
     outcome = _choice(m, "outcome", at, REVIEW_OUTCOMES)
     note = m.get("note")
-    if note is not None and not isinstance(note, str):
+    if "note" in m and not isinstance(note, str):
         raise _err(_ptr(at, "note"), "`note` is a string")
     return {"op": "claim.review", "ref": ref, "revision": revision, "outcome": outcome, "note": note}
