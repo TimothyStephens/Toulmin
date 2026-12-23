@@ -113,7 +113,7 @@ impl Record {
     /// on every write).
     pub fn open(root: &Path) -> Result<Record> {
         let path = root.join("record.json");
-        let v = read_small_json(&path).map_err(|e| match e {
+        let v = read_small_json(&path, "record.json").map_err(|e| match e {
             Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
                 Error::code(
                     Code::E2007,

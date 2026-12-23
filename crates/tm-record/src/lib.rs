@@ -200,10 +200,20 @@ pub(crate) fn write_small_json(path: &Path, value: &serde_json::Value) -> Result
     Ok(())
 }
 
-/// Read a small JSON file written by [`write_small_json`].
-pub(crate) fn read_small_json(path: &Path) -> Result<serde_json::Value> {
+/// Read a small JSON file written by [`write_small_json`]; `name` is how a
+/// message names it (`main/HEAD`, `record.json`).
+///
+/// # Errors
+/// `E2103` when the file is not canonical JSON (record corruption, 3.1);
+/// `Error::Io`, a missing file included, which the caller maps.
+pub(crate) fn read_small_json(path: &Path, name: &str) -> Result<serde_json::Value> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-    Ok(tm_formats::canonical::parse_bytes(&bytes)?)
+    tm_formats::canonical::parse_bytes(&bytes).map_err(|e| {
+        Error::code(
+            Code::E2103,
+            format!("{name} ({}) is not canonical JSON: {e}", path.display()),
+        )
+    })
 }
 
 /// `fsync` a directory.

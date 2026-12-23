@@ -110,7 +110,15 @@ impl Head {
     pub fn read_with(main: &Path, max_format: u64) -> Result<Head> {
         refresh_dir(main);
         let path = main.join("HEAD");
-        let v = read_small_json(&path)?;
+        let v = read_small_json(&path, "main/HEAD").map_err(|e| match e {
+            Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+                Error::code(
+                    Code::E2103,
+                    format!("main/HEAD is missing ({})", path.display()),
+                )
+            }
+            other => other,
+        })?;
         let head = Head::from_json_with(&v, max_format).ok_or_else(|| {
             Error::code(
                 Code::E2103,
@@ -173,6 +181,41 @@ impl Head {
 mod tests {
     use super::*;
     use tm_formats::id::genesis;
+
+    /// A `HEAD` that is missing or not canonical JSON, and a `record.json`
+    /// that is not canonical JSON, are record corruption: `E2103`, naming
+    /// the file. A missing `record.json` stays `E2007`.
+    #[test]
+    fn a_missing_or_garbled_head_or_header_is_e2103() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::Record::create(dir.path(), "p", "o", "2026-11-11T12:00:00Z").unwrap();
+        let main = dir.path().join("main");
+        let code_and_text = |r: Result<Head>| {
+            let e = r.unwrap_err();
+            (e.catalog_code(), e.to_string())
+        };
+        std::fs::write(main.join("HEAD"), b"{\"epoch\":").unwrap();
+        let (code, text) = code_and_text(Head::read(&main));
+        assert!(
+            code == Some(Code::E2103) && text.contains("main/HEAD"),
+            "{text}"
+        );
+        std::fs::remove_file(main.join("HEAD")).unwrap();
+        let (code, text) = code_and_text(Head::read(&main));
+        assert!(
+            code == Some(Code::E2103) && text.contains("missing"),
+            "{text}"
+        );
+        std::fs::write(dir.path().join("record.json"), b"not json\n").unwrap();
+        let e = crate::Record::open(dir.path()).err().unwrap();
+        assert!(
+            e.catalog_code() == Some(Code::E2103) && e.to_string().contains("record.json"),
+            "{e}"
+        );
+        std::fs::remove_file(dir.path().join("record.json")).unwrap();
+        let e = crate::Record::open(dir.path()).err().unwrap();
+        assert_eq!(e.catalog_code(), Some(Code::E2007), "{e}");
+    }
 
     #[test]
     fn json_and_files() {
