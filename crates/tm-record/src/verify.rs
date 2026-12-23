@@ -279,7 +279,6 @@ impl Record {
         };
         let len = loaded.bytes.len() as u64;
         let mut end = len;
-        let mut offset_checked = false;
         if n == head.segment {
             if head.offset > len {
                 findings.push(at(
@@ -291,14 +290,27 @@ impl Record {
                         head.offset
                     ),
                 ));
-                offset_checked = true;
             } else {
                 end = head.offset;
             }
         }
-        let mut walked_to = 0u64;
         let mut broke = false;
+        let mut head_inside = false;
         for frame in segment::frames(&loaded.bytes, 0, end) {
+            // HEAD.offset cut into a batch that is whole in the file: that is
+            // a wrong HEAD.offset (3.1), not a removed line or changed byte.
+            if let Err(FrameError::BadHeader { offset } | FrameError::Short { offset, .. }) = &frame
+                && n == head.segment
+                && end < len
+                && let Some(batch_end) = batch_past(&loaded.bytes, *offset, end)
+            {
+                let msg =
+                    format!("HEAD.offset {end} is inside the batch from {offset} to {batch_end}");
+                findings.push(at(FindingKind::HeadOffsetMismatch, n, end, msg));
+                head_inside = true;
+                broke = true;
+                break;
+            }
             match frame {
                 Err(FrameError::BadHeader { offset }) => {
                     findings.push(at(
@@ -327,26 +339,13 @@ impl Record {
                     broke = true;
                     break;
                 }
-                Ok(frame) => {
-                    walked_to = frame.end;
-                    verify_batch(n, &frame, link, findings);
-                }
+                Ok(frame) => verify_batch(n, &frame, link, findings),
             }
         }
         if broke {
             link.prev_id = None;
-        } else if n == head.segment && !offset_checked && walked_to != end {
-            findings.push(at(
-                FindingKind::HeadOffsetMismatch,
-                n,
-                head.offset,
-                format!(
-                    "HEAD.offset {} is inside a batch (batches end at {walked_to})",
-                    head.offset
-                ),
-            ));
         }
-        if n == head.segment && len > head.offset {
+        if n == head.segment && len > head.offset && !head_inside {
             if loaded.form == segment::Form::Packed {
                 // 3.1: the writer never seals past HEAD.offset, and nothing
                 // truncates a packed segment; the lock refuses it the same way.
@@ -440,6 +439,15 @@ fn hash_decoded(compressed: &mut dyn std::io::Read) -> std::io::Result<EventId> 
     Ok(id_from_digest(&hasher.finalize()))
 }
 
+/// Where the batch starting at `offset` ends, when it is whole in `bytes`
+/// and ends past `end`.
+fn batch_past(bytes: &[u8], offset: u64, end: u64) -> Option<u64> {
+    match segment::frames(bytes, offset, bytes.len() as u64).next() {
+        Some(Ok(f)) if f.end > end => Some(f.end),
+        _ => None,
+    }
+}
+
 fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &mut Vec<Finding>) {
     let header = &frame.header;
     // 1. Line count against `n`.
@@ -487,7 +495,8 @@ fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &
         }
         offset += l.len() as u64 + 1;
     }
-    // 3. The payload against `h`.
+    // 3. The payload against `h`. The first failure is the batch's finding,
+    // as for 1 and 2: its links are not checked as well.
     if payload_hash(frame.payload) != header.h {
         findings.push(at(
             FindingKind::BatchHashMismatch,
@@ -495,6 +504,8 @@ fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &
             frame.header_offset,
             format!("batch {} payload does not hash to its header's h", header.b),
         ));
+        link.prev_id = None;
+        return;
     }
     // 4. Links.
     if let Some((o, msg)) = check_links(frame, &events, link) {
@@ -701,5 +712,85 @@ mod tests {
         };
         assert_eq!(err.catalog_code(), Some(Code::E2103));
         assert!(err.to_string().contains("head_offset_mismatch"), "{err}");
+    }
+
+    /// A record with two batches of one event each in its plain open
+    /// segment 1; returns the record and the second batch's frame start.
+    fn two_batches(dir: &std::path::Path) -> (Record, u64) {
+        let r = Record::create(dir, "p", "o", AT).unwrap();
+        let lock = r.lock(&opts(), |_, _| {}).unwrap();
+        let mut head = lock.head_at_lock().clone();
+        let mut starts = Vec::new();
+        for _ in 0..2 {
+            starts.push(head.offset);
+            let b = Batch::build(
+                &head,
+                lock.epoch(),
+                AT,
+                &actor(),
+                Some(&src()),
+                &[event(head.seq + 1)],
+            )
+            .unwrap();
+            head = r.append_locked(&lock, &b).unwrap();
+        }
+        lock.release().unwrap();
+        assert_eq!(head.segment, 1);
+        (r, starts[1])
+    }
+
+    /// 3.1: `HEAD.offset` inside a batch that is whole in the file is
+    /// `head_offset_mismatch`, and the only finding: not the cut batch's
+    /// `segment_line_removed`, nor a torn tail.
+    #[test]
+    fn head_offset_inside_a_batch_is_head_offset_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, second) = two_batches(dir.path());
+        let main = r.main_dir();
+        let mut head = Head::read(&main).unwrap();
+        let end = head.offset;
+        head.offset = second + 5;
+        head.write(&main).unwrap();
+        let findings = r.verify().unwrap();
+        assert_eq!(
+            findings.iter().map(|f| f.kind).collect::<Vec<_>>(),
+            vec![FindingKind::HeadOffsetMismatch],
+            "{findings:?}"
+        );
+        assert!(
+            findings[0]
+                .message
+                .contains(&format!("inside the batch from {second} to {end}")),
+            "{findings:?}"
+        );
+    }
+
+    /// A batch whose payload hash and links both fail gives one finding,
+    /// its first: `batch_hash_mismatch`.
+    #[test]
+    fn a_batch_gives_one_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, second) = two_batches(dir.path());
+        let path = segment::plain_path(&r.main_dir(), 1);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let start = usize::try_from(second).unwrap();
+        let nl = start + bytes[start..].iter().position(|b| *b == b'\n').unwrap();
+        let mut header = segment::BatchHeader::parse(&bytes[start..nl]).unwrap();
+        // Batch 3 after batch 1 breaks the links; a changed `h` the hash.
+        // Both keep the header line's length.
+        header.b = 3;
+        let flipped = header.h.as_str().replace("sha256:", "");
+        let first = if flipped.starts_with('0') { "1" } else { "0" };
+        header.h = EventId::parse(&format!("sha256:{first}{}", &flipped[1..])).unwrap();
+        let line = header.line();
+        assert_eq!(line.len(), nl + 1 - start);
+        bytes.splice(start..=nl, line.into_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let findings = r.verify().unwrap();
+        assert_eq!(
+            findings.iter().map(|f| f.kind).collect::<Vec<_>>(),
+            vec![FindingKind::BatchHashMismatch],
+            "{findings:?}"
+        );
     }
 }
