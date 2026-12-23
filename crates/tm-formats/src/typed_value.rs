@@ -839,7 +839,11 @@ fn to_i128_at_scale(d: &BigDecimal, scale: u8) -> Result<i128, Error> {
 }
 
 fn mismatch(t: SpecType, v: &TypedValue) -> Error {
-    e3102(format!("a {:?} value in a {} column", v.tag(), t.as_str()))
+    e3102(format!(
+        "a {} value in a {} column",
+        v.tag().as_str(),
+        t.as_str()
+    ))
 }
 
 /// Convert a column of typed values to an Arrow array of item 47's type.

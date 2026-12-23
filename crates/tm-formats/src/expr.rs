@@ -199,6 +199,18 @@ enum Tok {
     Op(&'static str),
 }
 
+impl Tok {
+    /// The token as the expression spells it, for a message.
+    fn text(&self) -> String {
+        match self {
+            Tok::Int(s) | Tok::Dec(s) | Tok::Ident(s) => s.clone(),
+            Tok::Str(s) => format!("{s:?}"),
+            Tok::Quoted(s) => format!("`{s}`"),
+            Tok::Op(o) => (*o).to_owned(),
+        }
+    }
+}
+
 /// The decimal context's exponent range, IEEE 754-2008 decimal128's
 /// (11.6, 11.18.2; rulings 35 and 56).
 pub const EMAX: i64 = 6144;
@@ -428,10 +440,9 @@ impl P<'_> {
     }
 
     fn err(&self, msg: &str) -> Error {
-        let near = match self.peek() {
-            None => "end of expression".to_owned(),
-            Some(t) => format!("{t:?}"),
-        };
+        let near = self
+            .peek()
+            .map_or("end of expression".to_owned(), Tok::text);
         syntax(self.at, format!("{msg} (at {near})"))
     }
 
@@ -777,37 +788,41 @@ impl Expr {
             Expr::Lit(Lit::Missing) => None,
             Expr::Col(c) => Some(
                 column_type(c)
-                    .ok_or_else(|| Error::at(Code::E6005, at, format!("unknown column {c:?}")))?,
+                    .ok_or_else(|| Error::at(Code::E6005, at, format!("unknown column `{c}`")))?,
             ),
             Expr::Neg(x) => {
                 let t = x.type_of(column_type, at)?;
                 if !numeric(t) {
-                    return Err(mismatch(format!("unary minus on {t:?}")));
+                    return Err(mismatch(format!("unary minus on {}", type_name(t))));
                 }
                 t
             }
             Expr::Not(x) => {
                 let t = x.type_of(column_type, at)?;
                 if !matches!(t, None | Some(Tag::Bool)) {
-                    return Err(mismatch(format!("not on {t:?}")));
+                    return Err(mismatch(format!("not on {}", type_name(t))));
                 }
                 Some(Tag::Bool)
             }
             Expr::Bin(op, l, r) => {
                 let lt = l.type_of(column_type, at)?;
                 let rt = r.type_of(column_type, at)?;
+                let operands = || {
+                    let (l, r) = (type_name(lt), type_name(rt));
+                    mismatch(format!("{} on {l} and {r}", op.text()))
+                };
                 match op {
                     BinOp::And | BinOp::Or => {
                         if !matches!(lt, None | Some(Tag::Bool))
                             || !matches!(rt, None | Some(Tag::Bool))
                         {
-                            return Err(mismatch(format!("{} on {lt:?} and {rt:?}", op.text())));
+                            return Err(operands());
                         }
                         Some(Tag::Bool)
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                         if !numeric(lt) || !numeric(rt) {
-                            return Err(mismatch(format!("{} on {lt:?} and {rt:?}", op.text())));
+                            return Err(operands());
                         }
                         if *op == BinOp::Div {
                             Some(Tag::Dec)
@@ -822,7 +837,7 @@ impl Expr {
                     }
                     _ => {
                         if !comparable(lt, rt, matches!(op, BinOp::Eq | BinOp::Ne)) {
-                            return Err(mismatch(format!("{} on {lt:?} and {rt:?}", op.text())));
+                            return Err(operands());
                         }
                         Some(Tag::Bool)
                     }
@@ -834,17 +849,16 @@ impl Expr {
                     types.push(a.type_of(column_type, at)?);
                 }
                 match f {
-                    Func::Abs => {
+                    Func::Abs | Func::Log | Func::Log2 | Func::Log10 | Func::Exp => {
                         if !numeric(types[0]) {
-                            return Err(mismatch(format!("abs of {:?}", types[0])));
+                            let t = type_name(types[0]);
+                            return Err(mismatch(format!("{} of {t}", f.name())));
                         }
-                        types[0]
-                    }
-                    Func::Log | Func::Log2 | Func::Log10 | Func::Exp => {
-                        if !numeric(types[0]) {
-                            return Err(mismatch(format!("{} of {:?}", f.name(), types[0])));
+                        if *f == Func::Abs {
+                            types[0]
+                        } else {
+                            Some(Tag::Dec)
                         }
-                        Some(Tag::Dec)
                     }
                     Func::Coalesce => {
                         let mut common: Option<Tag> = None;
@@ -854,7 +868,8 @@ impl Expr {
                                 (Some(a), b) if a == b => a,
                                 (Some(Tag::Int | Tag::Dec), Tag::Int | Tag::Dec) => Tag::Dec,
                                 (Some(a), b) => {
-                                    return Err(mismatch(format!("coalesce of {a:?} and {b:?}")));
+                                    let (a, b) = (a.as_str(), b.as_str());
+                                    return Err(mismatch(format!("coalesce of {a} and {b}")));
                                 }
                             });
                         }
@@ -864,6 +879,13 @@ impl Expr {
             }
         })
     }
+}
+
+/// The 11.6 name of an operand type for a message; `None` is an untyped
+/// `missing`.
+#[must_use]
+pub fn type_name(t: Option<Tag>) -> &'static str {
+    t.map_or("untyped missing", Tag::as_str)
 }
 
 /// Whether two operand types compare under 11.18.2 (`eq_ne` for `=` and

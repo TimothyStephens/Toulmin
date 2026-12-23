@@ -250,7 +250,7 @@ fn comparable_expected(v: &TypedValue, at: &str) -> Result<(), Error> {
         return Err(Error::at(
             Code::E6004,
             at,
-            format!("`expected` cannot be {:?}", v.tag()),
+            format!("`expected` cannot be {}", v.tag().as_str()),
         ));
     }
     Ok(())
@@ -304,7 +304,7 @@ fn check_op(op: Cmp, exp: &Expected) -> Result<(), Error> {
         return Err(Error::at(
             Code::E6004,
             "/op",
-            format!("{t:?} values take only eq and ne"),
+            format!("{} values take only eq and ne", t.as_str()),
         ));
     }
     Ok(())
@@ -317,7 +317,7 @@ fn check_tol(exp: &Expected, tol: Option<&Tol>) -> Result<(), Error> {
         return Err(Error::at(
             Code::E6004,
             "/tol",
-            format!("`tol` does not apply to {t:?}"),
+            format!("`tol` does not apply to {}", t.as_str()),
         ));
     }
     Ok(())

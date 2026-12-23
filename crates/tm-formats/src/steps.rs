@@ -77,6 +77,21 @@ pub enum AggFn {
     Median,
 }
 
+impl AggFn {
+    /// The 11.8 spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            AggFn::Count => "count",
+            AggFn::Sum => "sum",
+            AggFn::Mean => "mean",
+            AggFn::Min => "min",
+            AggFn::Max => "max",
+            AggFn::Median => "median",
+        }
+    }
+}
+
 /// One aggregate of a `group`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Aggregate {
@@ -589,7 +604,7 @@ fn check_op<'s>(
                 return Err(Error::at(
                     Code::E6004,
                     wat,
-                    format!("`where` gives {t:?}, not a boolean"),
+                    format!("`where` gives {}, not a boolean", crate::expr::type_name(t)),
                 ));
             }
         }
@@ -664,7 +679,7 @@ fn check_op<'s>(
                         return Err(Error::at(
                             Code::E6004,
                             cat,
-                            format!("{:?} does not take a {t:?} column", a.func),
+                            format!("{} does not take a {} column", a.func.name(), t.as_str()),
                         ));
                     }
                 };
@@ -675,7 +690,7 @@ fn check_op<'s>(
                     return Err(Error::at(
                         Code::E6002,
                         ptr(&aat, "as"),
-                        format!("column {:?} is already present", a.as_),
+                        format!("column `{}` is already present", a.as_),
                     ));
                 }
                 out.add(&a.as_, out_t, &ptr(&aat, "as"))?;
@@ -695,7 +710,7 @@ fn check_op<'s>(
                     return Err(Error::at(
                         Code::E6004,
                         pat,
-                        format!("cannot join {lt:?} with {rt:?}"),
+                        format!("cannot join {} with {}", lt.as_str(), rt.as_str()),
                     ));
                 }
             }

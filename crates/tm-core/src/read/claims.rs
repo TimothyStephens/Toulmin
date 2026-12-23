@@ -964,7 +964,7 @@ mod tests {
     /// shown as no system check; a recorded outcome is shown as it is.
     #[test]
     fn an_errored_check_shows_its_assertion_as_error_and_no_assertion_shows_none() {
-        let error = json!({"code": "E6004", "message": "< on Some(Str) and Some(Dec)"});
+        let error = json!({"code": "E6004", "message": "< on str and dec"});
         assert_eq!(shown_assertion(None, Some(&error)), Some("error"));
         assert_eq!(shown_assertion(None, Some(&Value::Null)), None);
         assert_eq!(shown_assertion(None, None), None);
