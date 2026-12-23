@@ -406,6 +406,37 @@ fn two_processes_contend_local() {
     two_processes_contend(dir.path());
 }
 
+/// A lock file a killed writer left empty is broken after the takeover
+/// timeout like any stale lock, but names no holder, so the acquisition
+/// records no takeover and the next batch commits (3.1).
+#[test]
+fn an_empty_stale_lock_is_broken_without_a_takeover_record() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let record = new_record(dir.path());
+    std::fs::write(dir.path().join("main").join("lock"), b"").expect("empty lock");
+    let lock = record
+        .lock(&opts(200, Some(2000)), |_, _| {})
+        .expect("takeover");
+    assert!(
+        lock.taken_over().is_none() && lock.taken_over_body().is_none(),
+        "an empty lock file names no displaced holder"
+    );
+    record
+        .append_locked(&lock, &batch(&lock, 1))
+        .expect("append after breaking the empty lock");
+    lock.release().expect("release");
+    let types: Vec<String> = record
+        .events()
+        .expect("scan")
+        .map(|e| e.expect("event").type_name().to_owned())
+        .collect();
+    assert_eq!(
+        types,
+        vec!["settings.changed".to_owned()],
+        "no lock.taken_over"
+    );
+}
+
 #[test]
 fn paused_holder_is_fenced_out_local() {
     let dir = tempfile::tempdir().expect("tmp");

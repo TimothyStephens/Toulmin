@@ -425,7 +425,11 @@ impl Record {
                 // by renaming it aside: exactly one waiter wins the rename.
                 if read_lock_raw(&main)?.as_deref() == Some(raw.as_slice()) {
                     match std::fs::rename(&path, main.join(STALE_LOCK)) {
-                        Ok(()) => taken_over = Some(holder),
+                        // 3.1: a holder is displaced only when the file
+                        // parses as one; an empty or torn file (a writer
+                        // killed between creating and writing it) names no
+                        // holder, so no `lock.taken_over` is recorded.
+                        Ok(()) => taken_over = (holder.epoch != 0).then_some(holder),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(Error::io(&path, e)),
                     }
