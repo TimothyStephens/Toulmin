@@ -4,7 +4,7 @@
 //! [`parse`] is a strict I-JSON reader (RFC 7493): any syntax error,
 //! duplicate member name, lone surrogate, or `NaN`/`Infinity` token is
 //! `E1003`, and a number with a fraction or exponent, a minus zero, or an
-//! integer outside plus or minus 2^53 is `E1001`. [`canonical`] serializes
+//! integer outside plus or minus 2^53-1 is `E1001`. [`canonical`] serializes
 //! a value with members sorted by UTF-16 code units and refuses any number
 //! that is not such an integer with `E1001`.
 //!
@@ -13,6 +13,7 @@
 //! reported where the scanner meets them, a duplicate name when its object
 //! closes, and a lone surrogate only once the whole document has parsed.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use serde_json::{Map, Number, Value};
@@ -21,6 +22,10 @@ use crate::errors::{Code, Error};
 
 /// The largest integer magnitude a hashed record may hold as a JSON number.
 pub const INT_LIMIT: u64 = (1 << 53) - 1;
+
+/// The lone surrogates of a string: byte offset of each U+FFFD put in its
+/// place, and the code unit it replaced.
+type Surrogates = Vec<(usize, u32)>;
 
 /// Parse UTF-8 bytes strictly. Invalid UTF-8 is `E1003`.
 ///
@@ -117,7 +122,7 @@ impl Parser<'_> {
     fn object(&mut self) -> Result<Value, Error> {
         self.enter()?;
         self.i += 1;
-        let mut pairs: Vec<(String, Value)> = Vec::new();
+        let mut pairs: Vec<((String, Surrogates), Value)> = Vec::new();
         self.ws();
         if self.peek() == Some(b'}') {
             self.i += 1;
@@ -127,7 +132,7 @@ impl Parser<'_> {
                 if self.peek() != Some(b'"') {
                     return Err(self.syntax("expected a member name"));
                 }
-                let k = self.string()?;
+                let k = self.string_marked()?;
                 self.ws();
                 if self.peek() != Some(b':') {
                     return Err(self.syntax("expected ':'"));
@@ -149,14 +154,15 @@ impl Parser<'_> {
         }
         self.depth -= 1;
         let mut map = Map::new();
+        let mut seen = HashSet::new();
         for (k, v) in pairs {
-            if map.contains_key(&k) {
+            if !seen.insert(k.clone()) {
                 return Err(Error::new(
                     Code::E1003,
-                    format!("not I-JSON: duplicate member name {k:?}"),
+                    format!("not I-JSON: duplicate member name {:?}", k.0),
                 ));
             }
-            map.insert(k, v);
+            map.insert(k.0, v);
         }
         Ok(Value::Object(map))
     }
@@ -206,8 +212,15 @@ impl Parser<'_> {
     }
 
     fn string(&mut self) -> Result<String, Error> {
+        self.string_marked().map(|(s, _)| s)
+    }
+
+    /// A string, and where its lone surrogates were replaced by U+FFFD:
+    /// two names are the same member only if both agree.
+    fn string_marked(&mut self) -> Result<(String, Surrogates), Error> {
         self.i += 1;
         let mut out = String::new();
+        let mut lone = Surrogates::new();
         loop {
             let start = self.i;
             while let Some(b) = self.peek() {
@@ -224,7 +237,7 @@ impl Parser<'_> {
             match self.peek() {
                 Some(b'"') => {
                     self.i += 1;
-                    return Ok(out);
+                    return Ok((out, lone));
                 }
                 Some(b'\\') => {
                     self.i += 1;
@@ -257,9 +270,11 @@ impl Parser<'_> {
                                 }
                                 self.i = save;
                                 self.lone_surrogate = true;
+                                lone.push((out.len(), hi));
                                 out.push('\u{fffd}');
                             } else if (0xDC00..0xE000).contains(&hi) {
                                 self.lone_surrogate = true;
+                                lone.push((out.len(), hi));
                                 out.push('\u{fffd}');
                             } else {
                                 out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
@@ -297,14 +312,19 @@ impl Parser<'_> {
         }
         let int_end = self.i;
         let mut float = false;
+        // A `.` or exponent with no digits after it is not part of the
+        // number: the token ends before it and is classified (`-0.` is a
+        // minus zero, `1.5e` a float, both E1001), and the parser then meets
+        // the stray character as a syntax error. Python's scanner does the
+        // same, so the codes agree.
         if self.peek() == Some(b'.') {
             let save = self.i;
             self.i += 1;
             if self.digits() == 0 {
                 self.i = save;
-                return Err(self.syntax("bad number"));
+            } else {
+                float = true;
             }
-            float = true;
         }
         if let Some(b'e' | b'E') = self.peek() {
             let save = self.i;
@@ -314,9 +334,9 @@ impl Parser<'_> {
             }
             if self.digits() == 0 {
                 self.i = save;
-                return Err(self.syntax("bad number"));
+            } else {
+                float = true;
             }
-            float = true;
         }
         let text = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("?");
         if float {
@@ -364,7 +384,7 @@ fn number_text(n: &Number) -> Result<String, Error> {
     }
     Err(Error::new(
         Code::E1001,
-        format!("integer outside plus or minus 2^53: {n}"),
+        format!("integer outside plus or minus 2^53-1: {n}"),
     ))
 }
 
@@ -433,7 +453,7 @@ fn write_value(v: &Value, out: &mut String) -> Result<(), Error> {
 ///
 /// # Errors
 /// `E1001` if the value holds a float or an integer outside plus or minus
-/// 2^53.
+/// 2^53-1.
 pub fn canonical(v: &Value) -> Result<String, Error> {
     let mut out = String::new();
     write_value(v, &mut out)?;
@@ -486,6 +506,29 @@ mod tests {
         // and over a lone surrogate seen anywhere.
         assert_eq!(parse(r#"{"a":1,"a":2.5}"#).unwrap_err().code, Code::E1001);
         assert_eq!(parse(r#"["\udc00",1.5]"#).unwrap_err().code, Code::E1001);
+        // Two different lone surrogates are two names, so the float after
+        // the object is met first, as in Python; the same one twice is a
+        // duplicate.
+        assert_eq!(
+            parse(r#"[{"\ud800":1,"\ud801":2},1.5]"#).unwrap_err().code,
+            Code::E1001
+        );
+        let dup = parse(r#"[{"\ud800":1,"\ud800":2},1.5]"#).unwrap_err();
+        assert_eq!(dup.code, Code::E1003, "{dup:?}");
+        assert!(dup.message.contains("duplicate"), "{dup:?}");
+        // A number token ends where the grammar does; it is classified
+        // before the stray character is met (Python's codes).
+        for (t, code) in [
+            ("-0.", Code::E1001),
+            ("[-0.]", Code::E1001),
+            ("1.5e", Code::E1001),
+            ("[1.5e,2]", Code::E1001),
+            ("1.", Code::E1003),
+            ("1e", Code::E1003),
+            ("1.e5", Code::E1003),
+        ] {
+            assert_eq!(parse(t).unwrap_err().code, code, "{t}");
+        }
     }
 
     #[test]
