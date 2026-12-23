@@ -3386,3 +3386,9 @@ The m6 entry (2026-12-20) keeps its "until B's next scan", followed by the separ
 
 **Why.** Full review of b64633c, row 80 (the doc). Recorded because the behaviour departs from 11.17's wording; whether the design text or the code should change is the owner's call. A literal substring is what someone searching for a title fragment expects, and needs no escaping of `%` or `_` in the CLI's `--text`.
 
+
+## 2026-12-23 RUSTSEC-2026-0716: ammonia 4.2.5 to 4.2.7 (owner)
+
+**What.** `Cargo.toml` pins `ammonia = "=4.2.7"`; Cargo.lock changes ammonia's version and nothing else (no crate added or removed, so deny.toml's ban list is unchanged). `cargo deny --locked check` passes again: advisories, bans, licenses and sources.
+
+**Why.** RUSTSEC-2026-0716 (published 2026-12-22): ammonia up to 4.2.6 lets a `javascript:` URL through when the `math` and `set` tags and `set`'s `href` are allowed; 4.2.7 fixes it. Toulmin's sanitizer (`view::sanitizer`, ammonia's default list without `img`) allows neither tag, so it was not exposed, but the advisory failed the deny gate on every branch. The owner chose upgrading over an ignore entry (2026-12-23). Rejected: ignoring the advisory by ID, which would keep shipping an affected version.
