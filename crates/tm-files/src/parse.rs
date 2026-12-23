@@ -599,11 +599,31 @@ fn typed_table(rows: &[Vec<Cell>], spec: &ParseSpec) -> Result<Vec<Vec<TypedValu
                 }
                 v = TypedValue::Dec(at_scale);
             }
+            if matches!(column.ty, SpecType::Int | SpecType::Dec) && wider_than_decimal128(&v) {
+                return Err(e3102(
+                    i + 1,
+                    &column.name,
+                    "the value is wider than 38 digits at the column's scale",
+                ));
+            }
             typed.push(v);
         }
         out.push(typed);
     }
     Ok(out)
+}
+
+/// Whether an `int`, or a `dec` already at its column's scale, has more
+/// than 38 digits, so it is no `Decimal128(38, s)` (item 47). Checked per
+/// cell, so the refusal names the row and column (11.7).
+fn wider_than_decimal128(v: &TypedValue) -> bool {
+    let n = match v {
+        TypedValue::Int(n) => n.clone(),
+        TypedValue::Dec(d) => d.as_bigint_and_exponent().0,
+        _ => return false,
+    };
+    // 10^38 needs 127 bits, so anything shorter fits without the text.
+    n.bits() >= 127 && n.magnitude().to_string().len() > 38
 }
 
 /// The positions of the key columns in spec order.
@@ -792,16 +812,26 @@ pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> R
 /// # Errors
 /// `E3102` if the batch is not of the spec's item 47 types.
 pub fn typed_rows(batch: &RecordBatch, spec: &ParseSpec) -> Result<Vec<Vec<TypedValue>>> {
-    let mut rows = Vec::with_capacity(batch.num_rows());
-    for r in 0..batch.num_rows() {
-        let mut row = Vec::with_capacity(spec.columns.len());
-        for c in &spec.columns {
-            let array = batch.column_by_name(&c.name).ok_or_else(|| {
+    if batch.num_rows() == 0 {
+        return Ok(Vec::new());
+    }
+    // Each column is looked up by name once, not once per cell.
+    let arrays = spec
+        .columns
+        .iter()
+        .map(|c| {
+            batch.column_by_name(&c.name).ok_or_else(|| {
                 Error::code(
                     Code::E3102,
                     format!("column {:?} is not in the batch", c.name),
                 )
-            })?;
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut rows = Vec::with_capacity(batch.num_rows());
+    for r in 0..batch.num_rows() {
+        let mut row = Vec::with_capacity(spec.columns.len());
+        for (c, array) in spec.columns.iter().zip(&arrays) {
             row.push(from_arrow(array.as_ref(), r, c.ty)?);
         }
         rows.push(row);

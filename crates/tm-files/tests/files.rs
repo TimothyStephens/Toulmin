@@ -461,15 +461,17 @@ fn a_spec_with_each_type_and_the_parse_failures() {
         e.to_string().contains("row 2") && e.to_string().contains("\"n\""),
         "{e}"
     );
-    // An integer wider than 38 digits.
+    // An integer wider than 38 digits, named by row and column (11.7).
     fs::write(
         tmp.path().join("wide.csv"),
-        "k,n\na,123456789012345678901234567890123456789\n",
+        "k,n\na,1\nb,123456789012345678901234567890123456789\n",
     )
     .unwrap();
-    assert_eq!(
-        code(parse(&tmp.path().join("wide.csv"), &spec_kn, &st)).catalog_code(),
-        Some(Code::E3102)
+    let e = code(parse(&tmp.path().join("wide.csv"), &spec_kn, &st));
+    assert_eq!(e.catalog_code(), Some(Code::E3102));
+    assert!(
+        e.to_string().contains("row 2") && e.to_string().contains("\"n\""),
+        "{e}"
     );
     // nan in a non-float64 column.
     fs::write(tmp.path().join("nan.csv"), "k,n\na,NaN\n").unwrap();
