@@ -10,9 +10,9 @@ use tm_claims::spans::scan;
 use tm_formats::id::{ClaimRef, ReportHandle};
 use tm_index::Param;
 
+use crate::Result;
 use crate::ops::{Core, reports};
 use crate::read::claims::{claim_row, revision_content};
-use crate::{Code, Error, Result};
 
 /// One scanned span as the `spans` table holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,13 +254,5 @@ pub fn check(core: &mut Core, report: Option<&str>) -> Result<Vec<SpanDrift>> {
         None => None,
     };
     rescan(core)?;
-    if let Some(h) = handle {
-        let mut tx = core.tx()?;
-        let known = reports(&mut tx)?.iter().any(|r| r.report == h);
-        tx.rollback()?;
-        if !known {
-            return Err(Error::code(Code::E6201, format!("no report {h}")));
-        }
-    }
     drifts(core, handle)
 }

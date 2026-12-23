@@ -167,7 +167,7 @@ pub fn keep(
     fingerprint_only: bool,
     confirm_large: bool,
 ) -> Result<Keep> {
-    let (identity, row) = resolve_version(core, version)?;
+    let (identity, row) = resolve_version(core, version, "keep this file")?;
     let v = read_version(core, &row)?;
     // The transition and the size rules are checked before any bytes move.
     let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
@@ -344,7 +344,17 @@ pub fn keep_planned(
     Ok(out)
 }
 
-fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::VersionRow)> {
+/// A version handle, or a file handle or path meaning its latest version.
+/// `what` completes the refusal for a file with no version ("cannot
+/// {what}: … has no version yet").
+///
+/// # Errors
+/// `E3007` unknown file or version; `E3201` no version yet.
+pub(super) fn resolve_version(
+    core: &mut Core,
+    text: &str,
+    what: &str,
+) -> Result<(Identity, super::VersionRow)> {
     if let Some(h) = VersionHandle::parse(text) {
         let row = file_by_handle_or_path(core, &h.file.to_string())?;
         let mut tx = core.tx()?;
@@ -360,7 +370,7 @@ fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::Vers
     let v = v.ok_or_else(|| {
         Error::code(
             Code::E3201,
-            format!("cannot keep this file: {text} has no version yet"),
+            format!("cannot {what}: {text} has no version yet"),
         )
     })?;
     Ok((row.identity, v))

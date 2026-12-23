@@ -1630,43 +1630,40 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
             value: format!("{} claims", text(&show["cited_count"])),
         },
     ];
-    let spec = show["parse_spec"]
-        .as_object()
-        .filter(|_| !show["parse_spec"].is_null())
-        .map(|p| {
-            let s = &p["spec"];
-            SpecView {
-                format: text(&s["format"]),
-                delimiter: opt_text(&s["delimiter"]),
-                header: text_or(&s["header"], "none"),
-                key: s["key"]
-                    .as_array()
-                    .map(|a| a.iter().map(text).collect::<Vec<_>>().join(", "))
-                    .unwrap_or_default(),
-                nan: text(&s["nan"]),
-                inf: text(&s["inf"]),
-                columns: s["columns"]
-                    .as_array()
-                    .unwrap_or(&empty)
-                    .iter()
-                    .map(|c| ColumnView {
-                        name: text(&c["name"]),
-                        ty: text(&c["type"]),
-                        scale: text(&c["scale"]),
-                        missing: c["missing"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .map(|t| format!("{:?}", text(t)))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            })
-                            .unwrap_or_default(),
-                    })
-                    .collect(),
-                fingerprint: text(&p["fingerprint"]),
-            }
-        });
+    let spec = show["parse_spec"].as_object().map(|p| {
+        let s = &p["spec"];
+        SpecView {
+            format: text(&s["format"]),
+            delimiter: opt_text(&s["delimiter"]),
+            header: text_or(&s["header"], "none"),
+            key: s["key"]
+                .as_array()
+                .map(|a| a.iter().map(text).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default(),
+            nan: text(&s["nan"]),
+            inf: text(&s["inf"]),
+            columns: s["columns"]
+                .as_array()
+                .unwrap_or(&empty)
+                .iter()
+                .map(|c| ColumnView {
+                    name: text(&c["name"]),
+                    ty: text(&c["type"]),
+                    scale: text(&c["scale"]),
+                    missing: c["missing"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|t| format!("{:?}", text(t)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            fingerprint: text(&p["fingerprint"]),
+        }
+    });
     let page = FilePage {
         file: file.to_string(),
         path: text(&show["path"]),
