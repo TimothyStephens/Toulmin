@@ -576,9 +576,12 @@ fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Resu
         .ok_or_else(|| e3102(row, &column.name, format!("{text:?} is not {}", t.as_str())))
 }
 
-fn typed_table(rows: &[Vec<Cell>], spec: &ParseSpec) -> Result<Vec<Vec<TypedValue>>> {
+/// Type every cell. Takes the cells by value so each row's text is freed
+/// as soon as it is typed, and the two copies of the table do not
+/// coexist whole.
+fn typed_table(rows: Vec<Vec<Cell>>, spec: &ParseSpec) -> Result<Vec<Vec<TypedValue>>> {
     let mut out = Vec::with_capacity(rows.len());
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows.into_iter().enumerate() {
         let mut typed = Vec::with_capacity(row.len());
         for (cell, column) in row.iter().zip(&spec.columns) {
             let mut v = type_cell(cell, column, spec, i + 1)?;
@@ -700,10 +703,22 @@ pub fn matches_spec(batch: &RecordBatch, spec: &ParseSpec) -> bool {
             })
 }
 
-fn batch_of(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<RecordBatch> {
+/// The typed rows as item 47's Arrow columns. The values are moved, not
+/// copied, into one vector per column, and each column's vector is freed
+/// once its Arrow array is built.
+fn batch_of(rows: Vec<Vec<TypedValue>>, spec: &ParseSpec) -> Result<RecordBatch> {
+    let mut columns: Vec<Vec<TypedValue>> = spec
+        .columns
+        .iter()
+        .map(|_| Vec::with_capacity(rows.len()))
+        .collect();
+    for row in rows {
+        for (column, v) in columns.iter_mut().zip(row) {
+            column.push(v);
+        }
+    }
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(spec.columns.len());
-    for (ci, c) in spec.columns.iter().enumerate() {
-        let values: Vec<TypedValue> = rows.iter().map(|r| r[ci].clone()).collect();
+    for (values, c) in columns.into_iter().zip(&spec.columns) {
         arrays.push(to_arrow(&values, c.ty, c.scale.unwrap_or(0))?);
     }
     Ok(RecordBatch::try_new(Arc::new(spec_schema(spec)), arrays)?)
@@ -722,9 +737,9 @@ fn batch_of(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<RecordBatch> {
 /// or `Error::Io`.
 pub fn parse(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result<RecordBatch> {
     let raw = cells(path, spec, settings)?;
-    let rows = typed_table(&raw, spec)?;
+    let rows = typed_table(raw, spec)?;
     check_keys(&rows, spec)?;
-    batch_of(&rows, spec)
+    batch_of(rows, spec)
 }
 
 /// Complete an owner's draft spec for `path` (`tm table spec`, item 47):
@@ -801,9 +816,9 @@ pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> R
         }
     }
     let spec = ParseSpec::from_json(&completed)?;
-    let rows = typed_table(&raw, &spec)?;
+    let rows = typed_table(raw, &spec)?;
     check_keys(&rows, &spec)?;
-    let batch = batch_of(&rows, &spec)?;
+    let batch = batch_of(rows, &spec)?;
     Ok(Table { batch, spec })
 }
 
