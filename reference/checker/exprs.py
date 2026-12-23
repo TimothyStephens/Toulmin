@@ -61,7 +61,9 @@ def tokenize(text):
         if c in " \t\r\n":
             i += 1
             continue
-        if c.isdigit():
+        # ASCII digits only: str.isdigit() also accepts "²" and other
+        # Unicode digits, which NUMBER_RE then fails to match.
+        if "0" <= c <= "9":
             m = NUMBER_RE.match(text, i)
             tokens.append(("NUM", m.group(0)))
             i = m.end()
