@@ -60,7 +60,8 @@ pub struct DateTime {
 pub enum TypedValue {
     /// `{"t":"int","v":"42"}`.
     Int(BigInt),
-    /// `{"t":"dec","v":"0.00310"}`, scale as written (never negative).
+    /// `{"t":"dec","v":"0.00310"}`, scale as written. A negative scale
+    /// (from arithmetic) is written, and compared, as trailing zeros.
     Dec(BigDecimal),
     /// `{"t":"str","v":"..."}`, NFC.
     Str(String),
@@ -84,9 +85,7 @@ impl PartialEq for TypedValue {
     #[allow(clippy::match_same_arms, reason = "the arms bind different types")]
     fn eq(&self, other: &TypedValue) -> bool {
         match (self, other) {
-            (TypedValue::Dec(a), TypedValue::Dec(b)) => {
-                a.as_bigint_and_exponent() == b.as_bigint_and_exponent()
-            }
+            (TypedValue::Dec(a), TypedValue::Dec(b)) => dec_parts(a) == dec_parts(b),
             (TypedValue::Int(a), TypedValue::Int(b)) => a == b,
             (TypedValue::Str(a), TypedValue::Str(b)) => a == b,
             (TypedValue::Bool(a), TypedValue::Bool(b)) => a == b,
@@ -101,6 +100,18 @@ impl PartialEq for TypedValue {
 }
 
 impl Eq for TypedValue {}
+
+/// Coefficient and scale of a `dec` as [`dec_text`] writes it: a negative
+/// scale (`1E+2` from arithmetic or a parser) is expanded to scale 0, so
+/// `1E+2` and `100` have one encoding and compare equal.
+fn dec_parts(d: &BigDecimal) -> (BigInt, i64) {
+    let (n, scale) = d.as_bigint_and_exponent();
+    if scale < 0 {
+        d.with_scale(0).into_bigint_and_exponent()
+    } else {
+        (n, scale)
+    }
+}
 
 /// The type tag of a typed value, as used by type checking (11.18.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -288,8 +299,13 @@ pub fn parse_dec_written(s: &str, limit: u32) -> Option<BigDecimal> {
     let (n, frac) = parse_dec_text(mantissa)?.as_bigint_and_exponent();
     let exp: i64 = exp.parse().ok()?;
     let scale = frac.checked_sub(exp)?;
-    let width = i64::try_from(n.magnitude().to_string().len()).ok()?;
     let limit = i64::from(limit);
+    if n.sign() == Sign::NoSign {
+        // Zero is `0` before the point at any exponent: `0e40` is 0, and
+        // must not reach the power of ten below.
+        return (scale <= limit).then(|| BigDecimal::new(n, scale.max(0)));
+    }
+    let width = i64::try_from(n.magnitude().to_string().len()).ok()?;
     if scale > limit || width.checked_sub(scale)? > limit {
         return None;
     }
@@ -342,33 +358,25 @@ pub fn round_to_context(d: &BigDecimal) -> BigDecimal {
     }
     let (_, scale) = d.as_bigint_and_exponent();
     let drop = i64::try_from(digits - DECIMAL_DIGITS).unwrap_or(i64::MAX);
-    d.with_scale_round(scale - drop, RoundingMode::HalfEven)
+    let rounded = d.with_scale_round(scale - drop, RoundingMode::HalfEven);
+    if rounded.digits() <= DECIMAL_DIGITS {
+        return rounded;
+    }
+    // A round-up carried into a new leading digit (9.99...95 to 10.00...0):
+    // the result is a power of ten, so dropping one more zero is exact.
+    rounded.with_scale_round(scale - drop - 1, RoundingMode::HalfEven)
 }
 
-/// Build a positional decimal from a digit string and a decimal exponent
-/// (`value = 0.d1d2d3... * 10^point`-style input is avoided: here
-/// `value = digits * 10^exp`). Trailing zeros of `digits` are kept.
+/// The decimal `digits * 10^exp`, negated when `neg`, positional: scale
+/// `-exp` for a negative `exp`, else scale 0. Trailing zeros of `digits`
+/// are kept.
 fn dec_from_digits(neg: bool, digits: &str, exp: i64) -> BigDecimal {
     let mut n: BigInt = digits.parse().unwrap_or_default();
     if neg {
         n = -n;
     }
-    if exp >= 0 {
-        // Integer: expand to scale 0 so the text has no exponent.
-        let mut s = digits.to_owned();
-        if s != "0" {
-            for _ in 0..exp {
-                s.push('0');
-            }
-        }
-        let mut m: BigInt = s.parse().unwrap_or_default();
-        if neg {
-            m = -m;
-        }
-        BigDecimal::new(m, 0)
-    } else {
-        BigDecimal::new(n, -exp)
-    }
+    let d = BigDecimal::new(n, -exp);
+    if exp > 0 { d.with_scale(0) } else { d }
 }
 
 /// Split Rust's `{:e}` output (`d.ddde±x`) into sign, digits without the
@@ -824,7 +832,7 @@ fn to_i128_at_scale(d: &BigDecimal, scale: u8) -> Result<i128, Error> {
     }
     let (n, _) = d.with_scale(i64::from(scale)).into_bigint_and_exponent();
     let v: i128 = i128::try_from(n).map_err(|_| e3102("value wider than 38 digits"))?;
-    if v.abs() > MAX_DEC128 {
+    if v.unsigned_abs() > MAX_DEC128.unsigned_abs() {
         return Err(e3102("value wider than 38 digits"));
     }
     Ok(v)
@@ -1030,6 +1038,8 @@ mod tests {
         assert_eq!(w("-2.5E1").as_deref(), Some("-25"));
         assert_eq!(w("0e5").as_deref(), Some("0"));
         assert_eq!(w("0.00e1").as_deref(), Some("0.0"));
+        assert_eq!(w("0e40").as_deref(), Some("0"), "zero past the width");
+        assert_eq!(w("0e999999999").as_deref(), Some("0"));
         assert_eq!(w("1.25").as_deref(), Some("1.25"), "no exponent");
         for bad in [
             "1e",
@@ -1060,6 +1070,12 @@ mod tests {
         assert_eq!(
             dec_text(&round_to_context(&d)),
             "1.000000000000000000000000000000002"
+        );
+        // A carry into a new leading digit still leaves 34 digits.
+        let d = dec("9.9999999999999999999999999999999999"); // 35 digits
+        assert_eq!(
+            dec_text(&round_to_context(&d)),
+            "10.00000000000000000000000000000000"
         );
     }
 
@@ -1168,5 +1184,21 @@ mod tests {
             from_arrow(a.as_ref(), 0, SpecType::Dec).unwrap(),
             TypedValue::Dec(dec("1.200"))
         );
+    }
+
+    #[test]
+    fn i128_min_is_wider_than_38_digits() {
+        let min = BigDecimal::new(BigInt::from(i128::MIN), 0);
+        assert!(to_i128_at_scale(&min, 0).is_err());
+        let max = BigDecimal::new(BigInt::from(MAX_DEC128), 0);
+        assert_eq!(to_i128_at_scale(&max, 0).unwrap(), MAX_DEC128);
+        assert_eq!(to_i128_at_scale(&(-max), 0).unwrap(), -MAX_DEC128);
+    }
+
+    #[test]
+    fn a_negative_scale_is_the_encoding_of_its_trailing_zeros() {
+        let hundred = TypedValue::Dec(BigDecimal::new(BigInt::from(1), -2));
+        assert_eq!(hundred, TypedValue::Dec(dec("100")));
+        assert_ne!(hundred, TypedValue::Dec(dec("100.0")));
     }
 }
