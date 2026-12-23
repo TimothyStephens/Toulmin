@@ -282,6 +282,7 @@ allow = [
     "siphasher",
     "slab",
     "smallvec",
+    "snap",
     "sqlite-wasm-rs",
     "stable_deref_trait",
     "string_cache",

@@ -1035,6 +1035,45 @@ fn parse_cache_round_trips_and_parquet_parses() {
     );
 }
 
+/// A Parquet table compressed with Snappy, the default codec of pandas,
+/// pyarrow, `DuckDB` and Spark, parses under a parquet spec to the same
+/// rows as the table it was written from.
+#[test]
+fn a_snappy_parquet_table_parses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let root = fixtures();
+    let de_spec = spec("de");
+    let table = parse(&root.join("de.tsv"), &de_spec, &st).unwrap();
+    let path = tmp.path().join("de.snappy.parquet");
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_compression(parquet::basic::Compression::SNAPPY)
+        .build();
+    let file = fs::File::create(&path).unwrap();
+    let mut writer =
+        parquet::arrow::ArrowWriter::try_new(file, table.schema(), Some(props)).unwrap();
+    writer.write(&table).unwrap();
+    writer.close().unwrap();
+    let reader =
+        parquet::file::serialized_reader::SerializedFileReader::new(fs::File::open(&path).unwrap())
+            .unwrap();
+    let codec = parquet::file::reader::FileReader::metadata(&reader)
+        .row_group(0)
+        .column(0)
+        .compression();
+    assert_eq!(codec, parquet::basic::Compression::SNAPPY);
+    let mut pq = read_json(&root.join("specs/de.json"));
+    pq["format"] = json!("parquet");
+    pq["delimiter"] = Value::Null;
+    pq["header"] = Value::Null;
+    let pq_spec = ParseSpec::from_json(&pq).unwrap();
+    let back = parse(&path, &pq_spec, &st).unwrap();
+    assert_eq!(
+        typed_rows(&back, &pq_spec).unwrap(),
+        typed_rows(&table, &de_spec).unwrap()
+    );
+}
+
 #[test]
 fn pdf_pages_image_panels_and_the_e3301_refusal() {
     let root = fixtures();

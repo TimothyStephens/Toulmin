@@ -39,7 +39,7 @@ publish = false
 duckdb = { version = "=1.20000.1", default-features = false, features = ["bundled", "parquet", "vtab-arrow"] }
 # duckdb 1.20000.x re-exports arrow 60.
 arrow = { version = "=60.1.0", default-features = false }
-parquet = { version = "=60.1.0", default-features = false, features = ["arrow", "zstd"] }
+parquet = { version = "=60.1.0", default-features = false, features = ["arrow", "snap", "zstd"] }
 
 # Formats and record.
 serde = { version = "=1.0.230", features = ["derive"] }
