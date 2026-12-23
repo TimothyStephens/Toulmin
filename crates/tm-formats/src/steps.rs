@@ -263,8 +263,15 @@ fn read_op(
     // in the op table's order, `rank`'s `scope` rule, undefined members
     // in the order written, then member values.
     schema::present(m, at, keys, CODES)?;
-    if name == "rank" {
-        schema::choice(m, "scope", at, &["all", "group"], CODES)?;
+    if name == "rank"
+        && schema::choice(m, "scope", at, &["all", "group"], CODES)? != "group"
+        && m.contains_key("group_by")
+    {
+        return Err(Error::at(
+            Code::E6002,
+            ptr(at, "group_by"),
+            "`group_by` is defined only when `scope` is `group`",
+        ));
     }
     schema::undefined(m, at, keys, &[], CODES, false)?;
     Ok(match name {
@@ -762,6 +769,14 @@ mod tests {
                 json!([{"op":"rank","v":1,"by":"padj","dir":"asc","ties":"min","missing":"last","scope":"grp","zz":1}])
             )),
             (Code::E6002, "/ops/0/scope".into())
+        );
+        // The scope rule comes before undefined members (D17): `group_by`
+        // under `scope: all` is reported before a `zz` written earlier.
+        assert_eq!(
+            err(&base(
+                json!([{"op":"rank","v":1,"by":"padj","dir":"asc","ties":"min","missing":"last","scope":"all","zz":1,"group_by":["g"]}])
+            )),
+            (Code::E6002, "/ops/0/group_by".into())
         );
         assert_eq!(
             err(&base(json!([
