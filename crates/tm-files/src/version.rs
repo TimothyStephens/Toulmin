@@ -93,7 +93,8 @@ pub struct Candidate {
     pub snapshot: Snapshot,
     /// The 11.16 `manifest` object for a directory, `None` for a file.
     pub manifest: Option<Value>,
-    /// `sha256:` of the decompressed bytes, for a `.gz` or `.bgz` file.
+    /// `sha256:` of the decompressed bytes, for a `.gz` or `.bgz` file
+    /// whose bytes decode as gzip; `None` otherwise.
     pub decompressed: Option<EventId>,
 }
 
@@ -115,7 +116,20 @@ impl Candidate {
         // compare, so the third equivalence does not apply to it, and the
         // scan goes on. See docs/decisions.md, "2026-12-24 reader items".
         let decompressed = if is_compressed_name(path) {
-            decompressed_fingerprint(path, settings).ok()
+            match decompressed_fingerprint(path, settings) {
+                Ok(id) => Some(id),
+                Err(Error::Io { source, .. })
+                    if matches!(
+                        source.kind(),
+                        std::io::ErrorKind::InvalidData
+                            | std::io::ErrorKind::InvalidInput
+                            | std::io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    None
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
@@ -169,7 +183,8 @@ pub struct Version {
     /// The directory manifest, for a directory version.
     pub manifest: Option<Value>,
     /// `sha256:` of the decompressed bytes, for a `.gz` or `.bgz` version
-    /// (`decompressed_fingerprint` of the `tv` 2 body, 11.16).
+    /// whose bytes decode as gzip (`decompressed_fingerprint` of the `tv` 2
+    /// body, 11.16); `None` otherwise.
     pub decompressed: Option<EventId>,
     /// Kept state.
     pub kept: Kept,

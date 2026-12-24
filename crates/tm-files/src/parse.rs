@@ -267,10 +267,16 @@ fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
 /// `path` as `DuckDB` reads it literally: its reader globs every path
 /// (`*`, `?` and `[` are patterns even when a file of that name exists, so
 /// `a?b.csv` would read `axb.csv` too), and a bracket class is the one
-/// escape it has.
+/// escape it has. A path holding a backslash is passed as it is: the
+/// reader opens such a path literally, and every escape of it fails
+/// (probed against the bundled engine, 2026-12-24).
 fn glob_literal(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text.contains('\\') {
+        return text.into_owned();
+    }
     let mut out = String::new();
-    for c in path.to_string_lossy().chars() {
+    for c in text.chars() {
         match c {
             '*' | '?' | '[' => {
                 out.push('[');
