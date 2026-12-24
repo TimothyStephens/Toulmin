@@ -48,6 +48,10 @@ pub struct Report {
     pub duckdb: Option<(String, Vec<String>, String)>,
     /// The lock holder, if any.
     pub lock_holder: Option<Value>,
+    /// Why the index could not be opened, when it could not: the report
+    /// then ran on an in-memory index with default settings, and this is a
+    /// refusal ([`Report::refusal`]).
+    pub index_open_error: Option<String>,
 }
 
 impl Report {
@@ -70,6 +74,19 @@ impl Report {
     /// code.
     #[must_use]
     pub fn refusal(&self) -> Option<FormatError> {
+        if let Some(why) = &self.index_open_error {
+            let index = self.dirs.iter().find(|d| d.role == "index");
+            return Some(
+                FormatError::new(
+                    Code::E2003,
+                    format!(
+                        "the index at {} cannot be opened: {why} (this report ran on an in-memory index with default settings)",
+                        index.map_or_else(|| "its directory".to_owned(), |d| d.path.display().to_string())
+                    ),
+                )
+                .with_subject(index.map_or_else(String::new, |d| d.path.to_string_lossy().into_owned())),
+            );
+        }
         self.dirs.iter().find_map(|d| {
             let why = if d.role == "record" {
                 if !d.writable {
@@ -118,6 +135,7 @@ impl Report {
             "glibc": self.glibc,
             "duckdb": self.duckdb.as_ref().map(|(v, e, b)| json!({"version": v, "extensions": e, "build": b})),
             "lock_holder": self.lock_holder,
+            "index_open_error": self.index_open_error,
         })
     }
 }
@@ -176,6 +194,7 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
         glibc,
         duckdb,
         lock_holder,
+        index_open_error: core.index_open_error.clone(),
     })
 }
 
@@ -208,12 +227,19 @@ mod tests {
             glibc: None,
             duckdb: None,
             lock_holder: None,
+            index_open_error: None,
         };
         assert!(
             clean.refusal().is_none() && clean.ok(),
             "looked for no refusal on passing probes; got {:?}",
             clean.refusal()
         );
+        // An index that could not be opened is the refusal, naming it.
+        let mut unopened = clean.clone();
+        unopened.index_open_error = Some("unable to open database file".to_owned());
+        let e = unopened.refusal().expect("the unopenable index refuses");
+        assert_eq!(e.code, Code::E2003);
+        assert!(e.message.contains("cannot be opened"), "{}", e.message);
         let mut r = clean.clone();
         r.dirs[0].rename_visible = Some(false);
         let e = r.refusal().unwrap();

@@ -231,15 +231,20 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
             ))
         })
         .collect();
+    // The flags once for every report, claim and file page
+    // (`flags::compute` is a pass over the whole index; per page, through
+    // `claims.list` and `claims.show`, it made the export quadratic).
+    let all_flags = crate::read::flags::compute(core)?;
     for (report, path) in &reports {
-        write_page(dir, &pages::report(core, *report, path)?, &mut written)?;
+        write_page(
+            dir,
+            &pages::report(core, *report, path, &all_flags)?,
+            &mut written,
+        )?;
     }
     let claims: Vec<ClaimRef> = listed(&index, "claims.list")
         .filter_map(|c| ClaimRef::parse(c.get("ref")?.as_str()?))
         .collect();
-    // The flags once for every claim page (`flags::compute` is a pass
-    // over the whole index; per page it made the export quadratic).
-    let all_flags = crate::read::flags::compute(core)?;
     for claim_ref in &claims {
         write_page(
             dir,
@@ -251,7 +256,7 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
         .filter_map(|f| FileHandle::parse(f.get("file")?.as_str()?))
         .collect();
     for file in &files {
-        write_page(dir, &pages::file(core, *file)?, &mut written)?;
+        write_page(dir, &pages::file(core, *file, &all_flags)?, &mut written)?;
     }
     bring_audit_report(core, dir, &index, &mut written)?;
     Ok(written)

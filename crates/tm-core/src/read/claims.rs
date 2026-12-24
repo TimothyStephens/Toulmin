@@ -350,6 +350,19 @@ impl Listed {
 /// `Error::Index`.
 pub fn claims_list(core: &mut Core, filter: &ListFilter) -> Result<Vec<Listed>> {
     let all_flags = flags::compute(core)?;
+    claims_list_with_flags(core, filter, &all_flags)
+}
+
+/// [`claims_list`] over flags computed by the caller (the static view
+/// export computes them once for every page).
+///
+/// # Errors
+/// `Error::Index`.
+pub fn claims_list_with_flags(
+    core: &mut Core,
+    filter: &ListFilter,
+    all_flags: &[Flag],
+) -> Result<Vec<Listed>> {
     let mut tx = core.index.begin()?;
     let mut out = Vec::new();
     for row in claim_rows(&mut tx)? {
@@ -401,6 +414,22 @@ pub fn claims_list(core: &mut Core, filter: &ListFilter) -> Result<Vec<Listed>> 
 /// `Error::Index`.
 pub fn claims_list_json(core: &mut Core, filter: &ListFilter) -> Result<Value> {
     Ok(list(claims_list(core, filter)?.iter().map(Listed::to_json)))
+}
+
+/// [`claims_list_json`] over flags computed by the caller.
+///
+/// # Errors
+/// `Error::Index`.
+pub fn claims_list_json_with_flags(
+    core: &mut Core,
+    filter: &ListFilter,
+    all_flags: &[Flag],
+) -> Result<Value> {
+    Ok(list(
+        claims_list_with_flags(core, filter, all_flags)?
+            .iter()
+            .map(Listed::to_json),
+    ))
 }
 
 /// A verdict as `claims.show` returns it (section 10): `{"event","at",

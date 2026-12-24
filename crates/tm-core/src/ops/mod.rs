@@ -75,6 +75,9 @@ pub struct Core {
     /// command says who holds the lock). A no-op unless the front end sets
     /// it; the CLI sets its message at open.
     pub on_wait: fn(&LockHolder, Duration),
+    /// Why the index could not be opened, when this Core runs on an
+    /// in-memory one instead ([`Core::open_for_doctor`]); `None` otherwise.
+    pub index_open_error: Option<String>,
 }
 
 impl Core {
@@ -152,9 +155,13 @@ impl Core {
             }
             Err(e) => return Err(e.into()),
         }
+        let mut index_open_error = None;
         let mut idx = match index::open(&project.index_path()) {
             Ok(idx) => idx,
-            Err(_) if memory_on_failure => index::in_memory()?,
+            Err(e) if memory_on_failure => {
+                index_open_error = Some(e.to_string());
+                index::in_memory()?
+            }
             Err(e) => return Err(e),
         };
         if sync {
@@ -175,6 +182,7 @@ impl Core {
             at: crate::now_at(),
             cwd: None,
             on_wait: |_, _| {},
+            index_open_error,
         })
     }
 
@@ -1115,7 +1123,18 @@ pub fn bytes_file(
             let mut reader = env.project.record.open_object(fp)?;
             let mut file =
                 std::fs::File::create(&result.path).map_err(|e| Error::io(&result.path, e))?;
-            std::io::copy(&mut reader, &mut file).map_err(|e| Error::io(&result.path, e))?;
+            // Read errors are the object's (a truncated or corrupt kept
+            // object), write errors the scratch file's.
+            let object = env.project.record.object_path(fp);
+            let mut buf = vec![0u8; 1 << 16];
+            loop {
+                let n = reader.read(&mut buf).map_err(|e| Error::io(&object, e))?;
+                if n == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut file, &buf[..n])
+                    .map_err(|e| Error::io(&result.path, e))?;
+            }
             Ok(result)
         }
     }

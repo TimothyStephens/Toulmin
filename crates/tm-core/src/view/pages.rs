@@ -1073,7 +1073,12 @@ pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Resul
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Result<Page> {
+pub fn report(
+    core: &mut Core,
+    report: ReportHandle,
+    report_path: &str,
+    all_flags: &[Flag],
+) -> Result<Page> {
     let path = format!("reports/{report}.html");
     let prefix = "../";
     let mut calls = Vec::new();
@@ -1087,7 +1092,7 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
     // with another report, and shows its verdict and link all the same
     // (11.20; owner ruling of 2026-12-23 on full review row 24).
     let filter = ClaimFilter::default();
-    let claims_json = claims::claims_list_json(core, &filter)?;
+    let claims_json = claims::claims_list_json_with_flags(core, &filter, all_flags)?;
     calls.push(Call {
         query: "claims.list",
         params: claim_filter_json(&filter),
@@ -1555,7 +1560,7 @@ pub fn claim(
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
+pub fn file(core: &mut Core, file: FileHandle, all_flags: &[Flag]) -> Result<Page> {
     let path = format!("files/{file}.html");
     let prefix = "../";
     let mut calls = Vec::new();
@@ -1573,7 +1578,7 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
             cited: VersionHandle::parse(&handle),
             ..ClaimFilter::default()
         };
-        let claims_json = claims::claims_list_json(core, &filter)?;
+        let claims_json = claims::claims_list_json_with_flags(core, &filter, all_flags)?;
         calls.push(Call {
             query: "claims.list",
             params: claim_filter_json(&filter),

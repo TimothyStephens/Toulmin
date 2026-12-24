@@ -204,14 +204,18 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
 /// makes its item `E8101`, as it would have been at planning.
 ///
 /// # Errors
-/// `E8101`, `E6201`; the lock's and the append's.
+/// `E8101`, `E6201`, `E8103` for an item whose target is not a ref; the
+/// lock's and the append's.
 pub fn commit(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventId>> {
     core.source.source = SourceKind::StaticView;
     let events: Vec<KnownEvent> = plan.items.iter().map(|i| i.event.clone()).collect();
     let mut locked = core.lock(cap)?;
     for (i, item) in plan.items.iter().enumerate() {
         let Some(claim_ref) = ClaimRef::parse(&item.target) else {
-            continue;
+            return Err(Error::code(
+                Code::E8103,
+                format!("item {i}: target {:?} is not a claim ref", item.target),
+            ));
         };
         let row = crate::ops::claim_row_under_lock(&mut locked, claim_ref)?;
         if row.current_revision != item.revision {

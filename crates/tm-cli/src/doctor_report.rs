@@ -73,6 +73,12 @@ pub fn render(r: &Report) -> String {
         }
         None => out.push_str("lock: not held\n"),
     }
+    if let Some(why) = &r.index_open_error {
+        let _ = writeln!(
+            out,
+            "index: cannot be opened ({why}); this report ran on an in-memory index with default settings"
+        );
+    }
     if let Some(e) = r.refusal() {
         let _ = writeln!(out, "refused: {} {}", e.code, e.message);
     }

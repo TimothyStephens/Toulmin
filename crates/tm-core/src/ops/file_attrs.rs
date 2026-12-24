@@ -195,13 +195,13 @@ pub fn keep(
             )
         })?
     };
+    let identity = identity_under_lock(&mut locked, row.handle.file)?.identity;
     let v = read_version(locked.core, &row)?;
     let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
     // The budget again, over the kept bytes as they are now; the size
-    // question was asked before the lock and is not asked twice.
-    if let Some(needs) = size_rules(locked.core, row.handle, v.size, fingerprint_only, true, 0)? {
-        return Ok(needs);
-    }
+    // question was asked before the lock and is not asked twice
+    // (`confirm_large` true gives no `NeedsConfirmation`).
+    size_rules(locked.core, row.handle, v.size, fingerprint_only, true, 0)?;
     let path = if fingerprint_only {
         None
     } else {

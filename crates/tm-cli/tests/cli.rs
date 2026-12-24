@@ -5158,6 +5158,26 @@ fn doctor_prints_its_report_when_the_index_cannot_be_opened() {
         v["duckdb"]["version"].is_string(),
         "the rest of the report is there; {v}"
     );
+    // The unopenable index is the report's refusal: exit 1, E2003, naming it.
+    assert_eq!(run.status.code(), Some(1), "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["refusal"]["code"], "E2003", "{v}");
+    assert!(
+        v["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be opened"),
+        "{v}"
+    );
+    assert!(v["index_open_error"].is_string(), "{v}");
+    let text = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["doctor"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("index: cannot be opened"), "{text}");
 }
 
 /// Section 9's doctor row (review m6): a record directory that fails a
