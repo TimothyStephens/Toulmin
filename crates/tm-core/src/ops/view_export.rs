@@ -508,9 +508,11 @@ mod tests {
         let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
         let report_calls = tm_data(&report);
         assert_eq!(queries(&report_calls), ["reports.spans", "claims.list"]);
+        // 11.20: a report page reads every claim, not only its own (full
+        // review row 24), so its claims.list call is the index page's.
         assert_eq!(
-            call(&report_calls, "claims.list", None)["params"]["report"],
-            "T1"
+            call(&report_calls, "claims.list", None)["params"],
+            call(&calls, "claims.list", None)["params"]
         );
         let file = std::fs::read_to_string(out.join("files/F1.html")).unwrap();
         let file_calls = tm_data(&file);
