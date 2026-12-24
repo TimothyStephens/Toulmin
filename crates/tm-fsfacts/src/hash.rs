@@ -105,7 +105,9 @@ pub fn hash_reader(
 /// file (`InvalidInput`: a FIFO, a device, a socket).
 pub fn hash_file(path: &Path, settings: &HashSettings) -> Result<Hashed, Error> {
     // A FIFO would block the open until a writer comes, and a device or a
-    // socket has no bytes to hash: refused before the open.
+    // socket has no bytes to hash: refused before the open. A FIFO put in
+    // place between this stat and the open would still block; that needs
+    // a writer racing a scan of its own project, which this does not guard.
     let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
     if !md.is_file() {
         return Err(Error::io(

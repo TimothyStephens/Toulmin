@@ -50,7 +50,8 @@ impl Snapshot {
             Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL) => {
                 // Only a regular file is opened: opening a FIFO blocks until
                 // a writer comes, and a device has its own semantics; their
-                // facts come from the plain stat.
+                // facts come from the plain stat (a FIFO put in place between
+                // the stat and the open is not guarded against).
                 let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
                 if !md.is_file() {
                     return Ok(Snapshot::from_metadata(&md));

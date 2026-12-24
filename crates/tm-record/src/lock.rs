@@ -526,14 +526,17 @@ impl Record {
         };
         write_in_place(&file, &holder).map_err(|e| cleanup(Error::io(&path, e)))?;
         fsync_dir(&main).map_err(cleanup)?;
+        // Lock-time HEAD write (11.21): the incremented epoch, the rest unchanged.
+        let head = Head { epoch, ..found };
+        head.write_checked(&main, Some(epoch)).map_err(cleanup)?;
+        // The stale file goes only once HEAD carries the higher epoch: had
+        // the HEAD write failed, the next taker would still read the
+        // displaced holder's epoch from it.
         match std::fs::remove_file(&stale) {
             Ok(()) => fsync_dir(&main).map_err(cleanup)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(cleanup(Error::io(&stale, e))),
         }
-        // Lock-time HEAD write (11.21): the incremented epoch, the rest unchanged.
-        let head = Head { epoch, ..found };
-        head.write_checked(&main, Some(epoch)).map_err(cleanup)?;
         let torn_tail = truncate_torn_tail(&main, &head).map_err(cleanup)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
