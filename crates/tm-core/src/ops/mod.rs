@@ -888,6 +888,62 @@ pub fn kept_bytes(env: Env<'_>, row: &VersionRow) -> Option<Bytes> {
         .then(|| Bytes::Kept(row.fingerprint.clone()))
 }
 
+/// `claim_ref`'s row read under the lock, whose index catch-up brought in
+/// what other commands recorded since this one's read before the lock:
+/// `E6201` when there is no such claim. A writing command reads the state
+/// it decided on again through this, since another command may have
+/// recorded between its first read and its lock (full review of
+/// 2026-12-22, "Possible issues"; see docs/decisions.md, "2026-12-24
+/// reads under the lock").
+///
+/// # Errors
+/// `E6201`; `Error::Index`.
+pub fn claim_row_under_lock(
+    locked: &mut Locked<'_>,
+    claim_ref: tm_formats::id::ClaimRef,
+) -> Result<crate::read::claims::ClaimRow> {
+    let mut tx = locked.core.tx()?;
+    let row = crate::read::claims::claim_row(&mut tx, claim_ref)?;
+    tx.rollback()?;
+    row.ok_or_else(|| Error::code(Code::E6201, format!("no claim {claim_ref}")))
+}
+
+/// [`claim_row_under_lock`] for a command that needs the claim open:
+/// `E6202` when it is retracted or superseded, naming the state.
+///
+/// # Errors
+/// `E6201`, `E6202`; `Error::Index`.
+pub fn open_claim_under_lock(
+    locked: &mut Locked<'_>,
+    claim_ref: tm_formats::id::ClaimRef,
+) -> Result<crate::read::claims::ClaimRow> {
+    let row = claim_row_under_lock(locked, claim_ref)?;
+    if row.state.is_final() {
+        return Err(Error::code(
+            Code::E6202,
+            format!(
+                "{claim_ref} is already {} (recorded by another command since this one read it)",
+                row.state.as_str()
+            ),
+        ));
+    }
+    Ok(row)
+}
+
+/// `E6202` for a claim whose current revision changed between a command's
+/// read before the lock and its read under it: what the command prepared
+/// rests on the earlier revision, so it is not recorded, and the message
+/// says to run the command again.
+#[must_use]
+pub fn revision_moved(claim_ref: tm_formats::id::ClaimRef, before: &str, now: &str) -> Error {
+    Error::code(
+        Code::E6202,
+        format!(
+            "{claim_ref} was revised by another command while this one prepared (revision {before} is now {now}); nothing was recorded: run the command again"
+        ),
+    )
+}
+
 /// The `E3203` of a version whose pinned bytes are unavailable, with
 /// [`bytes_missing_text`]'s message.
 #[must_use]

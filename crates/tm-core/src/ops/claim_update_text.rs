@@ -11,7 +11,7 @@ use crate::ops::claim_add::plan_keeps;
 use crate::ops::claim_check::{Checked, check};
 use crate::ops::file_attrs::{KeptCited, keep_planned};
 use crate::ops::report_check::{rescan, spans_of_report};
-use crate::ops::{Core, owner, reports};
+use crate::ops::{Core, open_claim_under_lock, owner, reports, revision_moved};
 use crate::read::claims::{claim_row, revision_content};
 use crate::{Code, Error, Result};
 
@@ -67,7 +67,9 @@ impl Outcome {
 /// is the owner's answer to the size confirmation, as `claim.add`'s.
 ///
 /// # Errors
-/// `E6201` unknown ref; `E6202` a retracted or superseded claim; `E6301`
+/// `E6201` unknown ref; `E6202` a retracted or superseded claim, read
+/// before the lock and again under it, or one another command revised
+/// between the two reads (nothing recorded; run again); `E6301`
 /// no span for the ref in the registered report; the check's codes;
 /// `E3202` and the keep's `E3203`; `Error::Io` for a registered report that does not read, found before anything is recorded; the lock's and the append's.
 /// An error after the commit names the revision recorded.
@@ -138,6 +140,17 @@ pub fn update_text(
     // Every report must scan before anything is checked, kept or recorded
     // (full review row 27): the rescan after the commit reads them all.
     crate::ops::report_check::preflight(locked.core, None)?;
+    // The text and the keeps above rest on the revision read before the
+    // lock; another command may have retracted, superseded or revised the
+    // claim since.
+    let now = open_claim_under_lock(&mut locked, claim_ref)?;
+    if now.current_revision != row.current_revision {
+        return Err(revision_moved(
+            claim_ref,
+            &row.current_revision,
+            &now.current_revision,
+        ));
+    }
     let actor = owner(cap);
     let ids = locked.preview_ids(&actor, std::slice::from_ref(&revised))?;
     let limit = locked.core.settings.rows_per_page();

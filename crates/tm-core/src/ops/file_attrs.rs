@@ -158,8 +158,9 @@ fn copy_and_mark(
 ///
 /// # Errors
 /// `E3201` invalid transition (not registered, already kept, a directory
-/// version); `E3202` above `keep.budget_mib`; `E3203` bytes missing; the
-/// lock's and the append's.
+/// version), checked before the lock and again on the row read under it;
+/// `E3202` above `keep.budget_mib`; `E3203` bytes missing; the lock's and
+/// the append's.
 pub fn keep(
     core: &mut Core,
     cap: &OwnerCap,
@@ -169,12 +170,33 @@ pub fn keep(
 ) -> Result<Keep> {
     let (identity, row) = resolve_version(core, version, "keep this file")?;
     let v = read_version(core, &row)?;
-    // The transition and the size rules are checked before any bytes move.
-    let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
+    // The transition and the size rules are checked before any bytes move
+    // (and the transition again on the row read under the lock, below).
+    keep_transition(&identity, &row, &v, fingerprint_only)?;
     if let Some(needs) = size_rules(core, row.handle, v.size, fingerprint_only, confirm_large, 0)? {
         return Ok(needs);
     }
     let mut locked = core.lock(cap)?;
+    // The row again under the lock, whose index catch-up brought in what
+    // other commands recorded since the read above: a keep of this version
+    // there is E3201 here, not a second copy or a downgrade of its state
+    // (full review of 2026-12-22, "Possible issues").
+    let row = {
+        let mut tx = locked.core.tx()?;
+        let fresh = version_by_handle(&mut tx, &row.handle)?;
+        tx.rollback()?;
+        fresh.ok_or_else(|| {
+            Error::code(
+                Code::E3201,
+                format!(
+                    "cannot keep this file: {} is no longer a version",
+                    row.handle
+                ),
+            )
+        })?
+    };
+    let v = read_version(locked.core, &row)?;
+    let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
     let path = if fingerprint_only {
         None
     } else {

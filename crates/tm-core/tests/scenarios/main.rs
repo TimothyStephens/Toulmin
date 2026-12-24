@@ -26,6 +26,7 @@ mod index_rebuild_budget;
 mod register_and_claim;
 mod static_view_apply;
 mod static_view_parity;
+mod two_writers;
 
 /// Every `.html` under `dir`, for the page scans.
 pub fn static_view_parity_collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
