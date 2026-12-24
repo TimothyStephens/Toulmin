@@ -1616,3 +1616,151 @@ fn the_fold_writes_the_four_tables_and_is_idempotent() {
     assert_eq!(again[0].int(0), Some(3));
     tx.commit().unwrap();
 }
+
+/// The reader's behaviours the full review (2026-12-22) could only guess
+/// at without the bundled engine, settled against it: a header with names
+/// the spec does not use may repeat, collide in case or be empty; a path
+/// may hold `DuckDB`'s glob characters and still names one file; a
+/// compressed file is `E3102`, not a binder or I/O fault; a `.gz` whose
+/// bytes are not gzip hashes without a decompressed fingerprint.
+#[test]
+fn header_oddities_glob_characters_and_compressed_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let two = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "csv", "delimiter": ",", "header": true,
+        "columns": [
+            {"name": "id", "type": "str", "missing": []},
+            {"name": "n", "type": "int", "missing": []}
+        ],
+        "key": ["id"], "nan": "missing", "inf": "missing", "encoding": "utf-8"
+    }))
+    .unwrap();
+    let ids = |batch: &arrow::array::RecordBatch| -> Vec<String> {
+        typed_rows(batch, &two)
+            .unwrap()
+            .iter()
+            .map(|r| format!("{}={}", r[0].to_json()["v"], r[1].to_json()["v"]))
+            .collect()
+    };
+    // Unused header names repeated, colliding in case, and empty (an R
+    // export's unnamed row-name column); the spec's columns read by their
+    // header positions, with the first of a repeated spec name.
+    for (name, header) in [
+        ("dup.csv", "id,x,x,n"),
+        ("case.csv", "id,x,X,n"),
+        ("empty.csv", "id,,n"),
+        ("empties.csv", "id,,,n"),
+        ("first.csv", "id,n,n"),
+    ] {
+        let width = header.split(',').count();
+        let cells: Vec<String> = (0..width).map(|i| (i + 10).to_string()).collect();
+        let mut row = cells.clone();
+        row[0] = "a".into();
+        let n_at = header.split(',').position(|h| h == "n").unwrap();
+        fs::write(
+            tmp.path().join(name),
+            format!("{header}\n{}\n", row.join(",")),
+        )
+        .unwrap();
+        let batch =
+            parse(&tmp.path().join(name), &two, &st).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            ids(&batch),
+            [format!("\"a\"=\"{}\"", cells[n_at])],
+            "{name}"
+        );
+    }
+    // Glob characters in the path name that file alone, even beside files
+    // the pattern would match.
+    for name in [
+        "a?b.csv", "a*b.csv", "a[1].csv", "axb.csv", "a1.csv", "ab.csv", "a{b}.csv",
+    ] {
+        fs::write(tmp.path().join(name), format!("id,n\n{name},1\n")).unwrap();
+    }
+    for name in ["a?b.csv", "a*b.csv", "a[1].csv", "a{b}.csv"] {
+        let batch =
+            parse(&tmp.path().join(name), &two, &st).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(ids(&batch), [format!("\"{name}\"=\"1\"")], "{name}");
+    }
+    // A gzip-compressed table and a plain file under a .gz name are both
+    // E3102 naming the path, not an engine fault.
+    let gz = tmp.path().join("t.csv.gz");
+    let mut enc = GzEncoder::new(fs::File::create(&gz).unwrap(), Compression::default());
+    enc.write_all(b"id,n\na,1\n").unwrap();
+    enc.finish().unwrap();
+    let plain = tmp.path().join("plain.csv.gz");
+    fs::write(&plain, "id,n\na,1\n").unwrap();
+    for path in [&gz, &plain] {
+        let e = parse(path, &two, &st).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E3102), "{e}");
+        assert!(e.to_string().contains("compressed"), "{e}");
+    }
+    // The candidate of a .gz that is gzip carries the decompressed
+    // fingerprint; one whose bytes are not gzip carries none and still
+    // hashes, so a scan over it goes on.
+    let hs = HashSettings::default();
+    let c = Candidate::of_file(&gz, &hs).unwrap();
+    assert_eq!(
+        c.decompressed,
+        Some(decompressed_fingerprint(&gz, &hs).unwrap())
+    );
+    let c = Candidate::of_file(&plain, &hs).unwrap();
+    assert_eq!(c.decompressed, None);
+    assert_eq!(c.size, 9);
+}
+
+/// A Parquet string column the writer dictionary-encoded (pandas'
+/// categoricals, pyarrow's `dictionary` type) reads as `str` (item 47),
+/// through its values' type.
+#[test]
+fn a_dictionary_encoded_parquet_column_reads_as_its_values() {
+    use std::sync::Arc;
+
+    use arrow::array::{
+        ArrayRef, DictionaryArray, Int32Array, Int64Array, RecordBatch, StringArray,
+    };
+    use arrow::datatypes::{Field, Int32Type, Schema};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let path = tmp.path().join("dict.parquet");
+    let dict: DictionaryArray<Int32Type> = DictionaryArray::try_new(
+        Int32Array::from(vec![Some(0), Some(1), None]),
+        Arc::new(StringArray::from(vec!["a", "b"])),
+    )
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new(
+            "id",
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new("n", DataType::Int64, true),
+    ]));
+    let n = Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef;
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(dict) as ArrayRef, n]).unwrap();
+    let mut writer =
+        parquet::arrow::ArrowWriter::try_new(fs::File::create(&path).unwrap(), schema, None)
+            .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let pq = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "parquet", "delimiter": null, "header": null,
+        "columns": [
+            {"name": "id", "type": "str", "missing": []},
+            {"name": "n", "type": "int", "missing": []}
+        ],
+        "key": ["n"], "nan": "missing", "inf": "missing", "encoding": "utf-8"
+    }))
+    .unwrap();
+    let rows = typed_rows(&parse(&path, &pq, &st).unwrap(), &pq).unwrap();
+    assert_eq!(
+        rows,
+        [
+            vec![s("a"), TypedValue::Int(1.into())],
+            vec![s("b"), TypedValue::Int(2.into())],
+            vec![TypedValue::Missing, TypedValue::Int(3.into())],
+        ]
+    );
+}

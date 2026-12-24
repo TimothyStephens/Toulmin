@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::BufRead as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use tm_formats::typed_value::{
     parse_dec_written, to_arrow,
 };
 
-use crate::{Code, Error, Result, read_file};
+use crate::{Code, Error, Result};
 
 /// A parsed table with the spec it was parsed under.
 #[derive(Debug, Clone)]
@@ -245,12 +246,15 @@ fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
     if spec.header != Some(true) {
         return Ok(spec.columns.iter().map(|c| c.name.clone()).collect());
     }
-    let bytes = read_file(path)?;
-    let end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .unwrap_or(bytes.len());
-    let line = std::str::from_utf8(&bytes[..end])
+    let file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut bytes = Vec::new();
+    std::io::BufReader::new(file)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|e| Error::io(path, e))?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    let line = std::str::from_utf8(&bytes)
         .map_err(|_| e3102(0, "header", "the header is not UTF-8"))?
         .trim_end_matches('\r');
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
@@ -260,15 +264,37 @@ fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
         .collect())
 }
 
-fn read_csv_source(path: &Path, spec: &ParseSpec, names: &[String]) -> String {
-    let columns: Vec<String> = names
-        .iter()
-        .map(|n| format!("{}: 'VARCHAR'", sql_str(n)))
-        .collect();
+/// `path` as `DuckDB` reads it literally: its reader globs every path
+/// (`*`, `?` and `[` are patterns even when a file of that name exists, so
+/// `a?b.csv` would read `axb.csv` too), and a bracket class is the one
+/// escape it has.
+fn glob_literal(path: &Path) -> String {
+    let mut out = String::new();
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '*' | '?' | '[' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The `read_csv` call for `path`: `columns` names the file's fields
+/// `c0`, `c1`, … by position, so a header with repeated, case-colliding or
+/// empty names (which `DuckDB` would refuse as a binder error) reads, and
+/// the caller selects the spec's columns by their header positions;
+/// `compression='none'` reads the bytes as the header pass did.
+fn read_csv_source(path: &Path, spec: &ParseSpec, width: usize) -> String {
+    let columns: Vec<String> = (0..width).map(|i| format!("'c{i}': 'VARCHAR'")).collect();
     format!(
         "read_csv({}, header={}, delim={}, quote='\"', escape='\"', all_varchar=true, auto_detect=false, \
-         ignore_errors=false, null_padding=false, allow_quoted_nulls=false, columns={{{}}})",
-        sql_str(&path.to_string_lossy()),
+         ignore_errors=false, null_padding=false, allow_quoted_nulls=false, compression='none', \
+         columns={{{}}})",
+        sql_str(&glob_literal(path)),
         spec.header.unwrap_or(false),
         sql_str(&spec.delimiter.unwrap_or(',').to_string()),
         columns.join(", ")
@@ -277,19 +303,33 @@ fn read_csv_source(path: &Path, spec: &ParseSpec, names: &[String]) -> String {
 
 /// Every spec column of a text table as rows of cells.
 fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result<Vec<Vec<Cell>>> {
+    // Item 47 reads the file's bytes as the table; a compressed file's
+    // bytes are not one. See docs/decisions.md, "2026-12-24 reader items".
+    if crate::version::is_compressed_name(path) {
+        return Err(e3102_table(
+            path,
+            "a compressed file is not read as a table; register the decompressed file",
+        ));
+    }
     let names = header_names(path, spec)?;
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     spec.check_header(&refs)?;
     let engine = tm_duckdb::open(settings.clone())?;
+    // Each spec column at its first position in the header (the Python
+    // reference reads the same one). See docs/decisions.md, "2026-12-24
+    // reader items".
     let selected: Vec<String> = spec
         .columns
         .iter()
-        .map(|c| tm_duckdb::quote_ident(&c.name))
+        .map(|c| {
+            let at = names.iter().position(|n| *n == c.name).unwrap_or_default();
+            format!("c{at}")
+        })
         .collect();
     let sql = format!(
         "SELECT {} FROM {}",
         selected.join(", "),
-        read_csv_source(path, spec, &names)
+        read_csv_source(path, spec, names.len())
     );
     // A table DuckDB cannot read is E3102; a fault inside the read (an
     // I/O error, out of memory, an interrupt, an internal error) is the
@@ -436,17 +476,23 @@ fn parquet_cells(path: &Path, spec: &ParseSpec) -> Result<Vec<Vec<Cell>>> {
     let owned: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
     spec.check_header(&refs)?;
-    let arrays: Vec<&ArrayRef> = spec
+    let arrays: Vec<ArrayRef> = spec
         .columns
         .iter()
         .map(|c| {
-            batch.column_by_name(&c.name).ok_or_else(|| {
+            let array = batch.column_by_name(&c.name).ok_or_else(|| {
                 Error::at(
                     Code::E3103,
                     "/columns",
                     format!("column {:?} is not in the file", c.name),
                 )
-            })
+            })?;
+            // A dictionary-encoded column (pandas' categoricals, Arrow
+            // writers' string dictionaries) is its values' type (item 47).
+            match array.data_type() {
+                DataType::Dictionary(_, values) => Ok(arrow::compute::cast(array, values)?),
+                _ => Ok(Arc::clone(array)),
+            }
         })
         .collect::<Result<_>>()?;
     let mut rows = Vec::with_capacity(batch.num_rows());

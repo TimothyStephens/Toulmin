@@ -98,7 +98,9 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Snapshot, then hash, a regular file (a symbolic link is followed).
+    /// Snapshot, then hash, a regular file (a symbolic link is followed);
+    /// a `.gz` or `.bgz` file carries its decompressed fingerprint when its
+    /// bytes decode as gzip, else `None`.
     /// The snapshot is taken before the bytes are read: the caller caches
     /// it as confirming the fingerprint, so a write during or after the
     /// hash must leave the file's stat facts different from it, and the
@@ -109,8 +111,11 @@ impl Candidate {
     pub fn of_file(path: &Path, settings: &HashSettings) -> Result<Candidate> {
         let snapshot = Snapshot::take(path)?;
         let hashed = hash_file(path, settings)?;
+        // A `.gz` whose bytes do not decode has no decompressed bytes to
+        // compare, so the third equivalence does not apply to it, and the
+        // scan goes on. See docs/decisions.md, "2026-12-24 reader items".
         let decompressed = if is_compressed_name(path) {
-            Some(decompressed_fingerprint(path, settings)?)
+            decompressed_fingerprint(path, settings).ok()
         } else {
             None
         };

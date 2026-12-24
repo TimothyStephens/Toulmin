@@ -356,3 +356,9 @@ Each split below was found by the full review (`reviews/2026-12-22-full-review.m
 - Case: `crates/tm-checker/tests/cases/header_decomposed_name` (header `cafe` + U+0301, spec column `café`). Python before the ruling: verdict `error`, `E3103` at `/columns/1/name`.
 - Sentence: none before the ruling; 11.7 now says the header's names are read in NFC.
 - **Ruling (2026-12-23).** Rust's reading. Applied: `read_table` normalizes the header's names to NFC; the case's `expected.json` is the Python output (verdict `holds`), and `big_int.rs` runs it in Rust.
+
+### D34. A spec column the header names twice: both read the first, open
+
+- Case: a CSV header `id,n,n` under a spec with columns `id` and `n`. Python reads `n` at its first position (`header.index`); Rust did the same through `DuckDB`'s name lookup until 2026-12-24 and now does so by position (docs/decisions.md, "2026-12-24 reader items"). Neither refuses.
+- Sentence: item 47, "the first line is the header ... and the spec's columns are read by name"; nothing on a name that appears twice.
+- Recommendation: `E3103` at `/columns/<i>/name`, "column 'n' appears twice in the header", on both sides, since the owner cannot have meant one of two columns; a `conformance/checker/cases` case would pin it. Waits on a ruling (the `reference/` and `conformance/checker/` no-edit rule).
