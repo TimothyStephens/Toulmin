@@ -17,6 +17,11 @@
 //! 2026-12-23 on full review row 88; 11.7): a CSV whose header writes
 //! `café` decomposed, under a spec naming it in NFC; the header's names
 //! are read in NFC, so the column is found and the count holds.
+//!
+//! And `quote_then_text` (owner ruling of 2026-12-23 on full review row
+//! 73; D29): a CSV cell `"1"5`, text after its closing quote. The bundled
+//! `DuckDB` refuses it, so the Python reference reads strictly and both give
+//! `E3102` rather than the text `15`.
 
 mod common;
 
@@ -31,7 +36,7 @@ fn cases_root() -> std::path::PathBuf {
 #[test]
 fn every_big_int_case_matches_the_reference() {
     let dirs = case::case_dirs(&cases_root());
-    assert_eq!(dirs.len(), 4, "{dirs:?}");
+    assert_eq!(dirs.len(), 5, "{dirs:?}");
     for dir in &dirs {
         let (got, _) = case::run_case(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         let expected = case::expected(dir).unwrap_or_else(|e| panic!("{e}"));
@@ -69,4 +74,12 @@ fn a_decomposed_header_name_matches_its_nfc_column() {
     let (got, _) = case::run_case(&cases_root().join("header_decomposed_name"))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(got["verdict"], "holds", "{got}");
+}
+
+#[test]
+fn a_field_with_text_after_its_closing_quote_is_e3102() {
+    let (got, _) =
+        case::run_case(&cases_root().join("quote_then_text")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got["verdict"], "error", "{got}");
+    assert_eq!(got["error"]["code"], "E3102", "{got}");
 }

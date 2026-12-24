@@ -232,8 +232,13 @@ def read_table(data, spec):
         raise CheckError("E3102", f"file is not UTF-8: {e}", None) from None
     if text.startswith("﻿"):
         text = text[1:]
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=spec["delimiter"])
-    records = list(reader)
+    # strict: a field such as `"1"5` (text after a closing quote) is an
+    # error, as DuckDB's reader makes it, not the text `15` (D29).
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=spec["delimiter"], strict=True)
+    try:
+        records = list(reader)
+    except csv.Error as e:
+        raise CheckError("E3102", f"line {reader.line_num}: {e}", None) from None
     columns = spec["columns"]
     names = [c["name"] for c in columns]
     if spec["header"]:

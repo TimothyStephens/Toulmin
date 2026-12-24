@@ -329,12 +329,13 @@ Each split below was found by the full review (`reviews/2026-12-22-full-review.m
 - Sentence: 11.9's codes follow 11.8: `E6004` for a wrong JSON type.
 - **Ruling (2026-12-23).** Rust is right. Applied: `validate_shape` checks the type before the choice; cases `conformance/formats/assertions/schema/kind_not_a_string.json` and `op_not_a_string.json`.
 
-### D29. A field with text after its closing quote: Python reads `"1"5` as `15`, DuckDB refuses it (row 73), open
+### D29. A field with text after its closing quote: Python reads `"1"5` as `15`, DuckDB refuses it (row 73)
 
 - Case: a CSV cell `"1"5`. Python's `csv.reader` runs with `strict=False` and reads `15`. DuckDB 1.2.0 (a scratch venv, in the review) refuses it; the bundled engine is DuckDB 2.0.0, which has not been run on it: its Python wheel stops with an illegal instruction in the sandbox.
 - **Ruling (2026-12-23).** Python follows DuckDB once the bundled 2.0 engine is confirmed to refuse it. To confirm, on the host:
   `python3 -m venv /tmp/d2 && /tmp/d2/bin/pip install duckdb==2.0.0 && printf 'k,v\n"1"5,x\n' > /tmp/q.csv && /tmp/d2/bin/python -c "import duckdb; print(duckdb.sql(\"SELECT * FROM read_csv('/tmp/q.csv', header=true, delim=',', quote='\\\"', escape='\\\"', all_varchar=true, auto_detect=false, ignore_errors=false, null_padding=false, allow_quoted_nulls=false, columns={'k': 'VARCHAR', 'v': 'VARCHAR'})\").fetchall())"`
   (the options `tm-files`' `read_csv_source` passes). An error confirms; then `tables.py` reads with `strict=True` and a `csv.Error` is `E3102` naming the line, as first written in 795848e.
+- **Confirmed (2026-12-24)** with the bundled engine itself, not the wheel: the wheel stops with an illegal instruction on the host as well, so the cell was run through `tm-checker`'s `refcheck` example, which links the bundled DuckDB 2.0.0 (crate 1.20000.1) through `read_csv_source`: verdict `error`, `E3102`. Applied: `read_table` reads with `strict=True`, a `csv.Error` is `E3102` naming the line. Case: `crates/tm-checker/tests/cases/quote_then_text` (`expected.json` is the Python output; `big_int.rs` runs it in Rust, CI's checker loop in Python).
 
 ### D30. Two absent parse-spec members: which one Python reports changes from run to run (row 85)
 
