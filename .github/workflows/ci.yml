@@ -42,9 +42,9 @@ jobs:
     name: format and clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # rust-cache keeps only the directory skeleton of the target/ entries it
       # does not know, and libduckdb-sys refuses to unpack over a source tree
       # that exists without its .complete marker. Drop the skeleton first; the
@@ -60,9 +60,9 @@ jobs:
     name: cargo test --workspace
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
@@ -72,9 +72,9 @@ jobs:
     name: conformance suites
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: formats
@@ -109,8 +109,8 @@ jobs:
     name: Python formats and checker cross-checks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: formats
@@ -141,13 +141,13 @@ jobs:
     # export and applies its download.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: cargo build --locked -p tm-cli
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Playwright and Chromium
@@ -171,17 +171,17 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: |
           scripts/differential.sh 10000 "$GITHUB_RUN_ID"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: differential-${{ matrix.runner }}
@@ -192,7 +192,7 @@ jobs:
     name: cargo deny and cargo audit
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
       # Pinned by commit: v2.1.5, which installs cargo-deny 0.22.2. A moving
       # tag would change the checker under an unchanged deny.toml.
@@ -207,9 +207,9 @@ jobs:
     name: OwnerCap stays in tm-cli
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: scripts/ci/check-owner-cap.sh
@@ -218,9 +218,9 @@ jobs:
     name: musl static build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: musl cross toolchain
@@ -238,7 +238,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p "$CLI_PKG"
       - run: scripts/ci/symbol-versions.sh --static target/x86_64-unknown-linux-musl/release/"$CLI_BIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: musl
           path: target/x86_64-unknown-linux-musl/release/${{ env.CLI_BIN }}
@@ -248,12 +248,12 @@ jobs:
     name: glibc 2.17 fallback build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install "ziglang==$ZIGLANG_VERSION" "cargo-zigbuild==$CARGO_ZIGBUILD_VERSION"
@@ -265,7 +265,7 @@ jobs:
           CFLAGS_x86_64_unknown_linux_gnu: -g0
           CXXFLAGS_x86_64_unknown_linux_gnu: -g0
       - run: scripts/ci/symbol-versions.sh --max-glibc 2.17 target/x86_64-unknown-linux-gnu/release/"$CLI_BIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: glibc217
           path: target/x86_64-unknown-linux-gnu/release/${{ env.CLI_BIN }}
@@ -280,8 +280,8 @@ jobs:
       matrix:
         image: ["centos:7", "rockylinux:8", "rockylinux:9"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
       - name: layout
@@ -308,7 +308,7 @@ jobs:
               cat /etc/redhat-release >&2
               scripts/ci/smoke.sh $path fixtures" | tee "out/$flavour-$tag.txt"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: smoke-${{ strategy.job-index }}
           path: out/
@@ -317,9 +317,9 @@ jobs:
     name: index rebuild budget
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: scripts/ci/bench-index.sh
@@ -328,9 +328,9 @@ jobs:
     name: line coverage (85 percent)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
@@ -342,9 +342,9 @@ jobs:
     name: snapshots
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
@@ -360,7 +360,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: |
           rustup toolchain install nightly --profile minimal
           cargo +nightly install cargo-fuzz --locked
@@ -373,9 +373,9 @@ jobs:
     name: lock on an NFS loopback export (privileged)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
@@ -391,9 +391,9 @@ jobs:
     name: spec files match the design
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       # docs/errors.md is compared with the catalog build.rs writes to
@@ -416,9 +416,9 @@ jobs:
     steps:
       - name: TM_ERROR_LOG for the later steps
         run: echo "TM_ERROR_LOG=$RUNNER_TEMP/tm-error-log" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: every suite, writing the log
