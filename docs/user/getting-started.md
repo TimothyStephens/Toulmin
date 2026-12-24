@@ -410,10 +410,11 @@ missing, once the file is back) copies the bytes of each cited version
 not yet kept into the record, compressed and content-addressed, in the
 claim's own batch, the way a promotion does, except for the versions
 listed below that it cannot keep. Above `keep.warn_mib` (1024 MiB by
-default) the command asks before copying, as `tm file keep` does; a
-decline, or no answer (standard input ended), refuses the add with
-`E3204` and records nothing: answer `y` (a `y` line on standard input
-confirms, terminal or not), keep the version as its fingerprint only
+default) the command asks once before copying, naming every cited
+version above the threshold, as `tm file keep` does; a decline, or no
+answer (standard input ended), refuses the add with `E3204` and records
+nothing: answer `y` (a `y` line on standard input confirms, terminal or
+not) to keep them all, keep each such version as its fingerprint only
 first, or raise `keep.warn_mib`. When the copy would pass
 `keep.budget_mib` the add is refused with `E3202`, and the message names
 the two ways on: keep the version as its fingerprint only first, or

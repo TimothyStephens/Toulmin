@@ -427,8 +427,23 @@ fn verdict_json(v: &VerdictRow, limit: usize) -> Value {
 /// # Errors
 /// `E6201` unknown ref; `Error::Index`.
 pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -> Result<Value> {
-    let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let all_flags = flags::compute(core)?;
+    claims_show_with_flags(core, claim_ref, limit, &all_flags)
+}
+
+/// [`claims_show`] over flags computed by the caller (the static view
+/// export computes them once for every page, [`flags::compute`] being
+/// a full pass over the index).
+///
+/// # Errors
+/// As [`claims_show`].
+pub fn claims_show_with_flags(
+    core: &mut Core,
+    claim_ref: ClaimRef,
+    limit: Option<usize>,
+    all_flags: &[Flag],
+) -> Result<Value> {
+    let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let mut tx = core.index.begin()?;
     let row = claim_row(&mut tx, claim_ref)?
         .ok_or_else(|| Error::code(Code::E6201, format!("no claim {claim_ref}")))?;

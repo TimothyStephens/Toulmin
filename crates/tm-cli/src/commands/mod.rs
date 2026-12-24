@@ -128,6 +128,18 @@ pub fn open_unsynced() -> Result<Core> {
     Ok(core)
 }
 
+/// As [`open`] for `tm doctor`: no index catch-up, and an in-memory index
+/// when the real one cannot be opened, so the report is printed where
+/// the open would have failed (`Core::open_for_doctor`).
+pub fn open_for_doctor() -> Result<Core> {
+    let cwd = cwd()?;
+    let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
+    let mut core = Core::open_for_doctor(&root, Dirs::from_env(), SourceKind::Cli)?;
+    core.cwd = Some(cwd);
+    core.on_wait = on_wait;
+    Ok(core)
+}
+
 /// The lock-wait message (3.1): the holder's host and process ID and the
 /// time until a takeover is allowed, on standard error.
 pub fn on_wait(holder: &LockHolder, until_takeover: Duration) {

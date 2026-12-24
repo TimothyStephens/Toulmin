@@ -110,10 +110,15 @@ pub fn size_confirmation_refused(versions: &[(VersionHandle, u64)], warn_mib: u6
         .map(|(v, _)| format!("`tm file keep {v} --fingerprint-only`"))
         .collect::<Vec<_>>()
         .join(", ");
+    let (which, each) = if versions.len() == 1 {
+        ("it", "the version")
+    } else {
+        ("them", "each version")
+    };
     Error::code(
         Code::E3204,
         format!(
-            "keeping {} (above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not), keep each as its fingerprint only first ({only}), or raise the threshold (`tm settings set keep.warn_mib N`)",
+            "keeping {}, above keep.warn_mib of {warn_mib} MiB, with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not) to keep {which}, keep {each} as its fingerprint only first ({only}), or raise the threshold (`tm settings set keep.warn_mib N`)",
             versions_text(versions)
         ),
     )

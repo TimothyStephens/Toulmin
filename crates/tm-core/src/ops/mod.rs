@@ -116,7 +116,29 @@ impl Core {
         Core::with_project_synced(project, source, true)
     }
 
+    /// As [`Core::open_unsynced`] for `tm doctor` (section 9's doctor
+    /// row): when the index cannot be opened (its directory unwritable,
+    /// its file locked or unreadable), the Core runs on an in-memory
+    /// index with default settings, so the doctor's report, which probes
+    /// that directory, is printed instead of the open's error.
+    ///
+    /// # Errors
+    /// Item 73's codes; `E2003`; `Error::Record`.
+    pub fn open_for_doctor(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
+        let project = Project::open(repo_root, dirs)?;
+        Core::with_project_index(project, source, false, true)
+    }
+
     fn with_project_synced(project: Project, source: SourceKind, sync: bool) -> Result<Core> {
+        Core::with_project_index(project, source, sync, false)
+    }
+
+    fn with_project_index(
+        project: Project,
+        source: SourceKind,
+        sync: bool,
+        memory_on_failure: bool,
+    ) -> Result<Core> {
         let root = &project.dirs.cache_root;
         match tm_fsfacts::probes::private_directory(root, crate::project::uid()) {
             Ok(None) => {}
@@ -130,7 +152,11 @@ impl Core {
             }
             Err(e) => return Err(e.into()),
         }
-        let mut idx = index::open(&project.index_path())?;
+        let mut idx = match index::open(&project.index_path()) {
+            Ok(idx) => idx,
+            Err(_) if memory_on_failure => index::in_memory()?,
+            Err(e) => return Err(e),
+        };
         if sync {
             index::sync(&mut idx, &project.record, index::MainLock::NotHeld)?;
         }
@@ -1022,29 +1048,75 @@ pub fn version_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Res
     read_bytes(env, &locate_bytes(env, identity, row)?)
 }
 
+/// A path a reader can open: the file on disk itself, or a kept object
+/// inflated into a scratch file that is removed when this is dropped.
+/// Derefs to the path.
+#[derive(Debug)]
+pub struct BytesPath {
+    path: PathBuf,
+    scratch: bool,
+}
+
+impl std::ops::Deref for BytesPath {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for BytesPath {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for BytesPath {
+    fn drop(&mut self) {
+        if self.scratch {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Located bytes as a file on disk: the path itself when the bytes are on
-/// disk, else the kept object inflated into `scratch` (for readers that
-/// take a path: the table parser, the page counter).
+/// disk, else the kept object inflated by streaming into a file under
+/// `scratch` named for this process (for readers that take a path: the
+/// table parser, the page counter), removed when the result is dropped.
 ///
 /// # Errors
-/// As [`read_bytes`]; `Error::Io`.
+/// `Error::Record` for a kept object that does not open; `Error::Io`.
 pub fn bytes_file(
     env: Env<'_>,
     identity: &Identity,
     bytes: &Bytes,
     scratch: &Path,
-) -> Result<PathBuf> {
+) -> Result<BytesPath> {
     match bytes {
-        Bytes::OnDisk(p) => Ok(p.clone()),
+        Bytes::OnDisk(p) => Ok(BytesPath {
+            path: p.clone(),
+            scratch: false,
+        }),
         Bytes::Kept(fp) => {
             std::fs::create_dir_all(scratch).map_err(|e| Error::io(scratch, e))?;
             let name = Path::new(&identity.path)
                 .file_name()
                 .map_or_else(|| "bytes".to_owned(), |n| n.to_string_lossy().into_owned());
-            let out = scratch.join(format!("{}-{name}", &fp.as_str()[7..23]));
-            let content = read_bytes(env, bytes)?;
-            std::fs::write(&out, content).map_err(|e| Error::io(&out, e))?;
-            Ok(out)
+            // The process ID keeps two commands inflating one object apart,
+            // since each removes its own file when done.
+            let out = scratch.join(format!(
+                "{}-{}-{name}",
+                &fp.as_str()[7..23],
+                std::process::id()
+            ));
+            let result = BytesPath {
+                path: out,
+                scratch: true,
+            };
+            let mut reader = env.project.record.open_object(fp)?;
+            let mut file =
+                std::fs::File::create(&result.path).map_err(|e| Error::io(&result.path, e))?;
+            std::io::copy(&mut reader, &mut file).map_err(|e| Error::io(&result.path, e))?;
+            Ok(result)
         }
     }
 }
@@ -1058,7 +1130,7 @@ pub fn version_file(
     identity: &Identity,
     row: &VersionRow,
     scratch: &Path,
-) -> Result<PathBuf> {
+) -> Result<BytesPath> {
     bytes_file(env, identity, &locate_bytes(env, identity, row)?, scratch)
 }
 

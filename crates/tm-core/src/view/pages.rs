@@ -1316,12 +1316,17 @@ fn steps_section(
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Page> {
+pub fn claim(
+    core: &mut Core,
+    claim_ref: ClaimRef,
+    export: &Export,
+    all_flags: &[Flag],
+) -> Result<Page> {
     let path = format!("claims/{claim_ref}.html");
     let prefix = "../";
     let mut calls = Vec::new();
     let limit = core.settings.rows_per_page();
-    let show = claims::claims_show(core, claim_ref, Some(limit))?;
+    let show = claims::claims_show_with_flags(core, claim_ref, Some(limit), all_flags)?;
     calls.push(Call {
         query: "claims.show",
         params: json!({"ref": claim_ref.to_string(), "limit": limit}),

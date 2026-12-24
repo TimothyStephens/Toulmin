@@ -5092,6 +5092,74 @@ fn doctor_reports_the_directories_and_the_engine() {
     assert!(text.contains("record directory"), "{text}");
 }
 
+/// An index the doctor cannot open (here: a directory where `index.sqlite`
+/// should be, so SQLite cannot open it) still gets the full report, where
+/// `tm doctor` printed the open's bare error, while a command that needs
+/// the index still fails (full review of 2026-12-22, "Possible issues":
+/// doctor opens the index before probing). The cache root is a fresh
+/// writable directory, since `cache_root` falls back to `/tmp` when
+/// `XDG_CACHE_HOME` is unwritable.
+#[test]
+fn doctor_prints_its_report_when_the_index_cannot_be_opened() {
+    let p = Project::initialized();
+    let fresh = p.tmp.path().join("cache-fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let first = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let v: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let index_dir = std::path::PathBuf::from(v["dirs"][1]["path"].as_str().unwrap());
+    let index = index_dir.join("index.sqlite");
+    assert!(
+        index.is_file(),
+        "the first doctor opened the index at {}",
+        index.display()
+    );
+    std::fs::remove_file(&index).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(index_dir.join(format!("index.sqlite{suffix}")));
+    }
+    std::fs::create_dir(&index).unwrap();
+    let listing = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["claim", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        !listing.status.success(),
+        "a command that needs the index fails on it; got {}",
+        String::from_utf8_lossy(&listing.stdout)
+    );
+    let run = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&run.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for the full report as JSON on stdout; got {e}: {}\nstderr: {}",
+            excerpt(&String::from_utf8_lossy(&run.stdout)),
+            String::from_utf8_lossy(&run.stderr)
+        )
+    });
+    assert_eq!(v["dirs"][1]["role"], "index", "{v}");
+    assert_eq!(v["dirs"][1]["path"].as_str(), index_dir.to_str(), "{v}");
+    assert!(
+        v["duckdb"]["version"].is_string(),
+        "the rest of the report is there; {v}"
+    );
+}
+
 /// Section 9's doctor row (review m6): a record directory that fails a
 /// check 2.3 says the doctor refuses (here: not writable) is `E2003`,
 /// exit 1, after the full report; `--json` carries the refusal. A process

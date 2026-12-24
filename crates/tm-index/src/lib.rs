@@ -9,6 +9,9 @@
 use std::path::{Path, PathBuf};
 
 pub use rusqlite::Error;
+/// SQLite's result codes, for callers that tell corruption from a busy or
+/// unreadable database (`Error::SqliteFailure`).
+pub use rusqlite::ErrorCode;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, ToSql, Transaction};
 

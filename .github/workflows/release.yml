@@ -101,7 +101,7 @@ jobs:
       - run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked
       - run: |
           mkdir -p dist
-          cargo about generate --locked --fail about.hbs -o dist/THIRD_PARTY_LICENSES.html
+          cargo about generate --locked --fail -m crates/tm-cli/Cargo.toml about.hbs -o dist/THIRD_PARTY_LICENSES.html
           test -s dist/THIRD_PARTY_LICENSES.html
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

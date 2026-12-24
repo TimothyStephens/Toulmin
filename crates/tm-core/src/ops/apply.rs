@@ -198,14 +198,32 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
     })
 }
 
-/// Commit a confirmed plan: one batch, `source: static-view`.
+/// Commit a confirmed plan: one batch, `source: static-view`. Each item's
+/// target is read again under the lock: the plan was made before the
+/// owner's confirmation, and a command that revised a claim in between
+/// makes its item `E8101`, as it would have been at planning.
 ///
 /// # Errors
-/// The lock's and the append's.
+/// `E8101`, `E6201`; the lock's and the append's.
 pub fn commit(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventId>> {
     core.source.source = SourceKind::StaticView;
     let events: Vec<KnownEvent> = plan.items.iter().map(|i| i.event.clone()).collect();
     let mut locked = core.lock(cap)?;
+    for (i, item) in plan.items.iter().enumerate() {
+        let Some(claim_ref) = ClaimRef::parse(&item.target) else {
+            continue;
+        };
+        let row = crate::ops::claim_row_under_lock(&mut locked, claim_ref)?;
+        if row.current_revision != item.revision {
+            return Err(Error::code(
+                Code::E8101,
+                format!(
+                    "item {i}: {claim_ref} was revised since the plan was made ({} is current, the item names {}); nothing was recorded: export the view again",
+                    row.current_revision, item.revision
+                ),
+            ));
+        }
+    }
     let committed = locked.commit(&owner(cap), &events)?;
     locked.release()?;
     core.source.source = SourceKind::Cli;

@@ -98,7 +98,21 @@ pub fn open(path: &Path) -> Result<Index> {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
     let index = Index::open(path)?;
-    let ok = index.integrity_ok().unwrap_or(false);
+    // Only a database SQLite calls corrupt (or not a database) is dropped
+    // and recreated; a busy, locked or unreadable one is an error, since
+    // recreating it would lose the stat cache and the spans for nothing.
+    let ok = match index.integrity_ok() {
+        Ok(ok) => ok,
+        Err(tm_index::Error::SqliteFailure(e, _))
+            if matches!(
+                e.code,
+                tm_index::ErrorCode::DatabaseCorrupt | tm_index::ErrorCode::NotADatabase
+            ) =>
+        {
+            false
+        }
+        Err(e) => return Err(e.into()),
+    };
     let index = if ok {
         index
     } else {

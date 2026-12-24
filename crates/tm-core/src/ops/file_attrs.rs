@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use tm_files::version::KeepReason;
 use tm_files::{Identity, State, Version};
 use tm_formats::events::KnownEvent;
-use tm_formats::id::{EventId, VersionHandle};
+use tm_formats::id::{EventId, FileHandle, VersionHandle};
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::{
-    Bytes, Core, Locked, VersionRow, file_by_handle_or_path, latest_version, locate_bytes, owner,
-    pinned_bytes, read_version, version_by_handle,
+    Bytes, Core, FileRow, Locked, VersionRow, file_by_handle, file_by_handle_or_path,
+    latest_version, locate_bytes, owner, pinned_bytes, read_version, version_by_handle,
 };
 use crate::{Code, Error, Result, stat_cache};
 
@@ -197,6 +197,11 @@ pub fn keep(
     };
     let v = read_version(locked.core, &row)?;
     let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
+    // The budget again, over the kept bytes as they are now; the size
+    // question was asked before the lock and is not asked twice.
+    if let Some(needs) = size_rules(locked.core, row.handle, v.size, fingerprint_only, true, 0)? {
+        return Ok(needs);
+    }
     let path = if fingerprint_only {
         None
     } else {
@@ -415,11 +420,25 @@ pub fn removable(
     handle_or_path: &str,
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
-    let (identity, ev) = row.identity.mark_removable()?;
+    row.identity.mark_removable()?;
     let mut locked = core.lock(cap)?;
+    let row = identity_under_lock(&mut locked, row.identity.file)?;
+    let (identity, ev) = row.identity.mark_removable()?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
+}
+
+/// The file's row read again under the lock, whose index catch-up brought
+/// in what other commands recorded since this one's read: the transition
+/// is decided on this row, so two commands marking one file both passing
+/// their pre-lock check cannot both record (`E3007` when the file is
+/// gone).
+fn identity_under_lock(locked: &mut Locked<'_>, file: FileHandle) -> Result<FileRow> {
+    let mut tx = locked.core.tx()?;
+    let row = file_by_handle(&mut tx, file)?;
+    tx.rollback()?;
+    row.ok_or_else(|| Error::code(Code::E3007, format!("no file {file}")))
 }
 
 /// `tm file restore HANDLE` (gate A reaches only its `E3201` refusal, since
@@ -433,8 +452,10 @@ pub fn restore(
     handle_or_path: &str,
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
-    let (identity, ev) = row.identity.restore()?;
+    row.identity.restore()?;
     let mut locked = core.lock(cap)?;
+    let row = identity_under_lock(&mut locked, row.identity.file)?;
+    let (identity, ev) = row.identity.restore()?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
@@ -467,8 +488,21 @@ pub fn rename(
         }
         tx.rollback()?;
     }
-    let (identity, ev) = row.identity.rename(&to_rel)?;
+    row.identity.rename(&to_rel)?;
     let mut locked = core.lock(cap)?;
+    let row = identity_under_lock(&mut locked, row.identity.file)?;
+    {
+        let mut tx = locked.core.tx()?;
+        let taken = super::file_by_path(&mut tx, &to_rel)?.is_some();
+        tx.rollback()?;
+        if taken {
+            return Err(Error::code(
+                Code::E3201,
+                format!("cannot rename this file: {to_rel} is already registered"),
+            ));
+        }
+    }
+    let (identity, ev) = row.identity.rename(&to_rel)?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     let mut tx = locked.core.tx()?;
     if let Some(old) = stat_cache::get(&mut tx, &row.identity.path)? {

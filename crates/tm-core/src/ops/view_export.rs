@@ -237,8 +237,15 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
     let claims: Vec<ClaimRef> = listed(&index, "claims.list")
         .filter_map(|c| ClaimRef::parse(c.get("ref")?.as_str()?))
         .collect();
+    // The flags once for every claim page (`flags::compute` is a pass
+    // over the whole index; per page it made the export quadratic).
+    let all_flags = crate::read::flags::compute(core)?;
     for claim_ref in &claims {
-        write_page(dir, &pages::claim(core, *claim_ref, &export)?, &mut written)?;
+        write_page(
+            dir,
+            &pages::claim(core, *claim_ref, &export, &all_flags)?,
+            &mut written,
+        )?;
     }
     let files: Vec<FileHandle> = listed(&index, "files.list")
         .filter_map(|f| FileHandle::parse(f.get("file")?.as_str()?))
