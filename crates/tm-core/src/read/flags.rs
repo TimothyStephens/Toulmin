@@ -66,7 +66,7 @@ fn stored(tx: &mut IndexTx<'_>) -> Result<Vec<Flag>> {
 fn retract_reason(core: &mut Core, claim_ref: ClaimRef) -> Result<Option<String>> {
     let mut tx = core.index.begin()?;
     let rows = tx.query_rows(
-        "SELECT event_id FROM claim_events WHERE ref = ? AND type = 'claim.retracted' ORDER BY at DESC LIMIT 1",
+        "SELECT event_id FROM claim_events WHERE ref = ? AND type = 'claim.retracted' ORDER BY rowid DESC LIMIT 1",
         &[tm_index::Param::from(claim_ref.to_string())],
     )?;
     let Some(id) = rows.first().and_then(|r| r.text(0)).map(str::to_owned) else {

@@ -79,25 +79,42 @@ pub enum Outcome {
     /// a question that cannot be asked is [`size_confirmation_refused`]
     /// (section 9's `claim.add` row).
     NeedsConfirmation {
-        /// The version.
-        version: VersionHandle,
-        /// Its size in bytes.
-        size: u64,
+        /// Every cited version above the threshold, in `cited` order, each
+        /// with its size in bytes; the one confirmation keeps them all.
+        versions: Vec<(VersionHandle, u64)>,
         /// The threshold in MiB.
         warn_mib: u64,
     },
 }
 
-/// The `E3204` of a size confirmation at a claim's first keep of `version`
-/// that was declined or could not be asked (section 9's `claim.add` row;
-/// owner ruling D1, 2026-12-15): nothing was recorded, and the message
-/// names the ways on.
+/// `versions` as a confirmation question or refusal names them: `F1@v1
+/// (N bytes)`, comma-separated.
 #[must_use]
-pub fn size_confirmation_refused(version: VersionHandle, size: u64, warn_mib: u64) -> Error {
+pub fn versions_text(versions: &[(VersionHandle, u64)]) -> String {
+    versions
+        .iter()
+        .map(|(v, size)| format!("{v} ({size} bytes)"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `E3204` of a size confirmation at a claim's first keep of
+/// `versions` that was declined or could not be asked (section 9's
+/// `claim.add` row; owner ruling D1, 2026-12-15): nothing was recorded,
+/// and the message names every version the yes would have kept and the
+/// ways on.
+#[must_use]
+pub fn size_confirmation_refused(versions: &[(VersionHandle, u64)], warn_mib: u64) -> Error {
+    let only = versions
+        .iter()
+        .map(|(v, _)| format!("`tm file keep {v} --fingerprint-only`"))
+        .collect::<Vec<_>>()
+        .join(", ");
     Error::code(
         Code::E3204,
         format!(
-            "keeping {version} ({size} bytes, above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not), keep the version as its fingerprint only first (`tm file keep {version} --fingerprint-only`), or raise the threshold (`tm settings set keep.warn_mib N`)"
+            "keeping {} (above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not), keep each as its fingerprint only first ({only}), or raise the threshold (`tm settings set keep.warn_mib N`)",
+            versions_text(versions)
         ),
     )
 }
@@ -427,15 +444,9 @@ pub fn plan_keeps(
     Ok(
         match plan_cited_keeps(core, &content.cited, keep_confirmed)? {
             KeepPlan::Ready(planned) => Ok(planned),
-            KeepPlan::NeedsConfirmation {
-                version,
-                size,
-                warn_mib,
-            } => Err(Outcome::NeedsConfirmation {
-                version,
-                size,
-                warn_mib,
-            }),
+            KeepPlan::NeedsConfirmation { versions, warn_mib } => {
+                Err(Outcome::NeedsConfirmation { versions, warn_mib })
+            }
         },
     )
 }

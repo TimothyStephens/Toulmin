@@ -1461,17 +1461,23 @@ fn head_position(p: &Project) -> Value {
 
 /// Write and register `big.tsv`, a table above 1 MiB no claim cites yet.
 fn register_big_table(p: &Project) -> String {
+    register_big_table_named(p, "big.tsv")
+}
+
+/// [`register_big_table`] under `name`, for a second table above the
+/// threshold.
+fn register_big_table_named(p: &Project, name: &str) -> String {
     let mut big = String::from("gene_id\tvalue\n");
     let mut i = 0u64;
     while big.len() <= 1_100_000 {
         let _ = writeln!(big, "G{i:08}\t{}", i % 97);
         i += 1;
     }
-    std::fs::write(p.repo.join("big.tsv"), big).unwrap();
+    std::fs::write(p.repo.join(name), big).unwrap();
     let r = p.json(&[
         "file",
         "register",
-        "big.tsv",
+        name,
         "--title",
         "A table above one MiB",
         "--description",
@@ -1677,6 +1683,72 @@ fn an_unreadable_report_refuses_claim_add_before_anything_is_recorded() {
         added["ref"], "C11",
         "the refused add allocated no ref; got {added}"
     );
+}
+
+/// A claim citing two versions above `keep.warn_mib`: the one question
+/// names both, so does the `E3204` of a decline (with each
+/// `--fingerprint-only` way on), and the `y` keeps both (full review of
+/// 2026-12-22, "Possible issues": the size prompt named one version and
+/// the yes kept every one).
+#[test]
+fn a_size_confirmation_names_every_version_above_the_threshold() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    assert_eq!(register_big_table_named(&p, "big2.tsv"), "F7@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let add = |stdin: &str| -> (i32, Value) {
+        let out = p
+            .tm()
+            .args([
+                "claim",
+                "add",
+                "--report",
+                "report.md",
+                "--sentence",
+                "Both big tables were measured",
+                "--cited",
+                "F6@v1",
+                "--cited",
+                "F7@v1",
+                "--kind",
+                "qualitative",
+                "--json",
+            ])
+            .write_stdin(stdin)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let v: Value = serde_json::from_str(text.trim()).unwrap_or_else(|e| {
+            panic!(
+                "looked for JSON; got {e}: {text}\nstderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (out.status.code().unwrap_or(-1), v)
+    };
+    let (exit, obj) = add("n\n");
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3204")), "{obj}");
+    let message = obj["message"].as_str().unwrap();
+    for needle in [
+        "F6@v1 (",
+        "F7@v1 (",
+        "tm file keep F6@v1 --fingerprint-only",
+        "tm file keep F7@v1 --fingerprint-only",
+    ] {
+        assert!(
+            message.contains(needle),
+            "looked for {needle:?} in {message}"
+        );
+    }
+    let (exit, added) = add("y\n");
+    assert_eq!(exit, 0, "{added}");
+    let kept: Vec<&str> = added["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, ["F6@v1", "F7@v1"], "{added}");
 }
 
 /// Full review row 17: `tm file keep` above `keep.warn_mib` asks; an

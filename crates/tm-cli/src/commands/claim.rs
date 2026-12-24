@@ -91,16 +91,23 @@ fn warn_disk_differs(checked: &claim_check::Checked) {
 
 /// Ask the size confirmation `tm file keep` asks for keeping `version`
 /// with a claim; `E3204` when it is declined or cannot be answered (D1).
-fn confirm_keep(version: VersionHandle, size: u64, warn_mib: u64) -> tm_core::Result<()> {
-    let ok = confirmed(&format!(
-        "{version} is {size} bytes, above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?"
-    ));
-    if ok {
+fn confirm_keep(versions: &[(VersionHandle, u64)], warn_mib: u64) -> tm_core::Result<()> {
+    let question = if versions.len() == 1 {
+        format!(
+            "{} is above keep.warn_mib ({warn_mib} MiB); keep its bytes with the claim?",
+            claim_add::versions_text(versions)
+        )
+    } else {
+        format!(
+            "{} are above keep.warn_mib ({warn_mib} MiB); keep the bytes of all {} with the claim?",
+            claim_add::versions_text(versions),
+            versions.len()
+        )
+    };
+    if confirmed(&question) {
         Ok(())
     } else {
-        Err(claim_add::size_confirmation_refused(
-            version, size, warn_mib,
-        ))
+        Err(claim_add::size_confirmation_refused(versions, warn_mib))
     }
 }
 
@@ -116,13 +123,8 @@ fn add_confirming(
     run: impl Fn(&mut tm_core::Core, &claim_add::Args) -> tm_core::Result<claim_add::Outcome>,
 ) -> Run {
     let mut outcome = run(core, &args)?;
-    if let claim_add::Outcome::NeedsConfirmation {
-        version,
-        size,
-        warn_mib,
-    } = &outcome
-    {
-        confirm_keep(*version, *size, *warn_mib)?;
+    if let claim_add::Outcome::NeedsConfirmation { versions, warn_mib } = &outcome {
+        confirm_keep(versions, *warn_mib)?;
         args.keep_confirmed = true;
         outcome = run(core, &args)?;
     }
@@ -134,13 +136,9 @@ fn add_confirming(
                 .map_err(|e| e.after_commit(&claim_add::recorded(a.claim_ref, &a.event)))?;
             added(core, &a, unavailable.as_deref())
         }
-        claim_add::Outcome::NeedsConfirmation {
-            version,
-            size,
-            warn_mib,
-        } => Err(claim_add::size_confirmation_refused(
-            version, size, warn_mib,
-        )),
+        claim_add::Outcome::NeedsConfirmation { versions, warn_mib } => {
+            Err(claim_add::size_confirmation_refused(&versions, warn_mib))
+        }
     }
 }
 
@@ -263,25 +261,14 @@ pub fn run(cap: &OwnerCap, cmd: ClaimCmd) -> Run {
         ClaimCmd::UpdateText { r#ref: claim_ref } => {
             // The add's confirmation pattern (D1): ask once, call again.
             let mut outcome = claim_update_text::update_text(&mut core, cap, claim_ref, false)?;
-            if let claim_update_text::Outcome::NeedsConfirmation {
-                version,
-                size,
-                warn_mib,
-            } = outcome
-            {
-                confirm_keep(version, size, warn_mib)?;
+            if let claim_update_text::Outcome::NeedsConfirmation { versions, warn_mib } = &outcome {
+                confirm_keep(versions, *warn_mib)?;
                 outcome = claim_update_text::update_text(&mut core, cap, claim_ref, true)?;
             }
             let u = match outcome {
                 claim_update_text::Outcome::Updated(u) => *u,
-                claim_update_text::Outcome::NeedsConfirmation {
-                    version,
-                    size,
-                    warn_mib,
-                } => {
-                    return Err(claim_add::size_confirmation_refused(
-                        version, size, warn_mib,
-                    ));
+                claim_update_text::Outcome::NeedsConfirmation { versions, warn_mib } => {
+                    return Err(claim_add::size_confirmation_refused(&versions, warn_mib));
                 }
             };
             warn_disk_differs(&u.check);

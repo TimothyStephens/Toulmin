@@ -243,10 +243,9 @@ pub enum KeepPlan {
     /// A cited version is above `keep.warn_mib` and the owner has not
     /// confirmed: nothing is written; the CLI asks and calls again.
     NeedsConfirmation {
-        /// The version.
-        version: VersionHandle,
-        /// Its size in bytes.
-        size: u64,
+        /// Every cited version above the threshold, in `cited` order, each
+        /// with its size in bytes: the one confirmation covers them all.
+        versions: Vec<(VersionHandle, u64)>,
         /// The threshold in MiB.
         warn_mib: u64,
     },
@@ -288,6 +287,8 @@ pub fn plan_cited_keeps(
 ) -> Result<KeepPlan> {
     let mut planned = Vec::new();
     let mut pending = 0u64;
+    let mut large: Vec<(VersionHandle, u64)> = Vec::new();
+    let mut threshold = 0u64;
     for handle in cited {
         let (file, row) = {
             let mut tx = core.tx()?;
@@ -310,14 +311,13 @@ pub fn plan_cited_keeps(
             continue;
         };
         let state = keep_transition(&file.identity, &pinned, &v, false)?;
+        // Every version above the threshold is collected, so the one
+        // question the CLI asks names all the yes will keep.
         if let Some(Keep::NeedsConfirmation { size, warn_mib }) =
             size_rules(core, pinned.handle, v.size, false, confirm_large, pending)?
         {
-            return Ok(KeepPlan::NeedsConfirmation {
-                version: pinned.handle,
-                size,
-                warn_mib,
-            });
+            large.push((pinned.handle, size));
+            threshold = warn_mib;
         }
         pending = pending.saturating_add(v.size);
         planned.push(PlannedKeep {
@@ -325,6 +325,12 @@ pub fn plan_cited_keeps(
             version: v,
             state,
             path,
+        });
+    }
+    if !large.is_empty() {
+        return Ok(KeepPlan::NeedsConfirmation {
+            versions: large,
+            warn_mib: threshold,
         });
     }
     Ok(KeepPlan::Ready(planned))

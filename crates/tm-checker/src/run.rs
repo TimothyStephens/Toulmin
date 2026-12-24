@@ -205,7 +205,10 @@ pub fn run(req: &Request<'_>) -> RunResult {
         summaries: Vec::new(),
         registered: Vec::new(),
     };
-    match CheckEngine::open(req.settings).and_then(|e| e.facts().map(|f| (e, f))) {
+    match CheckEngine::open(req.settings).map(|e| {
+        let f = e.facts().clone();
+        (e, f)
+    }) {
         Ok((e, f)) => {
             versions.duckdb = f.version;
             versions.extensions = f.extensions;

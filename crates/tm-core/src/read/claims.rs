@@ -161,7 +161,7 @@ pub struct VerdictRow {
 /// `Error::Index`.
 pub fn verdicts_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<VerdictRow>> {
     let rows = tx.query_rows(
-        "SELECT event_id, revision, against, evidence_outcome, assertion_outcome, body, at FROM verdicts WHERE ref = ? ORDER BY at, rowid",
+        "SELECT event_id, revision, against, evidence_outcome, assertion_outcome, body, at FROM verdicts WHERE ref = ? ORDER BY rowid",
         &[Param::from(claim_ref.to_string())],
     )?;
     Ok(rows
@@ -218,7 +218,7 @@ pub struct ReviewRow {
 /// `Error::Index`.
 pub fn reviews_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<ReviewRow>> {
     let rows = tx.query_rows(
-        "SELECT event_id, revision, outcome, note, at FROM reviews WHERE ref = ? ORDER BY at, rowid",
+        "SELECT event_id, revision, outcome, note, at FROM reviews WHERE ref = ? ORDER BY rowid",
         &[Param::from(claim_ref.to_string())],
     )?;
     Ok(rows
@@ -242,7 +242,7 @@ pub fn revisions_of(
     claim_ref: ClaimRef,
 ) -> Result<Vec<(String, String, Content)>> {
     let rows = tx.query_rows(
-        "SELECT event_id, at, sentence, cited, citations, steps, assertion, qualifiers FROM claim_revisions WHERE ref = ? ORDER BY at, rowid",
+        "SELECT event_id, at, sentence, cited, citations, steps, assertion, qualifiers FROM claim_revisions WHERE ref = ? ORDER BY rowid",
         &[Param::from(claim_ref.to_string())],
     )?;
     rows.iter()
@@ -454,17 +454,23 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -
             )
         })
         .collect();
-    let current = revisions.last().map_or_else(
-        || Content {
-            sentence: String::new(),
-            cited: Vec::new(),
-            citations: Vec::new(),
-            steps: None,
-            assertion: None,
-            qualifiers: None,
-        },
-        |(_, _, c)| c.clone(),
-    );
+    // The current revision is the one the claims row names (the fold's
+    // view of the chain), not the last by wall-clock `at`.
+    let current = revisions
+        .iter()
+        .find(|(id, _, _)| *id == row.current_revision)
+        .or_else(|| revisions.last())
+        .map_or_else(
+            || Content {
+                sentence: String::new(),
+                cited: Vec::new(),
+                citations: Vec::new(),
+                steps: None,
+                assertion: None,
+                qualifiers: None,
+            },
+            |(_, _, c)| c.clone(),
+        );
     Ok(json!({
         "ref": subject,
         "id": row.id,

@@ -42,10 +42,9 @@ pub enum Outcome {
     /// decline or a question that cannot be asked is `E3204`
     /// (`claim_add::size_confirmation_refused`).
     NeedsConfirmation {
-        /// The version.
-        version: VersionHandle,
-        /// Its size in bytes.
-        size: u64,
+        /// Every cited version above the threshold, in `cited` order, each
+        /// with its size in bytes.
+        versions: Vec<(VersionHandle, u64)>,
         /// The threshold in MiB.
         warn_mib: u64,
     },
@@ -120,16 +119,8 @@ pub fn update_text(
     next.sentence = span.text;
     let keeps = match plan_keeps(core, &next, keep_confirmed)? {
         Ok(k) => k,
-        Err(crate::ops::claim_add::Outcome::NeedsConfirmation {
-            version,
-            size,
-            warn_mib,
-        }) => {
-            return Ok(Outcome::NeedsConfirmation {
-                version,
-                size,
-                warn_mib,
-            });
+        Err(crate::ops::claim_add::Outcome::NeedsConfirmation { versions, warn_mib }) => {
+            return Ok(Outcome::NeedsConfirmation { versions, warn_mib });
         }
         Err(crate::ops::claim_add::Outcome::Added(_)) => {
             unreachable!("plan_keeps carries only a confirmation")
