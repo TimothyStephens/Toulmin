@@ -3489,3 +3489,13 @@ Beside these, `header_names` read the whole file to take its first line (a Low r
 
 **Why.** The full review of 2026-12-22, "Possible issues" (Medium, 55 to 75). Rejected: a per-Core flag cache invalidated on commit, more state for the same saving; keeping the scratch files for a later read, since the parse cache already holds the parsed table and the object store the bytes.
 
+## 2026-12-24 record and fsfacts items of the full review: a newer record header opens, a takeover's epoch passes the displaced holder's, a FIFO is not opened, twin names are named
+
+**What.**
+- `RecordHeader::from_json` required exactly five members, so a `record.json` of a higher format with one more member was "not a record header" (`E2103`), where 11.3 says a higher format opens read-only. Format 1 keeps the exact five; a higher format needs the five present and may carry others, as `HEAD` already does.
+- A holder killed after writing its lock file but before its lock-time `HEAD` write leaves `HEAD.epoch` below its own; the taker's epoch was `HEAD.epoch + 1`, the displaced holder's again, so a batch the displaced writer still produced would have passed the fence. The taker's epoch is above `HEAD`'s and the displaced holder's (the stale lock file is read before the holder is written). `lock_tests::a_takeover_epoch_passes_the_displaced_holders_epoch`.
+- On a kernel without `statx`, `Snapshot::take` opened the path to stat through the descriptor, and `hash_file` opens every path: a FIFO at a registered path blocked `tm status` until a writer came. Both stat first and open only a regular file; `hash_file` refuses anything else (`Error::Io`, `InvalidInput`, "not a regular file").
+- Two files in a registered directory whose names are one name in NFC and NFD became one manifest entry twice, which `file.version_added` refuses as a bare `E1002` on every scan. `Manifest::build` refuses first, with `E3003` naming both files and "rename one of them".
+
+**Why.** The full review of 2026-12-22, "Possible issues" (Medium, 55 to 75). Not changed, with the reason: the torn-tail truncation (55) truncates to `HEAD.offset`, which is the committed boundary by 11.21, so a batch-boundary check would re-derive the same number; the stale-lock rename race (65) is the design's one-winner rename (3.1), and `two_waiters_split_rename_and_create` covers it; the O_EXCL probe on NFSv2 (70) and the Lustre clock skew (60) are environment checks `tm doctor` cannot run from one process, left as the design's Risks row says; the index rebuild renaming over a database another process holds open (55) leaves that process on the old inode until its next command, which re-opens and syncs, so it reads a consistent older index, never a torn one.
+

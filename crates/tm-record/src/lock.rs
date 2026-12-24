@@ -496,7 +496,26 @@ impl Record {
             e
         };
         let found = Head::read(&main).map_err(cleanup)?;
-        let epoch = found.epoch + 1;
+        // The stale file a takeover renamed aside, if any, holds the
+        // displaced holder, whichever waiter won the rename (3.1): read it
+        // before it goes.
+        let stale = main.join(STALE_LOCK);
+        let displaced = match std::fs::read(&stale) {
+            Ok(raw) => Some(parse_holder(&raw)).filter(|h| h.epoch != 0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(cleanup(Error::io(&stale, e))),
+        };
+        if taken_over.is_none() {
+            taken_over.clone_from(&displaced);
+        }
+        // Above HEAD's epoch and above the displaced holder's: a holder
+        // taken over before it committed never raised HEAD's, and a
+        // batch it still writes must not share this epoch.
+        let epoch = found
+            .epoch
+            .max(taken_over.as_ref().map_or(0, |h| h.epoch))
+            .max(displaced.as_ref().map_or(0, |h| h.epoch))
+            + 1;
         let now = now_at();
         let holder = LockHolder {
             host: host_name(opts),
@@ -507,21 +526,8 @@ impl Record {
         };
         write_in_place(&file, &holder).map_err(|e| cleanup(Error::io(&path, e)))?;
         fsync_dir(&main).map_err(cleanup)?;
-        // The stale file a takeover renamed aside, if any, holds the
-        // displaced holder, whichever waiter won the rename (3.1): read it
-        // before it goes.
-        let stale = main.join(STALE_LOCK);
-        match std::fs::read(&stale) {
-            Ok(raw) => {
-                if taken_over.is_none() {
-                    let displaced = parse_holder(&raw);
-                    if displaced.epoch != 0 {
-                        taken_over = Some(displaced);
-                    }
-                }
-                std::fs::remove_file(&stale).map_err(|e| cleanup(Error::io(&stale, e)))?;
-                fsync_dir(&main).map_err(cleanup)?;
-            }
+        match std::fs::remove_file(&stale) {
+            Ok(()) => fsync_dir(&main).map_err(cleanup)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(cleanup(Error::io(&stale, e))),
         }

@@ -98,6 +98,22 @@ impl Manifest {
         let mut found: Vec<(String, PathBuf)> = Vec::new();
         walk(dir, dir, &excludes, &mut found)?;
         found.sort_by(|a, b| cmp_text(&a.0, &b.0));
+        // Entry names are NFC (11.10), so two files whose names differ only
+        // in normalization would be one entry twice, which the manifest
+        // cannot hold and `file.version_added` refuses as E1002; the error
+        // names both files, so the owner can rename one.
+        if let Some(pair) = found.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(FormatError::new(
+                Code::E3003,
+                format!(
+                    "two entries normalize to one name {:?}: {} and {}; rename one of them",
+                    pair[0].0,
+                    pair[0].1.display(),
+                    pair[1].1.display()
+                ),
+            )
+            .into());
+        }
         let paths: Vec<PathBuf> = found.iter().map(|(_, p)| p.clone()).collect();
         let snapshots = paths
             .iter()

@@ -318,3 +318,40 @@ fn a_non_entry_with_a_non_utf8_name_is_skipped() {
     let paths: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
     assert_eq!(paths, ["top.txt"]);
 }
+
+/// A FIFO at a path to hash is refused before the open, which would block
+/// until a writer came (full review of 2026-12-22, "Possible issues": a
+/// FIFO at a registered path hangs `tm status` on kernels without statx).
+#[test]
+fn hashing_a_fifo_is_refused_instead_of_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo");
+    let err = hash_file(&pipe, &HashSettings::default()).unwrap_err();
+    assert!(
+        err.to_string().contains("not a regular file"),
+        "the refusal names the reason; got {err}"
+    );
+    let _ = Snapshot::take(&pipe).unwrap();
+}
+
+/// Two files whose names are one name in NFC and NFD (`café`) would be one
+/// manifest entry twice; the error names both files (full review of
+/// 2026-12-22, "Possible issues": NFC/NFD twin names made `tm status` fail
+/// with a bare E1002).
+#[test]
+fn twin_names_under_normalization_are_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("caf\u{e9}.txt"), b"nfc");
+    write(&dir.path().join("cafe\u{301}.txt"), b"nfd");
+    let err = Manifest::build(dir.path(), &[], &HashSettings::default()).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("normalize to one name") && text.contains("rename one of them"),
+        "{text}"
+    );
+}

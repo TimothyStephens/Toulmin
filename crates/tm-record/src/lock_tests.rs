@@ -462,3 +462,30 @@ fn two_processes_contend_nfs() {
 fn paused_holder_is_fenced_out_nfs() {
     paused_holder_is_fenced_out(&nfs_dir().join("fenced"));
 }
+
+/// A holder killed after writing its lock file but before its lock-time
+/// HEAD write leaves HEAD's epoch below its own; the taker's epoch is
+/// above both, so a batch the displaced holder still writes cannot share
+/// it (full review of 2026-12-22, "Possible issues": epoch reused when a
+/// paused holder is taken over).
+#[test]
+fn a_takeover_epoch_passes_the_displaced_holders_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = dir.path().join("main");
+    let displaced = crate::LockHolder {
+        host: "elsewhere".to_owned(),
+        pid: 4242,
+        started: "2026-12-24T00:00:00Z".to_owned(),
+        heartbeat: "2026-12-24T00:00:00Z".to_owned(),
+        epoch: 7,
+    };
+    let mut text = tm_formats::canonical::canonical(&displaced.to_json()).expect("canonical");
+    text.push('\n');
+    std::fs::write(main.join("lock"), text).expect("stale lock file");
+    let taker = record
+        .break_lock(&opts(300, None), |_, _| {})
+        .expect("takeover of a holder HEAD never saw");
+    assert_eq!(taker.taken_over().map(|h| h.epoch), Some(7));
+    assert_eq!(taker.epoch(), 8, "above HEAD's 0 and the displaced 7");
+}

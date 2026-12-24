@@ -48,6 +48,13 @@ impl Snapshot {
             // through the descriptor, which makes a network client fetch
             // fresh attributes.
             Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL) => {
+                // Only a regular file is opened: opening a FIFO blocks until
+                // a writer comes, and a device has its own semantics; their
+                // facts come from the plain stat.
+                let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
+                if !md.is_file() {
+                    return Ok(Snapshot::from_metadata(&md));
+                }
                 let file = File::open(path).map_err(|e| Error::io(path, e))?;
                 let md = file.metadata().map_err(|e| Error::io(path, e))?;
                 Ok(Snapshot::from_metadata(&md))

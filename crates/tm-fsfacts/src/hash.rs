@@ -101,8 +101,18 @@ pub fn hash_reader(
 /// Hash one file.
 ///
 /// # Errors
-/// `Error::Io` when the file cannot be opened or read.
+/// `Error::Io` when the file cannot be opened or read, or is not a regular
+/// file (`InvalidInput`: a FIFO, a device, a socket).
 pub fn hash_file(path: &Path, settings: &HashSettings) -> Result<Hashed, Error> {
+    // A FIFO would block the open until a writer comes, and a device or a
+    // socket has no bytes to hash: refused before the open.
+    let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
+    if !md.is_file() {
+        return Err(Error::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"),
+        ));
+    }
     let file = File::open(path).map_err(|e| Error::io(path, e))?;
     hash_reader(file, path, settings)
 }
