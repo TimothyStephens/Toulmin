@@ -180,8 +180,9 @@ fn hand_edit(
             // The candidate was hashed before this parse; a file rewritten
             // in between is not that candidate, so its table is neither
             // cached under the candidate's fingerprint nor compared.
-            let still = tm_fsfacts::hash::hash_file(abs, &env.settings.hash_settings())?;
-            if still.fingerprint == cand.fingerprint {
+            let same = tm_fsfacts::hash::hash_file(abs, &env.settings.hash_settings())
+                .is_ok_and(|still| still.fingerprint == cand.fingerprint);
+            if same {
                 env.parse_cache()
                     .store(&cand.fingerprint, &spec_fp, &new_batch)?;
                 tables = Some((prev_batch, new_batch, spec));

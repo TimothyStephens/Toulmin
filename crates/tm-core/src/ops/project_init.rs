@@ -84,7 +84,9 @@ pub fn check_record_filesystem(
 fn first_missing_ancestor(path: &Path) -> Option<std::path::PathBuf> {
     let mut missing = None;
     for p in path.ancestors() {
-        if p.exists() {
+        // A relative path's last ancestor is the empty path, which is the
+        // current directory, not something to create or remove.
+        if p.as_os_str().is_empty() || p.exists() {
             break;
         }
         missing = Some(p.to_path_buf());
@@ -142,6 +144,8 @@ pub fn init(
     // The directories this call creates are removed again when a refusal
     // follows (E2002, E2003, the record's or the binding's write), so a
     // refused `tm init` leaves no record directory behind.
+    let record_path = std::path::absolute(record_path).map_err(|e| Error::io(record_path, e))?;
+    let record_path = record_path.as_path();
     let created = first_missing_ancestor(record_path);
     std::fs::create_dir_all(record_path).map_err(|e| Error::io(record_path, e))?;
     let prepared = (|| {

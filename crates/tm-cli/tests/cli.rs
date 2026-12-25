@@ -528,12 +528,18 @@ fn a_range_flag_with_a_keyed_handle_is_usage_before_the_project_opens() {
 fn init_record_inside_the_repository_is_e2002_and_leaves_no_directory() {
     let p = Project::empty();
     let inside = p.repo.join("records").join("deep").join("rec");
-    let (exit, v) = p.refused(&["init", "--record", inside.to_str().unwrap()]);
-    assert_eq!((exit, v["code"].as_str()), (1, Some("E2002")), "{v}");
-    assert!(
-        !p.repo.join("records").exists(),
-        "the directories the refused init created are removed again"
-    );
+    for path in [inside.to_str().unwrap(), "records/deep/rec", "records"] {
+        let (exit, v) = p.refused(&["init", "--record", path]);
+        assert_eq!(
+            (exit, v["code"].as_str()),
+            (1, Some("E2002")),
+            "{path}: {v}"
+        );
+        assert!(
+            !p.repo.join("records").exists(),
+            "{path}: the directories the refused init created are removed again"
+        );
+    }
     assert!(!p.repo.join(".toulmin").exists());
 }
 

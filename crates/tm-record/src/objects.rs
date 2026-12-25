@@ -101,8 +101,6 @@ impl Record {
             });
         }
         let dir = final_path.parent().unwrap_or(&final_path).to_path_buf();
-        // A new shard directory is itself an entry of its parent, which
-        // must reach the disk too, or a crash could lose the whole shard.
         // A directory created here is a new entry of its parent, which must
         // reach the disk too, or a crash could lose the whole shard.
         let new_dirs: Vec<PathBuf> = match std::fs::create_dir(&dir) {

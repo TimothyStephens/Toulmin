@@ -109,9 +109,10 @@ fn write(dir: &Path, rel: &str, text: &str) -> Result<()> {
 }
 
 fn write_page(dir: &Path, page: &Page, written: &mut Written) -> Result<()> {
-    write(dir, &page.path, &page.html)?;
+    // Listed before the write, so a file a failed write left behind is
+    // removed with the rest (`remove_written`).
     written.pages.push(page.path.clone());
-    Ok(())
+    write(dir, &page.path, &page.html)
 }
 
 /// The handles the index page's calls listed, so the exporter iterates
@@ -181,15 +182,15 @@ fn bring_audit_report(
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
     if !html_target.is_file() {
+        written.audit_copied.push(html_rel.to_owned());
         std::fs::write(&html_target, crate::audit::html(&report, &hash))
             .map_err(|e| Error::io(&html_target, e))?;
-        written.audit_copied.push(html_rel.to_owned());
     }
     if !json_target.is_file() {
         let mut text = tm_formats::canonical::canonical(&report)?;
         text.push('\n');
-        std::fs::write(&json_target, text).map_err(|e| Error::io(&json_target, e))?;
         written.audit_copied.push(json_rel);
+        std::fs::write(&json_target, text).map_err(|e| Error::io(&json_target, e))?;
     }
     Ok(())
 }
@@ -266,6 +267,7 @@ fn remove_written(dir: &Path, written: &Written, created_dir: bool) {
 /// `Ok(false)` when the chain head moved while the pages were written.
 fn export_into(core: &mut Core, dir: &Path, written: &mut Written) -> Result<bool> {
     let head = core.record().head()?;
+    let index_head = index_head_id(core)?;
     let export = Export {
         chain_head: head.last_id.as_str().to_owned(),
         exported_at: core.at.clone(),
@@ -333,8 +335,19 @@ fn export_into(core: &mut Core, dir: &Path, written: &mut Written) -> Result<boo
     }
     bring_audit_report(core, dir, &index, written, &verify)?;
     // Each page read the index in its own transaction; a commit by another
-    // command in between would leave the pages disagreeing.
-    Ok(core.record().head()?.last_id == head.last_id)
+    // command in between, or its fold into the shared index, would leave
+    // the pages disagreeing. The index may lag the chain by a batch another
+    // writer has appended and not yet folded; the pages are then one
+    // consistent state of the index, labelled with the chain head.
+    Ok(core.record().head()?.last_id == head.last_id && index_head_id(core)? == index_head)
+}
+
+/// The last event the index has folded, as its `head` row names it.
+fn index_head_id(core: &mut Core) -> Result<Option<String>> {
+    let mut tx = core.tx()?;
+    let id = tx.head("main")?.map(|h| h.last_id);
+    tx.rollback()?;
+    Ok(id)
 }
 
 #[cfg(test)]

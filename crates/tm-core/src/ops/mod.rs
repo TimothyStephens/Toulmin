@@ -1251,8 +1251,10 @@ pub fn parse_pinned(
     // would otherwise be cached under the fingerprint of the bytes it
     // replaced. Hashing again costs far less than the parse did.
     if let Bytes::OnDisk(path) = bytes {
-        let now = tm_fsfacts::hash::hash_file(path, &env.settings.hash_settings())?;
-        if now.fingerprint != row.fingerprint {
+        // A file gone or unreadable since the parse has changed too.
+        let same = tm_fsfacts::hash::hash_file(path, &env.settings.hash_settings())
+            .is_ok_and(|now| now.fingerprint == row.fingerprint);
+        if !same {
             return Err(Error::code(
                 Code::E3203,
                 format!(

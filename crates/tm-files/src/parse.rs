@@ -256,15 +256,15 @@ fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
     std::io::BufReader::new(file.take(MAX_HEADER_BYTES + 1))
         .read_until(b'\n', &mut bytes)
         .map_err(|e| Error::io(path, e))?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
     if bytes.len() as u64 > MAX_HEADER_BYTES {
         return Err(e3102(
             0,
             "header",
             format!("the header line is longer than {MAX_HEADER_BYTES} bytes"),
         ));
-    }
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
     }
     let line = std::str::from_utf8(&bytes)
         .map_err(|_| e3102(0, "header", "the header is not UTF-8"))?

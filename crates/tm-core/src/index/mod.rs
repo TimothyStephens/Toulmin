@@ -396,8 +396,9 @@ fn carry_kept_tables(fresh: &mut Index, old: &Path) -> Result<()> {
             }
             // By the columns the two shapes share, so a kept table of an
             // older shape is carried as far as it can be; a row the new
-            // shape cannot take (a NOT NULL column the old lacks) is lost
-            // rather than failing the rebuild.
+            // shape cannot take (a NOT NULL column the old lacks, a key the
+            // new shape refuses) is skipped rather than failing the rebuild
+            // or losing the rest of the table.
             let columns = |tx: &mut IndexTx<'_>, schema: &str| -> Result<Vec<String>> {
                 Ok(tx
                     .query_rows(&format!("PRAGMA {schema}.table_info({t})"), &[])?
@@ -414,10 +415,10 @@ fn carry_kept_tables(fresh: &mut Index, old: &Path) -> Result<()> {
                 continue;
             }
             let list = shared.join(", ");
-            let _ = tx.execute(
-                &format!("INSERT INTO main.{t} ({list}) SELECT {list} FROM old.{t}"),
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO main.{t} ({list}) SELECT {list} FROM old.{t}"),
                 &[],
-            );
+            )?;
         }
         tx.commit()?;
         Ok(())

@@ -363,9 +363,9 @@ Each split below was found by the full review (`reviews/2026-12-22-full-review.m
 - Sentence: item 47, "the first line is the header ... and the spec's columns are read by name"; nothing on a name that appears twice.
 - Recommendation: `E3103` at `/columns/<i>/name`, "column 'n' appears twice in the header", on both sides, since the owner cannot have meant one of two columns; a `conformance/checker/cases` case would pin it. Waits on a ruling (the `reference/` and `conformance/checker/` no-edit rule).
 
-### D35. An `observed.position` that is not an integer: Rust `E5001`, Python compares it, open
+### D35. An `observed.position` that is not an integer of at least 1: Rust `E5001`, Python compares it, open
 
-- Case: none in `assertions/eval/`; an `observed` record with `"position": 1.5` or `"3"`. Rust read `as_u64()` and took `None`, so the rank quietly failed as if the row were absent; since 2026-12-25 it is `E5001` ("observed does not match the assertion kind"). Python (`assertion.py`, `evaluate`) wraps it in `Value("int", pos)` and compares.
+- Case: none in `assertions/eval/`; an `observed` record with `"position": 1.5`, `"3"`, `0`, `-1` or `true`. Rust read `as_u64()` and took `None`, so the rank quietly failed as if the row were absent; since 2026-12-25 it is `E5001` ("observed does not match the assertion kind"). Python (`assertion.py`, `evaluate`) wraps it in `Value("int", pos)` and compares.
 - Sentence: 11.18.3, "`position` is the row's 1-based position in the final order or `null`"; a stored `claim.checked` body already validates it as `IntFrom1`, so only an eval case or a hand-written record reaches this.
 - Recommendation: `E5001` on both sides, with an eval case. Needs a ruling, since it changes `reference/`.
 
