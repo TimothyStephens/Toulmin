@@ -158,40 +158,57 @@ impl Record {
             epoch: 0,
         };
         let mut open_clean = true;
-        for n in 1..=head.segment {
+        // The walk goes one past the last segment present at most: a HEAD
+        // claiming a segment far beyond them is one finding, not billions
+        // of "segment is missing" findings.
+        let present = segment::highest_present(&main)?;
+        let reach = head.segment.min(present.saturating_add(1));
+        for n in 1..=reach {
             let before = findings.len();
             self.verify_segment(n, &head, &mut link, &mut findings)?;
             if n == head.segment {
                 open_clean = findings.len() == before;
             }
         }
-        let next = segment::forms(&main, head.segment + 1);
+        if reach < head.segment {
+            findings.push(Finding {
+                kind: FindingKind::HeadFieldMismatch,
+                segment: Some(head.segment),
+                offset: None,
+                object: None,
+                message: format!(
+                    "HEAD.segment {} but the last segment present is {present}",
+                    head.segment
+                ),
+            });
+        }
+        let next = segment::forms(&main, head.segment.saturating_add(1));
         if next == (true, false)
             && segment::forms(&main, head.segment) == (false, true)
             && open_clean
         {
             // 3.1: the uncommitted segment a crash after a completed sealing
             // leaves behind; the next lock removes it.
-            let len = segment::plain_len(&main, head.segment + 1)?;
+            let len = segment::plain_len(&main, head.segment.saturating_add(1))?;
             findings.push(at(
                 FindingKind::TornTailBeyondHead,
-                head.segment + 1,
+                head.segment.saturating_add(1),
                 0,
                 format!(
                     "{len} bytes in segment {} after the sealed HEAD.segment {}",
-                    head.segment + 1,
+                    head.segment.saturating_add(1),
                     head.segment
                 ),
             ));
         } else if next != (false, false) {
             findings.push(Finding {
                 kind: FindingKind::HeadFieldMismatch,
-                segment: Some(head.segment + 1),
+                segment: Some(head.segment.saturating_add(1)),
                 offset: None,
                 object: None,
                 message: format!(
                     "segment {} exists beyond HEAD.segment {}",
-                    head.segment + 1,
+                    head.segment.saturating_add(1),
                     head.segment
                 ),
             });
@@ -615,6 +632,34 @@ mod tests {
             poll: Duration::from_millis(20),
             host: Some("test".into()),
         }
+    }
+
+    /// A HEAD whose `segment` is far beyond the segments present: the
+    /// audit reports it once and returns, instead of walking to it.
+    #[test]
+    fn a_head_segment_beyond_the_files_is_one_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT).unwrap();
+        let main = r.main_dir();
+        let mut head = r.head().unwrap();
+        // The largest integer canonical JSON carries (11.1).
+        head.segment = (1 << 53) - 1;
+        head.write(&main).unwrap();
+        let started = std::time::Instant::now();
+        let findings = r.verify().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let mismatches: Vec<&str> = findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::HeadFieldMismatch)
+            .map(|f| f.message.as_str())
+            .collect();
+        assert!(
+            mismatches
+                .iter()
+                .any(|m| m.starts_with("HEAD.segment 9007199254740991 but")),
+            "{findings:?}"
+        );
+        assert!(findings.len() < 10, "{findings:?}");
     }
 
     /// The object check reads each kept object as a stream: an intact

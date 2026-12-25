@@ -17,6 +17,7 @@ use tm_fsfacts::manifest::{DEFAULT_IGNORE, Manifest};
 use tm_fsfacts::needs_rehash::{Context, Decision, RehashSettings, decide};
 use tm_fsfacts::racy::{Marker, is_racy};
 use tm_fsfacts::snapshot::Snapshot;
+use tm_fsfacts::time::Time;
 
 fn write(path: &Path, bytes: &[u8]) {
     let mut f = fs::File::create(path).unwrap();
@@ -24,9 +25,29 @@ fn write(path: &Path, bytes: &[u8]) {
     f.sync_all().unwrap();
 }
 
-fn settle() {
-    // Put the next change in a later clock tick than the last one.
-    std::thread::sleep(Duration::from_millis(30));
+fn is_later(a: Time, b: Time) -> bool {
+    (a.secs, a.nanos) > (b.secs, b.nanos)
+}
+
+/// Wait until the filesystem stamps a new write later than `after`'s
+/// times, whatever its timestamp granularity: the next change then gets
+/// a later mtime and ctime.
+fn tick_past(dir: &Path, after: &Snapshot) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let probe = dir.join(".tick");
+    loop {
+        write(&probe, b"t");
+        let now = Snapshot::take(&probe).unwrap();
+        fs::remove_file(&probe).unwrap();
+        if is_later(now.mtime, after.mtime) && is_later(now.ctime, after.ctime) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the filesystem clock did not move past {after:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn decide_run(prev: &Snapshot, cur: &Snapshot) -> Decision {
@@ -48,7 +69,6 @@ fn unchanged_and_size_change() {
     let s2 = Snapshot::take(&p).unwrap();
     assert_eq!(s1, s2);
     assert_eq!(decide_run(&s1, &s2), Decision::Unchanged);
-    settle();
     write(&p, b"hello, world");
     let s3 = Snapshot::take(&p).unwrap();
     assert_ne!(s1.size, s3.size);
@@ -62,7 +82,7 @@ fn mtime_unchanged_content_change_is_caught_by_ctime() {
     write(&p, b"hello");
     let s1 = Snapshot::take(&p).unwrap();
     let old_mtime = fs::metadata(&p).unwrap().modified().unwrap();
-    settle();
+    tick_past(dir.path(), &s1);
     write(&p, b"jello");
     fs::File::options()
         .write(true)
@@ -115,8 +135,18 @@ fn mtime_equal_to_marker_is_rehashed() {
         ),
         Decision::HashNow
     );
-    settle();
-    let later = Marker::touch(dir.path()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let later = loop {
+        let m = Marker::touch(dir.path()).unwrap();
+        if is_later(m.mtime, s.mtime) {
+            break m;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the clock did not move"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
     assert!(!is_racy(&s, &later));
     assert_eq!(
         decide(
@@ -167,7 +197,9 @@ fn excluded_entries_and_manifest_diff() {
     assert_eq!(json[3]["path"], "sub/deeper/c.txt");
     assert_eq!(json[3]["snapshot"]["size"], 1);
 
-    settle();
+    for name in ["a.csv", "b.csv", "sub/deeper/c.txt"] {
+        tick_past(root, &Snapshot::take(&root.join(name)).unwrap());
+    }
     write(&root.join("b.csv"), b"1,2,3\n");
     fs::remove_file(root.join("a.csv")).unwrap();
     write(&root.join("sub/d.txt"), b"d");

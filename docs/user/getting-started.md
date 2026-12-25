@@ -45,10 +45,14 @@ the same data the pages embed.
 
 Run `tm init` in the root of a git repository. The record directory holds
 the append-only event history and the kept files; put it outside the
-repository, on a filesystem every machine that will run `tm` can see:
+repository, on a filesystem every machine that will run `tm` can see.
+To follow along with the fixture, copy it and make the copy a repository
+first:
 
 ```sh
+cp -r fixtures cold-stress
 cd cold-stress
+git init
 tm init --record ~/toulmin-records/cold-stress
 ```
 

@@ -157,8 +157,9 @@ fixture's claim 1 asserts the rank of `G05`:
 
 `row` lists the key values in key order as typed values
 (`{"t":"str","v":"G05"}`, `{"t":"int","v":"2"}`, `{"t":"dec","v":"0.0010"}`);
-`op` is one of `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `between` (with
-`expected` a two-element list); `tol` is `{"abs":"0.01","rel":"0"}` and
+`op` is one of `eq`, `ne`, `lt`, `le`, `gt`, `ge`, or, for `value` and
+`count` only, `between` (with `expected` a two-element list);
+`tol` is `{"abs":"0.01","rel":"0"}` and
 must be stated when a tolerance is meant, since an absent `tol` means
 exact. A decimal is written in positional notation, never with an
 exponent. A missing value never satisfies a comparison, so the assertion

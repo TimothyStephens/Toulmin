@@ -101,10 +101,23 @@ impl Record {
             });
         }
         let dir = final_path.parent().unwrap_or(&final_path).to_path_buf();
-        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        // A new shard directory is itself an entry of its parent, which
+        // must reach the disk too, or a crash could lose the whole shard.
+        let new_shard = match std::fs::create_dir(&dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+                true
+            }
+            Err(e) => return Err(Error::io(&dir, e)),
+        };
         std::fs::rename(&tmp, &final_path).map_err(|e| Error::io(&final_path, e))?;
         guard.armed = false;
         fsync_dir(&dir)?;
+        if new_shard && let Some(parent) = dir.parent() {
+            fsync_dir(parent)?;
+        }
         Ok(Kept {
             object: expected.clone(),
             size,

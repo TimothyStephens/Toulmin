@@ -164,11 +164,11 @@ pub(crate) fn integer(
     c: Codes,
 ) -> Result<u64, Error> {
     match m.get(key).and_then(Value::as_u64) {
-        Some(n) if n >= min => Ok(n),
+        Some(n) if n >= min && n <= crate::canonical::INT_LIMIT => Ok(n),
         _ => Err(Error::at(
             c.wrong_type,
             ptr(at, key),
-            format!("`{key}` must be an integer of at least {min}"),
+            format!("`{key}` must be an integer of at least {min} and at most 2^53-1"),
         )),
     }
 }

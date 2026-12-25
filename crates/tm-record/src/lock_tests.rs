@@ -468,6 +468,28 @@ fn paused_holder_is_fenced_out_nfs() {
 /// above both, so a batch the displaced holder still writes cannot share
 /// it (full review of 2026-12-22, "Possible issues": epoch reused when a
 /// paused holder is taken over).
+/// A `main/lock` that is a symbolic link to nothing: the exclusive create
+/// fails on it and a read finds nothing, so the lock reports it instead
+/// of spinning.
+#[test]
+fn a_dangling_lock_symlink_is_an_error_not_a_spin() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = dir.path().join("main");
+    std::os::unix::fs::symlink("nowhere", main.join("lock")).unwrap();
+    let started = Instant::now();
+    let r = record.lock(&opts(300, Some(5000)), |_, _| {});
+    assert!(
+        matches!(r, Err(crate::Error::Io { .. })),
+        "wanted an I/O error on the link; got {r:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn a_takeover_epoch_passes_the_displaced_holders_epoch() {
     let dir = tempfile::tempdir().unwrap();

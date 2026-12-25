@@ -2,8 +2,9 @@
 //!
 //! `$XDG_CACHE_HOME/toulmin/<project-id>/<hostname>/index.sqlite` when the
 //! variable is set and names a local, writable filesystem (as `tm doctor`
-//! judges it, item 30a), otherwise `$TMPDIR/toulmin-$UID/<project-id>/`,
-//! then `/tmp/toulmin-$UID/<project-id>/`. The same directory holds the
+//! judges it, item 30a), otherwise
+//! `$TMPDIR/toulmin-$UID/<project-id>/<hostname>/`, then
+//! `/tmp/toulmin-$UID/<project-id>/<hostname>/`. The same directory holds the
 //! stat cache (a table of the database) and the parse cache
 //! (`parse-cache/`). A network filesystem is refused for all three. Each
 //! candidate root is made the user's own 0700 directory first, and one

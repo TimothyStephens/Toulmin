@@ -338,7 +338,7 @@ impl Parser<'_> {
                 float = true;
             }
         }
-        let text = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("?");
+        let text = shown(std::str::from_utf8(&self.s[start..self.i]).unwrap_or("?"));
         if float {
             return Err(Error::new(
                 Code::E1001,
@@ -367,6 +367,17 @@ impl Parser<'_> {
     }
 }
 
+/// At most `SHOWN` characters of a token for an error message, since a
+/// token can be as long as the input.
+const SHOWN: usize = 40;
+
+fn shown(text: &str) -> String {
+    match text.char_indices().nth(SHOWN) {
+        Some((cut, _)) => format!("{}\u{2026}", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
 fn number_text(n: &Number) -> Result<String, Error> {
     if let Some(u) = n.as_u64() {
         if u <= INT_LIMIT {
@@ -379,12 +390,15 @@ fn number_text(n: &Number) -> Result<String, Error> {
     } else {
         return Err(Error::new(
             Code::E1001,
-            format!("float in canonical JSON: {n}"),
+            format!("float in canonical JSON: {}", shown(&n.to_string())),
         ));
     }
     Err(Error::new(
         Code::E1001,
-        format!("integer outside plus or minus 2^53-1: {n}"),
+        format!(
+            "integer outside plus or minus 2^53-1: {}",
+            shown(&n.to_string())
+        ),
     ))
 }
 
@@ -487,6 +501,54 @@ mod tests {
             canonical(&v).unwrap(),
             "{\"a\":[true,null],\"b\":1,\"\u{20ac}\":\"x\",\"\u{1F600}\":2}"
         );
+    }
+
+    /// A number token can be as long as the input; its message shows
+    /// forty characters of it.
+    #[test]
+    fn a_long_number_token_is_cut_in_its_message() {
+        let long = "1".repeat(10_000);
+        let e = parse(&long).unwrap_err();
+        assert_eq!(e.code, Code::E1001);
+        assert!(e.message.len() < 120, "{}", e.message);
+        assert!(e.message.ends_with("\u{2026}"), "{}", e.message);
+        let short = parse("12345678901234567").unwrap_err();
+        assert!(
+            short.message.ends_with("12345678901234567"),
+            "{}",
+            short.message
+        );
+    }
+
+    /// Nesting stops at `MAX_DEPTH` (512): that deep is read, one deeper
+    /// is E1003. On a thread of its own with the stack `tm` gives its
+    /// worker (8 MiB, `tm-cli/src/main.rs`): a debug build's parser
+    /// frames overflow the test harness's 2 MiB thread before the cap.
+    #[test]
+    fn nesting_stops_at_the_depth_cap() {
+        let body = || {
+            let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+            assert!(parse(&nested(MAX_DEPTH)).is_ok());
+            let e = parse(&nested(MAX_DEPTH + 1)).unwrap_err();
+            assert_eq!(e.code, Code::E1003);
+            assert!(e.message.contains("nesting"), "{}", e.message);
+            let objects = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
+            let deep = parse(&objects(MAX_DEPTH)).unwrap();
+            assert!(
+                canonical(&deep).is_ok(),
+                "the writer takes what the reader took"
+            );
+            assert_eq!(
+                parse(&objects(MAX_DEPTH + 1)).unwrap_err().code,
+                Code::E1003
+            );
+        };
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(body)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

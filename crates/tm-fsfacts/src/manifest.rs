@@ -420,30 +420,50 @@ fn tokens(p: &str) -> Option<Vec<Tok>> {
 }
 
 fn matches(t: &[Tok], s: &str) -> bool {
-    fn go(t: &[Tok], s: &[char]) -> bool {
-        match t.split_first() {
-            None => s.is_empty(),
-            Some((Tok::Any, rest)) => {
-                (0..=s.len()).any(|i| s[..i].iter().all(|c| *c != '/') && go(rest, &s[i..]))
-            }
-            Some((tok, rest)) => {
-                let Some((c, tail)) = s.split_first() else {
-                    return false;
-                };
-                let ok = match tok {
-                    Tok::Lit(l) => l == c,
-                    Tok::One => *c != '/',
-                    Tok::Class { negated, items } => {
-                        *c != '/' && items.iter().any(|(a, b)| a <= c && c <= b) != *negated
-                    }
-                    Tok::Any => unreachable!(),
-                };
-                ok && go(rest, tail)
-            }
+    // Memoized on (token, position): a pattern with several `*` would
+    // otherwise backtrack exponentially, and the patterns are the owner's
+    // `manifest.ignore` list, typed by hand.
+    fn go(t: &[Tok], s: &[char], ti: usize, si: usize, memo: &mut [Option<bool>]) -> bool {
+        let slot = ti * (s.len() + 1) + si;
+        if let Some(known) = memo[slot] {
+            return known;
         }
+        let found = match t.get(ti) {
+            None => si == s.len(),
+            Some(Tok::Any) => {
+                // `*` takes any run that stops before a `/`.
+                let mut end = si;
+                loop {
+                    if go(t, s, ti + 1, end, memo) {
+                        break true;
+                    }
+                    if end == s.len() || s[end] == '/' {
+                        break false;
+                    }
+                    end += 1;
+                }
+            }
+            Some(tok) => match s.get(si) {
+                None => false,
+                Some(c) => {
+                    let ok = match tok {
+                        Tok::Lit(l) => l == c,
+                        Tok::One => *c != '/',
+                        Tok::Class { negated, items } => {
+                            *c != '/' && items.iter().any(|(a, b)| a <= c && c <= b) != *negated
+                        }
+                        Tok::Any => unreachable!(),
+                    };
+                    ok && go(t, s, ti + 1, si + 1, memo)
+                }
+            },
+        };
+        memo[slot] = Some(found);
+        found
     }
     let chars: Vec<char> = s.chars().collect();
-    go(t, &chars)
+    let mut memo = vec![None; (t.len() + 1) * (chars.len() + 1)];
+    go(t, &chars, 0, 0, &mut memo)
 }
 
 #[cfg(test)]
@@ -483,5 +503,17 @@ mod tests {
         assert!(Excludes::parse(&["a/b/".to_owned()]).is_err());
         assert!(Excludes::parse(&["trail\\".to_owned()]).is_err());
         assert!(Excludes::parse(&[String::new()]).is_err());
+    }
+
+    /// Many `*` against a long name that cannot match: linear, not
+    /// exponential, in the number of stars.
+    #[test]
+    fn a_pattern_of_many_stars_matches_in_bounded_time() {
+        let e = ex(&["*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b"]);
+        let name = "a".repeat(200);
+        let started = std::time::Instant::now();
+        assert!(!e.excluded_file(&name));
+        assert!(e.excluded_file(&format!("{name}b")));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }

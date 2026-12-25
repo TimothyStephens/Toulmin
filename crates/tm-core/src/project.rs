@@ -283,12 +283,30 @@ fn write_small(path: &Path, value: &Value) -> Result<()> {
     }
     let mut text = canonical::canonical(value)?;
     text.push('\n');
-    let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-    f.write_all(text.as_bytes())
-        .map_err(|e| Error::io(&tmp, e))?;
-    f.sync_all().map_err(|e| Error::io(&tmp, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    // A fresh name and an exclusive create: a symbolic link planted at a
+    // fixed temporary name would otherwise have its target truncated and
+    // replaced. The rename replaces a link at `path` rather than following
+    // it.
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", tm_fsfacts::racy::random_hex()));
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| Error::io(&tmp, e))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| Error::io(&tmp, e))?;
+        f.sync_all().map_err(|e| Error::io(&tmp, e))?;
+        std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Absolute, symlink-free form of a path that exists.
@@ -481,6 +499,27 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A symbolic link at the file's path is replaced, not followed, and
+    /// no temporary file is left behind.
+    #[test]
+    fn write_small_replaces_a_link_and_leaves_no_temporary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tmp.path().join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        let target = tmp.path().join("sub").join("project.json");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        write_small(&target, &json!({"a": 1})).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(!std::fs::symlink_metadata(&target).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"a\":1}\n");
+        let left: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["project.json"], "{left:?}");
+    }
 
     #[test]
     fn project_and_binding_round_trip() {

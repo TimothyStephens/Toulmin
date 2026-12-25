@@ -2318,7 +2318,6 @@ dependencies = [
  "serde_json",
  "tm-formats",
  "tm-index",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -2408,6 +2407,7 @@ name = "tm-index"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "tempfile",
 ]
 
 [[package]]

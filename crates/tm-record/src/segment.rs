@@ -36,6 +36,30 @@ pub fn packed_path(main: &Path, n: u64) -> PathBuf {
     main.join(format!("{}.jsonl.zst", segment_name(n)))
 }
 
+/// The highest segment number with a plain or packed file in `main`, 0
+/// when there is none.
+///
+/// # Errors
+/// `Error::Io` when `main` cannot be listed.
+pub fn highest_present(main: &Path) -> Result<u64> {
+    let mut highest = 0;
+    for entry in std::fs::read_dir(main).map_err(|e| Error::io(main, e))? {
+        let entry = entry.map_err(|e| Error::io(main, e))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix("seg-") else {
+            continue;
+        };
+        let digits = rest
+            .strip_suffix(".jsonl.zst")
+            .or_else(|| rest.strip_suffix(".jsonl"));
+        if let Some(n) = digits.and_then(|d| d.parse::<u64>().ok()) {
+            highest = highest.max(n);
+        }
+    }
+    Ok(highest)
+}
+
 /// The header line of a batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchHeader {

@@ -3,9 +3,9 @@
 Toulmin's owner command line, the `tm` binary (design 4.1, section 12,
 items 83 to 86). Thin by rule: each command parses its arguments, calls
 one Core function, and renders the result. It holds no logic of its own,
-checks no permission, and depends on no library crate: `tm-core`,
-`tm-owner-cap` (with the `construct` feature, enabled here and nowhere
-else), `clap`, `mimalloc`, and `serde_json`. It constructs one `OwnerCap`
+checks no permission, and depends only on `tm-core`, `tm-owner-cap`
+(with the `construct` feature, enabled here and nowhere else), `clap`,
+`mimalloc`, and `serde_json`. It constructs one `OwnerCap`
 per process (4.2 rule 4; `scripts/ci/check-owner-cap.sh`).
 
 | File | Item | What |

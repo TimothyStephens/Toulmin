@@ -31,7 +31,8 @@ pub struct DirReport {
     pub writable: bool,
     /// Atomic exclusive create works.
     pub exclusive_create: Option<bool>,
-    /// A rename is visible to a second process (`None`: not probed).
+    /// A rename is visible to a second process (`None`: not probed, or
+    /// the probe itself failed to run).
     pub rename_visible: Option<bool>,
 }
 

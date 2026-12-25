@@ -21,13 +21,14 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  MUSL_CROSS_URL: https://github.com/cross-tools/musl-cross/releases/download/20261001/x86_64-unknown-linux-musl.tar.xz
-  MUSL_CROSS_SHA256: faeaf3c7c377cb4351490988d9a1c8fed7d403a5b8066e5103af5d4dd96450fe
-  ZIGLANG_VERSION: 0.17.1
-  CARGO_ZIGBUILD_VERSION: 0.24.1
   CARGO_ABOUT_VERSION: 0.9.3
 
 jobs:
+  # The gate: every job of ci.yml, on the tagged commit. The publish job
+  # needs it, so a tag on a commit CI never passed publishes nothing.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   musl:
     runs-on: ubuntu-24.04
     steps:
@@ -36,18 +37,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install && rustup show
       - name: musl cross toolchain
-        run: |
-          curl -sSfL -o musl.tar.xz "$MUSL_CROSS_URL"
-          echo "$MUSL_CROSS_SHA256  musl.tar.xz" | sha256sum -c -
-          mkdir -p "$HOME/musl-cross"
-          tar -xJf musl.tar.xz -C "$HOME/musl-cross" --strip-components=1
-          echo "$HOME/musl-cross/bin" >> "$GITHUB_PATH"
-          {
-            echo "CC_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-gcc"
-            echo "CXX_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-g++"
-            echo "AR_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-ar"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=x86_64-unknown-linux-musl-gcc"
-          } >> "$GITHUB_ENV"
+        run: scripts/ci/musl-cross.sh
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p tm-cli
       - run: scripts/ci/symbol-versions.sh --static target/x86_64-unknown-linux-musl/release/tm
       - run: |
@@ -69,7 +59,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - run: pip install "ziglang==$ZIGLANG_VERSION" "cargo-zigbuild==$CARGO_ZIGBUILD_VERSION"
+      - run: pip install --require-hashes -r scripts/ci/requirements-zig.txt
       # cargo-zigbuild's C/C++ wrapper adds -g; DuckDB's unity files at -O3 -g
       # need several GiB per compile. The release binary carries no debug info
       # anyway, so turn it off (-g0 comes after the wrapper's -g and wins).
@@ -109,7 +99,7 @@ jobs:
           path: dist/
 
   publish:
-    needs: [musl, glibc217, notices]
+    needs: [ci, musl, glibc217, notices]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:

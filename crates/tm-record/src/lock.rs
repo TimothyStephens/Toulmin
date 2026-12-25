@@ -139,7 +139,21 @@ fn read_lock_raw(main: &Path) -> Result<Option<Vec<u8>>> {
     let path = main.join("lock");
     match std::fs::read(&path) {
         Ok(raw) => Ok(Some(raw)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The name may still exist as a dangling symbolic link: the
+            // exclusive create fails on it and this read finds nothing, so
+            // without this check the lock loop would spin on it forever.
+            match std::fs::symlink_metadata(&path) {
+                Err(_) => Ok(None),
+                Ok(_) => Err(Error::io(
+                    path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "main/lock is a dangling symbolic link",
+                    ),
+                )),
+            }
+        }
         Err(e) => Err(Error::io(path, e)),
     }
 }
@@ -340,13 +354,13 @@ fn truncate_torn_tail(main: &Path, head: &Head) -> Result<Option<TornTail>> {
     // A sealing that completed before its batch's HEAD rename (3.1): the
     // plain segment after a packed-only HEAD.segment is uncommitted.
     if packed && !plain {
-        let orphan = plain_path(main, head.segment + 1);
+        let orphan = plain_path(main, head.segment.saturating_add(1));
         match std::fs::metadata(&orphan) {
             Ok(md) => {
                 std::fs::remove_file(&orphan).map_err(|e| Error::io(&orphan, e))?;
                 fsync_dir(main)?;
                 torn_tail = Some(TornTail {
-                    segment: head.segment + 1,
+                    segment: head.segment.saturating_add(1),
                     offset: 0,
                     bytes: md.len(),
                 });

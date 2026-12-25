@@ -34,6 +34,9 @@ impl From<i64> for Param {
     }
 }
 
+/// SQLite integers are `i64`: a `u64` above `i64::MAX` is stored as
+/// `i64::MAX`. Every value bound this way (a sequence number, an offset, a
+/// size in bytes) is far below it.
 impl From<u64> for Param {
     fn from(v: u64) -> Self {
         Param::Int(i64::try_from(v).unwrap_or(i64::MAX))
@@ -377,16 +380,8 @@ mod tests {
     /// "database is locked".
     #[test]
     fn a_write_transaction_waits_for_another_writer() {
-        let dir = std::env::temp_dir().join(format!(
-            "tm-index-write-wait-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("index.sqlite");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
         let mut first = Index::open(&path).unwrap();
         first
             .execute_batch("CREATE TABLE t (n INTEGER); PRAGMA journal_mode = DELETE;")
@@ -411,8 +406,6 @@ mod tests {
         tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
         tx.commit().unwrap();
         holder.join().unwrap();
-        drop(second);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

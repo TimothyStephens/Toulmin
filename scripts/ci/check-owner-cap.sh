@@ -20,8 +20,9 @@ if [ ! -d crates ]; then
 fi
 
 status=0
-hits=$(grep -rn --include='*.rs' 'new_for_cli' crates \
-  | grep -v '^crates/tm-owner-cap/' | grep -v '^crates/tm-cli/' || true)
+# grep exits 1 for no match and 2 for an error; only the first is "no hits".
+all_hits=$(grep -rn --include='*.rs' 'new_for_cli' crates) || [ $? -eq 1 ]
+hits=$(printf '%s\n' "$all_hits" | grep -v '^crates/tm-owner-cap/' | grep -v '^crates/tm-cli/' | grep -v '^$' || true)
 if [ -n "$hits" ]; then
   echo "FAIL: new_for_cli referenced outside tm-owner-cap and tm-cli:" >&2
   echo "$hits" >&2
@@ -132,7 +133,10 @@ fi
 for name in "${bins[@]}"; do
   echo "building $name standalone"
   cargo build -p "$name" --locked
-  if cargo tree -p "$name" -e features --locked 2>/dev/null | grep -q 'tm-owner-cap feature "construct"'; then
+  # The tree is captured first: a failing `cargo tree` stops the script
+  # under `set -e`, where a pipe into `grep -q` would read as "no match".
+  tree=$(cargo tree -p "$name" -e features --locked)
+  if grep -q 'tm-owner-cap feature "construct"' <<<"$tree"; then
     echo "FAIL: $name enables tm-owner-cap/construct" >&2
     status=1
   else

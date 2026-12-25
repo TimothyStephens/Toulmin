@@ -20,9 +20,11 @@ optional `TM_ERROR_LOG` append when an error is constructed.
 | `version` | 11.11 | Version constants and the reader policy |
 | `sort_order` | 11.10 | Binary order of NFC bytes |
 
-`build.rs` generates the `Code` enum and `docs/errors.md` from
-`src/catalog.rs`; set `TM_ERRORS_OUT` to also write the Markdown where
-`scripts/ci/spec-drift.sh` can compare it with the committed file.
+`build.rs` generates the `Code` enum and the text of `docs/errors.md`
+from `src/catalog.rs` into `$OUT_DIR`; with `TM_ERRORS_OUT` set it also
+writes that text there. The committed `docs/errors.md` is updated by
+copying that file over it; `scripts/ci/spec-drift.sh` fails when the two
+differ.
 
 ## Tests
 

@@ -228,7 +228,13 @@ pub fn rename_visibility_probe(
         let read_ok = std::fs::File::open(&to)
             .and_then(|mut f| f.read_to_string(&mut seen))
             .is_ok();
-        read_ok && seen == content && !from.exists()
+        // `Path::exists` is false on any stat error (EACCES, ESTALE), which
+        // would read as "renamed away": only a definite NotFound counts.
+        let from_gone = matches!(
+            std::fs::symlink_metadata(&from),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        read_ok && seen == content && from_gone
     };
     Ok(visible)
 }
@@ -272,15 +278,12 @@ pub fn rename_probe_child() -> Result<(), Error> {
 #[must_use]
 pub fn is_writable(dir: &Path) -> bool {
     let path = dir.join(format!(".toulmin-probe-{}", random_hex()));
-    let ok = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .is_ok();
-    if ok {
-        let _ = std::fs::remove_file(&path);
-    }
-    ok
+        .is_ok()
+        && std::fs::remove_file(&path).is_ok()
 }
 
 /// `tm doctor`'s locality test for the index and stat cache (3.4): a local

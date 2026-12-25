@@ -2,7 +2,8 @@
 # evaluator, and CSV parsing (Verification Plan, Fuzzing). Run by the
 # scheduled CI job: `cargo +nightly fuzz run <target> -- -max_total_time=600`
 # from crates/tm-checker/. Its own workspace, as cargo-fuzz expects; the
-# versions are the root workspace's pins.
+# versions are the root workspace's pins, which scripts/ci/check-fuzz-pins.py
+# holds equal in CI.
 
 [package]
 name = "tm-checker-fuzz"

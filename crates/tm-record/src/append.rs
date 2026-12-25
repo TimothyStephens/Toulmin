@@ -301,21 +301,20 @@ impl Record {
                 ));
             }
         }
-        // Steps 1 and 2: header line and event lines, one write each, fsync.
+        // Steps 1 and 2: header line and event lines in one write, fsync.
         let header = batch.header();
+        let mut bytes = header.line().into_bytes();
+        for line in &batch.lines {
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.push(b'\n');
+        }
         let path = plain_path(&main, segment_no);
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
             .open(&path)
             .map_err(|e| Error::io(&path, e))?;
-        file.write_all(header.line().as_bytes())
-            .map_err(|e| Error::io(&path, e))?;
-        for line in &batch.lines {
-            file.write_all(line.as_bytes())
-                .map_err(|e| Error::io(&path, e))?;
-            file.write_all(b"\n").map_err(|e| Error::io(&path, e))?;
-        }
+        file.write_all(&bytes).map_err(|e| Error::io(&path, e))?;
         file.sync_all().map_err(|e| Error::io(&path, e))?;
         if offset == 0 {
             fsync_dir(&main)?;

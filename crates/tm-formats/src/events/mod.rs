@@ -22,6 +22,7 @@ mod settings;
 use serde_json::{Map, Value};
 
 use crate::assertion::Assertion;
+use crate::canonical::INT_LIMIT;
 use crate::citation::Citation;
 use crate::errors::{Code, Error, ptr};
 use crate::id::{
@@ -125,7 +126,9 @@ fn defs() -> impl Iterator<Item = &'static TypeDef> {
     NAMESPACES.iter().flat_map(|n| n.iter())
 }
 
-/// The definition a writer uses: the type's highest `tv`.
+/// The definition a writer uses: the type's highest `tv`. Every variant
+/// has one (the test `every_variant_has_its_own_definition` holds that),
+/// so the fallback is never taken.
 fn def_of(ty: EventType) -> &'static TypeDef {
     defs()
         .filter(|d| d.ty == ty)
@@ -356,13 +359,14 @@ pub(crate) fn check(v: &Value, form: &Form, at: &str) -> Result<(), Error> {
             .ok_or_else(|| e(at, "a non-empty string")),
         Form::Int => v
             .as_u64()
+            .filter(|n| *n <= INT_LIMIT)
             .map(|_| ())
-            .ok_or_else(|| e(at, "a non-negative integer")),
+            .ok_or_else(|| e(at, "a non-negative integer of at most 2^53-1")),
         Form::IntFrom1 => v
             .as_u64()
-            .filter(|n| *n >= 1)
+            .filter(|n| (1..=INT_LIMIT).contains(n))
             .map(|_| ())
-            .ok_or_else(|| e(at, "an integer of at least 1")),
+            .ok_or_else(|| e(at, "an integer of 1 to 2^53-1")),
         Form::Bool => v.as_bool().map(|_| ()).ok_or_else(|| e(at, "a boolean")),
         Form::At => s
             .filter(|s| is_at(s))
@@ -620,6 +624,83 @@ fn check_manifest(v: &Value, at: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `def_of` falls back to the first definition when a variant has
+    /// none, which would give that variant another type's name and `tv`.
+    /// The `match` is exhaustive, so a new variant fails to compile here
+    /// until it is added to the list.
+    #[test]
+    fn every_variant_has_its_own_definition() {
+        use EventType::*;
+        let every = [
+            ProjectCreated,
+            SettingsChanged,
+            FileRegistered,
+            FileVersionAdded,
+            FileChecksumChecked,
+            FileParseSpecSet,
+            FileKept,
+            FileMarkedRemovable,
+            FileRestored,
+            FileRenamed,
+            FilePanelsSet,
+            ReportRegistered,
+            ClaimAdded,
+            ClaimChecked,
+            ClaimRevised,
+            ClaimReviewed,
+            ClaimRetracted,
+            ClaimSuperseded,
+            AuditCompleted,
+            ChainTornTailTruncated,
+            LockTakenOver,
+        ];
+        for ty in every {
+            match ty {
+                ProjectCreated
+                | SettingsChanged
+                | FileRegistered
+                | FileVersionAdded
+                | FileChecksumChecked
+                | FileParseSpecSet
+                | FileKept
+                | FileMarkedRemovable
+                | FileRestored
+                | FileRenamed
+                | FilePanelsSet
+                | ReportRegistered
+                | ClaimAdded
+                | ClaimChecked
+                | ClaimRevised
+                | ClaimReviewed
+                | ClaimRetracted
+                | ClaimSuperseded
+                | AuditCompleted
+                | ChainTornTailTruncated
+                | LockTakenOver => {}
+            }
+            assert_eq!(def_of(ty).ty, ty, "{ty:?} has no definition of its own");
+        }
+        assert_eq!(every.len(), EventType::all().len());
+    }
+
+    /// 11.1 caps every integer at 2^53-1, in a body built in memory as in
+    /// one parsed from text: above it the form fails at its pointer with
+    /// the body's code, not later at serialization with E1001.
+    #[test]
+    fn integer_forms_stop_at_the_i_json_limit() {
+        let ok = |v: Value, form: Form| check(&v, &form, "/body/n").map_err(|e| e.field);
+        assert_eq!(ok(json!(9_007_199_254_740_991u64), Form::Int), Ok(()));
+        assert_eq!(
+            ok(json!(9_007_199_254_740_992u64), Form::Int),
+            Err(Some("/body/n".into()))
+        );
+        assert_eq!(ok(json!(1), Form::IntFrom1), Ok(()));
+        assert_eq!(
+            ok(json!(9_007_199_254_740_992u64), Form::IntFrom1),
+            Err(Some("/body/n".into()))
+        );
+    }
 
     #[test]
     fn against_is_distinct_and_sorted_after_its_first_entry() {
