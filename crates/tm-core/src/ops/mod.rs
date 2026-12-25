@@ -376,7 +376,9 @@ impl<'a> Locked<'a> {
     /// The Record's append errors; `Error::Index`.
     pub fn commit(&mut self, actor: &Actor<'_>, events: &[KnownEvent]) -> Result<Committed> {
         let record = &self.core.project.record;
-        if events.is_empty() && batch::queued(self.lock())?.is_empty() {
+        // The queued events go with the first batch under this lock only.
+        let include_queued = !self.committed;
+        if events.is_empty() && (!include_queued || batch::queued(self.lock())?.is_empty()) {
             self.committed = true;
             return Ok(Committed {
                 ids: Vec::new(),
@@ -393,6 +395,7 @@ impl<'a> Locked<'a> {
             &actor.envelope_actor(&owner_id),
             &self.core.source.envelope_source(),
             events,
+            include_queued,
         )?;
         // The batch is on the chain whatever the index does next.
         self.committed = true;
@@ -419,6 +422,7 @@ impl<'a> Locked<'a> {
             &actor.envelope_actor(&owner_id),
             &self.core.source.envelope_source(),
             events,
+            !self.committed,
         )
     }
 
@@ -763,21 +767,22 @@ pub fn reports(tx: &mut IndexTx<'_>) -> Result<Vec<ReportRow>> {
 pub fn report_by_handle_or_path(core: &mut Core, text: &str) -> Result<ReportRow> {
     let rel = core.relative(Path::new(text)).ok();
     let mut tx = core.tx()?;
-    let all = reports(&mut tx)?;
+    let mut all = reports(&mut tx)?;
     tx.rollback()?;
+    // A handle first, then a path: a report whose path is itself `T2`
+    // would otherwise be found by the handle's text in handle order.
     let handle = ReportHandle::parse(text);
-    all.into_iter()
-        .find(|r| {
-            handle.is_some_and(|h| h == r.report)
-                || rel.as_deref() == Some(r.path.as_str())
-                || r.path == text
-        })
-        .ok_or_else(|| {
-            Error::code(
-                Code::E6201,
-                format!("{text} is not a registered report (`tm report add`)"),
-            )
-        })
+    let by_handle = handle.and_then(|h| all.iter().position(|r| r.report == h));
+    let at = by_handle.or_else(|| {
+        all.iter()
+            .position(|r| rel.as_deref() == Some(r.path.as_str()) || r.path == text)
+    });
+    at.map(|i| all.swap_remove(i)).ok_or_else(|| {
+        Error::code(
+            Code::E6201,
+            format!("{text} is not a registered report (`tm report add`)"),
+        )
+    })
 }
 
 // ------------------------------------------------------- version contents
@@ -1056,6 +1061,37 @@ pub fn version_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Res
     read_bytes(env, &locate_bytes(env, identity, row)?)
 }
 
+/// The first `n` bytes of a version's pinned bytes, for a signature sniff:
+/// the location is still proved by its hash ([`locate_bytes`]), but the
+/// bytes themselves are not read whole.
+///
+/// # Errors
+/// As [`version_bytes`].
+pub fn version_prefix(
+    env: Env<'_>,
+    identity: &Identity,
+    row: &VersionRow,
+    n: usize,
+) -> Result<Vec<u8>> {
+    let limit = u64::try_from(n).unwrap_or(u64::MAX);
+    let mut out = Vec::with_capacity(n);
+    match locate_bytes(env, identity, row)? {
+        Bytes::OnDisk(p) => {
+            let file = std::fs::File::open(&p).map_err(|e| Error::io(&p, e))?;
+            file.take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| Error::io(&p, e))?;
+        }
+        Bytes::Kept(fp) => {
+            let r = env.project.record.open_object(&fp)?;
+            r.take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| Error::io(env.project.record.object_path(&fp), e))?;
+        }
+    }
+    Ok(out)
+}
+
 /// A path a reader can open: the file on disk itself, or a kept object
 /// inflated into a scratch file that is removed when this is dropped.
 /// Derefs to the path.
@@ -1211,6 +1247,21 @@ pub fn parse_pinned(
     spec_fp: &EventId,
 ) -> Result<RecordBatch> {
     let batch = parse_pinned_table(env, identity, bytes, spec)?;
+    // The file was hashed before the parse: one rewritten between the two
+    // would otherwise be cached under the fingerprint of the bytes it
+    // replaced. Hashing again costs far less than the parse did.
+    if let Bytes::OnDisk(path) = bytes {
+        let now = tm_fsfacts::hash::hash_file(path, &env.settings.hash_settings())?;
+        if now.fingerprint != row.fingerprint {
+            return Err(Error::code(
+                Code::E3203,
+                format!(
+                    "{} changed while it was being read; run the command again",
+                    identity.path
+                ),
+            ));
+        }
+    }
     env.parse_cache().store(&row.fingerprint, spec_fp, &batch)?;
     Ok(batch)
 }

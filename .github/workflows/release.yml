@@ -105,9 +105,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only this workflow's `dist-*` artifacts: the ci.yml run in the gate
+      # uploads its own (`musl`, `glibc217`, the smoke logs) into the same run.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
+          pattern: dist-*
           merge-multiple: true
       - run: ls -l dist && cat dist/*.sha256
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2

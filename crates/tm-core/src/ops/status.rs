@@ -177,9 +177,15 @@ fn hand_edit(
                 tm_files::parse::parse(abs, &spec, &env.engine_settings()).map_err(Error::from),
             )?
         {
-            env.parse_cache()
-                .store(&cand.fingerprint, &spec_fp, &new_batch)?;
-            tables = Some((prev_batch, new_batch, spec));
+            // The candidate was hashed before this parse; a file rewritten
+            // in between is not that candidate, so its table is neither
+            // cached under the candidate's fingerprint nor compared.
+            let still = tm_fsfacts::hash::hash_file(abs, &env.settings.hash_settings())?;
+            if still.fingerprint == cand.fingerprint {
+                env.parse_cache()
+                    .store(&cand.fingerprint, &spec_fp, &new_batch)?;
+                tables = Some((prev_batch, new_batch, spec));
+            }
         }
     }
     let eq =

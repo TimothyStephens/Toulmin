@@ -383,6 +383,18 @@ fn fixture_tables_parse_with_item_47_types_and_unique_keys() {
         "the data's 4 beats the draft's 1"
     );
     assert_ne!(reserved.spec.fingerprint(), spec("de").fingerprint());
+    // A malformed draft scale is the draft's fault, not silently dropped.
+    for bad in [json!("4"), json!(-1), json!(2.5), json!(39)] {
+        draft["columns"][1]["scale"] = bad.clone();
+        assert_eq!(
+            complete_spec(&root.join("de.tsv"), &draft, &st)
+                .unwrap_err()
+                .catalog_code(),
+            Some(Code::E3105),
+            "draft scale {bad}"
+        );
+    }
+    draft["columns"][1]["scale"] = json!(4);
 }
 
 #[test]

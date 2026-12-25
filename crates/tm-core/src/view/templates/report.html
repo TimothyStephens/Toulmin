@@ -12,6 +12,6 @@
 <td><span class="{{ s.drift_class }}">{{ s.drift }}</span></td>
 <td>{{ s.verdict_html|safe }}</td>
 <td>{{ s.assertion_html|safe }}</td>
-<td>{% for f in s.flags %}<span class="flag{% if f.kind == "label" %} label{% endif %}" title="{{ f.reason }}; next: {{ f.next }}">{{ f.name }}</span>{% endfor %}</td>
+<td>{% for f in s.flags %}<span class="flag{% if f.kind == "label" %} label{% endif %}" title="{{ f.reason }}; next: {{ f.next }}">{{ f.name }}</span> <span class="muted">{{ f.reason }}; next: {{ f.next }}</span>{% endfor %}</td>
 </tr>
 {% endfor %}</tbody></table>{% endif %}

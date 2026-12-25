@@ -305,23 +305,35 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
 pub fn validate(core: &mut Core, content: &Content) -> Result<()> {
     require_citable(core, content)?;
     // E6003: a cells citation's key absent from the pinned version now.
+    // Each cited version's table is located, hashed and loaded once,
+    // however many citations name it.
+    let mut keys_present: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for c in &content.citations {
         match c {
             Citation::Cells { version, keys, .. } => {
-                let (file, row) = {
-                    let mut tx = core.tx()?;
-                    let r = super::citable(&mut tx, version)?;
-                    tx.rollback()?;
-                    r
-                };
-                // The keys are validated against the pinned table, which
-                // exists only while the pinned bytes do (item 48): E3203
-                // otherwise, whatever the parse cache holds.
-                let (batch, spec, _) = super::pinned_table(core, &file.identity, &row)?;
-                let present: Vec<String> = tm_files::parse::key_tuples(&batch, &spec)?
-                    .iter()
-                    .map(|t| tm_files::parse::key_tuple_json(t, &(0..t.len()).collect::<Vec<_>>()))
-                    .collect();
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    keys_present.entry(version.to_string())
+                {
+                    let (file, row) = {
+                        let mut tx = core.tx()?;
+                        let r = super::citable(&mut tx, version)?;
+                        tx.rollback()?;
+                        r
+                    };
+                    // The keys are validated against the pinned table, which
+                    // exists only while the pinned bytes do (item 48): E3203
+                    // otherwise, whatever the parse cache holds.
+                    let (batch, spec, _) = super::pinned_table(core, &file.identity, &row)?;
+                    let present: Vec<String> = tm_files::parse::key_tuples(&batch, &spec)?
+                        .iter()
+                        .map(|t| {
+                            tm_files::parse::key_tuple_json(t, &(0..t.len()).collect::<Vec<_>>())
+                        })
+                        .collect();
+                    slot.insert(present);
+                }
+                let present = &keys_present[&version.to_string()];
                 for k in keys {
                     let text =
                         tm_files::parse::key_tuple_json(k, &(0..k.len()).collect::<Vec<_>>());

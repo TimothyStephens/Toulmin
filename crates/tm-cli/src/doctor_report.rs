@@ -51,7 +51,11 @@ pub fn render(r: &Report) -> String {
     let _ = writeln!(
         out,
         "glibc: {}",
-        r.glibc.as_deref().unwrap_or("unknown (static binary)")
+        r.glibc.as_deref().unwrap_or(if r.build == "musl" {
+            "none (static musl binary)"
+        } else {
+            "unknown (getconf GNU_LIBC_VERSION failed)"
+        })
     );
     match &r.duckdb {
         Some((v, ext, build)) => {

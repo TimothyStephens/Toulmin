@@ -113,7 +113,7 @@ pub fn open(path: &Path) -> Result<Index> {
         }
         Err(e) => return Err(e.into()),
     };
-    let index = if ok {
+    let mut index = if ok {
         index
     } else {
         drop(index);
@@ -125,8 +125,35 @@ pub fn open(path: &Path) -> Result<Index> {
         }
         Index::open(path)?
     };
+    // A head row of another schema version (or a `head` this binary cannot
+    // read) means the tables may have another shape, on which the schema's
+    // `CREATE INDEX IF NOT EXISTS` could fail: every rebuildable table is
+    // dropped first and `sync` rebuilds. The kept tables are carried by
+    // column name (`carry_kept_tables`).
+    if !same_schema_version(&mut index)? {
+        let mut drops = String::new();
+        for t in tables() {
+            if !KEPT_ON_REBUILD.contains(&t.as_str()) {
+                let _ = writeln!(drops, "DROP TABLE IF EXISTS {t};");
+            }
+        }
+        index.execute_batch(&drops)?;
+    }
     index.execute_batch(&schema_if_not_exists())?;
     Ok(index)
+}
+
+/// True when the index's `head` row carries this binary's schema version;
+/// false when it carries another, or there is no readable head row (an
+/// empty database, or a `head` table of another shape).
+fn same_schema_version(index: &mut Index) -> Result<bool> {
+    let mut tx = index.begin()?;
+    let version = tx
+        .query_rows("SELECT schema_version FROM head LIMIT 1", &[])
+        .ok()
+        .and_then(|rows| rows.first().and_then(|r| r.get(0).as_u64()));
+    tx.rollback()?;
+    Ok(version == Some(SCHEMA_VERSION))
 }
 
 /// An in-memory index with the schema (tests and read-only commands with
@@ -364,9 +391,33 @@ fn carry_kept_tables(fresh: &mut Index, old: &Path) -> Result<()> {
             .filter_map(|r| r.text(0).map(str::to_owned))
             .collect();
         for t in KEPT_ON_REBUILD {
-            if present.iter().any(|n| n == t) {
-                tx.execute(&format!("INSERT INTO main.{t} SELECT * FROM old.{t}"), &[])?;
+            if !present.iter().any(|n| n == t) {
+                continue;
             }
+            // By the columns the two shapes share, so a kept table of an
+            // older shape is carried as far as it can be; a row the new
+            // shape cannot take (a NOT NULL column the old lacks) is lost
+            // rather than failing the rebuild.
+            let columns = |tx: &mut IndexTx<'_>, schema: &str| -> Result<Vec<String>> {
+                Ok(tx
+                    .query_rows(&format!("PRAGMA {schema}.table_info({t})"), &[])?
+                    .iter()
+                    .filter_map(|r| r.text(1).map(str::to_owned))
+                    .collect())
+            };
+            let old_cols = columns(&mut tx, "old")?;
+            let shared: Vec<String> = columns(&mut tx, "main")?
+                .into_iter()
+                .filter(|c| old_cols.contains(c))
+                .collect();
+            if shared.is_empty() {
+                continue;
+            }
+            let list = shared.join(", ");
+            let _ = tx.execute(
+                &format!("INSERT INTO main.{t} ({list}) SELECT {list} FROM old.{t}"),
+                &[],
+            );
         }
         tx.commit()?;
         Ok(())
@@ -621,6 +672,47 @@ mod tests {
         // A second open sees the new file.
         let again = open(&path).unwrap();
         assert!(again.integrity_ok().unwrap());
+    }
+
+    /// An index file of another schema version whose tables have another
+    /// shape opens (the rebuildable tables are dropped first), `sync`
+    /// rebuilds it, and a kept table of the old shape is carried by the
+    /// columns the shapes share.
+    #[test]
+    fn another_schema_version_with_reshaped_tables_opens_and_rebuilds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record =
+            Record::create(&tmp.path().join("record"), "p-1", "o-1", &crate::now_at()).unwrap();
+        let path = tmp.path().join("cache").join("index.sqlite");
+        let index = open(&path).unwrap();
+        index
+            .execute_batch(
+                "DROP INDEX files_path; ALTER TABLE files RENAME COLUMN path TO location; \
+                 ALTER TABLE spans ADD COLUMN extra TEXT; \
+                 INSERT INTO spans (report, ref, line, pos, sentence, inline_code, section_kind, attributes, extra) \
+                 VALUES ('T1', 'C1', 3, 0, 'A sentence', 0, NULL, '[]', 'old'); \
+                 INSERT INTO head (chain, last_id, seq, segment, offset, batch, epoch, schema_version) \
+                 VALUES ('main', 'sha256:00', 0, 1, 0, 0, 0, 999);",
+            )
+            .unwrap();
+        drop(index);
+        let mut index = open(&path).expect("another schema version opens");
+        let synced = sync(&mut index, &record, MainLock::Held).unwrap();
+        assert!(matches!(synced, Sync::Rebuilt { .. }), "{synced:?}");
+        let mut tx = index.begin().unwrap();
+        let spans = tx.query_rows("SELECT sentence FROM spans", &[]).unwrap();
+        assert_eq!(
+            spans.len(),
+            1,
+            "the kept row is carried by the shared columns"
+        );
+        assert_eq!(spans[0].text(0), Some("A sentence"));
+        let cols = tx.query_rows("PRAGMA table_info(files)", &[]).unwrap();
+        assert!(
+            cols.iter().any(|r| r.text(1) == Some("path")),
+            "files has this binary's shape again"
+        );
+        tx.rollback().unwrap();
     }
 
     /// Item 76 (P8): a timed rebuild reports its phases.

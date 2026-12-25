@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::BufRead as _;
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -240,6 +241,10 @@ fn split_fields(line: &str, delim: char) -> Vec<String> {
     fields
 }
 
+/// The most bytes a header line may have: past this a file with no line
+/// break (a binary, a one-line file) is refused instead of read whole.
+const MAX_HEADER_BYTES: u64 = 1 << 20;
+
 /// The file's header names (the first line split on the delimiter), or the
 /// spec's column names in order when the file has no header.
 fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
@@ -248,9 +253,16 @@ fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
     }
     let file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
     let mut bytes = Vec::new();
-    std::io::BufReader::new(file)
+    std::io::BufReader::new(file.take(MAX_HEADER_BYTES + 1))
         .read_until(b'\n', &mut bytes)
         .map_err(|e| Error::io(path, e))?;
+    if bytes.len() as u64 > MAX_HEADER_BYTES {
+        return Err(e3102(
+            0,
+            "header",
+            format!("the header line is longer than {MAX_HEADER_BYTES} bytes"),
+        ));
+    }
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
     }
@@ -805,7 +817,8 @@ pub fn parse(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result
 /// the file.
 pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> Result<Table> {
     // A provisional spec with scale 0 wherever a dec column lacks one, so
-    // the draft validates and the cells can be read.
+    // the draft validates and the cells can be read. A scale the draft
+    // states stays, so a malformed one is the draft's fault (E3105).
     let mut provisional = draft.clone();
     let dec_columns: Vec<usize> = provisional
         .get("columns")
@@ -820,7 +833,7 @@ pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> R
         .unwrap_or_default();
     for &i in &dec_columns {
         if let Some(c) = provisional["columns"][i].as_object_mut() {
-            c.insert("scale".into(), Value::from(0));
+            c.entry("scale").or_insert_with(|| Value::from(0));
         }
     }
     let spec0 = ParseSpec::from_json(&provisional)?;

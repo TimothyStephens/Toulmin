@@ -21,15 +21,14 @@ use tm_fsfacts::probes;
 /// ([`crate::ops::Core::open`]).
 #[must_use]
 pub fn cache_root(uid: u32) -> PathBuf {
-    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        let root = PathBuf::from(x).join("toulmin");
+    if let Some(x) = crate::project::absolute_dir(std::env::var_os("XDG_CACHE_HOME")) {
+        let root = x.join("toulmin");
         if is_local(&root, uid) {
             return root;
         }
     }
-    let base = std::env::var_os("TMPDIR")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    let base = crate::project::absolute_dir(std::env::var_os("TMPDIR"))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     let under_tmp = base.join(format!("toulmin-{uid}"));
     if is_local(&under_tmp, uid) {
         return under_tmp;

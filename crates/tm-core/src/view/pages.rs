@@ -560,8 +560,9 @@ pub type InExport<'a> = &'a dyn Fn(&str) -> bool;
 
 // ---------------------------------------------------------------- helpers
 
-fn render(t: &impl Template) -> Result<String> {
-    t.render().map_err(|e| Error::Render(e.to_string()))
+fn render(page: &str, t: &impl Template) -> Result<String> {
+    t.render()
+        .map_err(|e| Error::Render(format!("the {page} page: {e}")))
 }
 
 fn text(v: &Value) -> String {
@@ -1055,7 +1056,7 @@ pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Resul
             .unwrap_or_default(),
         audit: audit_view(&audit_json, "", in_export),
     };
-    let body = render(&page)?;
+    let body = render("index", &page)?;
     Ok(Page {
         html: document("Toulmin review", "index.html", &body, &calls, None),
         path: "index.html".to_owned(),
@@ -1162,7 +1163,7 @@ pub fn report(
         path: report_path.to_owned(),
         spans,
     };
-    let body = render(&page)?;
+    let body = render("report", &page)?;
     Ok(Page {
         html: document(&format!("Report {report}"), &path, &body, &calls, None),
         path,
@@ -1537,7 +1538,7 @@ pub fn claim(
             })
             .collect(),
     };
-    let body = render(&page)?;
+    let body = render("claim", &page)?;
     let review = export.review_block(&claim_ref.to_string(), &revision);
     Ok(Page {
         html: document(
@@ -1688,7 +1689,7 @@ pub fn file(core: &mut Core, file: FileHandle, all_flags: &[Flag]) -> Result<Pag
         versions,
         spec,
     };
-    let body = render(&page)?;
+    let body = render("file", &page)?;
     Ok(Page {
         html: document(&format!("File {file}"), &path, &body, &calls, None),
         path,
@@ -1728,7 +1729,7 @@ pub fn flags_page(core: &mut Core) -> Result<Page> {
             })
             .collect(),
     };
-    let body = render(&page)?;
+    let body = render("flags", &page)?;
     Ok(Page {
         html: document("Flags and labels", "flags.html", &body, &calls, None),
         path: "flags.html".to_owned(),
@@ -1750,7 +1751,7 @@ pub fn audit_page(core: &mut Core, in_export: InExport<'_>) -> Result<Page> {
     let page = AuditPage {
         audit: audit_view(&audit_json, "", in_export),
     };
-    let body = render(&page)?;
+    let body = render("audit", &page)?;
     Ok(Page {
         html: document("Last completed audit", "audit.html", &body, &calls, None),
         path: "audit.html".to_owned(),

@@ -207,6 +207,20 @@ impl Project {
         c
     }
 
+    /// [`Project::tm`] as a `std::process::Command`, for a test that pipes
+    /// the child's standard streams itself.
+    fn tm_std(&self) -> std::process::Command {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_tm"));
+        c.current_dir(&self.repo)
+            .env("HOME", self.tmp.path().join("home"))
+            .env("XDG_CONFIG_HOME", self.tmp.path().join("config"))
+            .env("XDG_CACHE_HOME", self.tmp.path().join("cache"))
+            .env_remove("AGENTBOX_SESSION")
+            .env_remove("AGENTBOX_AGENT")
+            .env_remove("CLAUDECODE");
+        c
+    }
+
     /// Run and require success; the standard output. A failure prints the
     /// command, its exit code, its standard error, and the start of its
     /// standard output, so a host run reads without the source.
@@ -505,6 +519,77 @@ fn a_range_flag_with_a_keyed_handle_is_usage_before_the_project_opens() {
         assert_eq!(out.status.code(), Some(2), "{verb:?}: {stderr}");
         assert!(stderr.contains("neither applies"), "{verb:?}: {stderr}");
     }
+}
+
+/// `E2002` (the record path inside the repository): the refused `tm init`
+/// leaves no record directory behind, however deep the path it was asked
+/// to create.
+#[test]
+fn init_record_inside_the_repository_is_e2002_and_leaves_no_directory() {
+    let p = Project::empty();
+    let inside = p.repo.join("records").join("deep").join("rec");
+    let (exit, v) = p.refused(&["init", "--record", inside.to_str().unwrap()]);
+    assert_eq!((exit, v["code"].as_str()), (1, Some("E2002")), "{v}");
+    assert!(
+        !p.repo.join("records").exists(),
+        "the directories the refused init created are removed again"
+    );
+    assert!(!p.repo.join(".toulmin").exists());
+}
+
+/// `tm ... | head`: the reader closes the pipe before the output is
+/// written; `tm` neither panics nor reports it, and its exit code is the
+/// command's own.
+#[test]
+fn a_closed_standard_output_is_not_a_panic() {
+    let p = Project::initialized();
+    let mut child = p
+        .tm_std()
+        .args(["settings", "show", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("panicked") && !stderr.contains("Broken pipe"),
+        "stderr: {stderr}"
+    );
+}
+
+/// `--checksums` needs the hash the registration computes: with
+/// `--defer-hash` it is a usage fault (exit 2), not a list silently
+/// ignored.
+#[test]
+fn checksums_with_defer_hash_is_a_usage_fault() {
+    let p = Project::initialized();
+    let list = p.tmp.path().join("sums.txt");
+    std::fs::write(&list, "d41d8cd98f00b204e9800998ecf8427e  de.tsv\n").unwrap();
+    let out = p
+        .tm()
+        .args([
+            "file",
+            "register",
+            "de.tsv",
+            "--title",
+            "t",
+            "--description",
+            "d",
+            "--defer-hash",
+            "--checksums",
+            list.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--defer-hash") && stderr.contains("--checksums"),
+        "{stderr}"
+    );
 }
 
 /// M14 (p8-prep review; section 9's `project.init` permission, "the
@@ -5631,19 +5716,53 @@ fn a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it() {
     let commands: [&[&str]; 2] = [&["settings", "set", "view.rows_per_page", "3"], &["audit"]];
     for args in commands {
         std::fs::write(&lock_path, holder_line(0)).unwrap();
+        // The holder beats until `tm` says it is waiting (read from its
+        // standard error as it comes), then lets go: no fixed number of
+        // beats, so a slow start does not fail the test.
+        let mut child = p
+            .tm_std()
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stderr_text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let reader = {
+            use std::io::BufRead as _;
+            let waiting = waiting.clone();
+            let stderr_text = stderr_text.clone();
+            let err = child.stderr.take().unwrap();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(err).lines() {
+                    let line = line.unwrap();
+                    if line.contains("waiting for the lock") {
+                        waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let mut all = stderr_text.lock().unwrap();
+                    all.push_str(&line);
+                    all.push('\n');
+                }
+            })
+        };
         let beating = {
             let lock_path = lock_path.clone();
+            let waiting = waiting.clone();
             std::thread::spawn(move || {
-                for tick in 1..=8 {
+                for tick in 1..=120 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
+                    if waiting.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                     std::fs::write(&lock_path, holder_line(tick)).unwrap();
                 }
                 std::fs::remove_file(&lock_path).unwrap();
             })
         };
-        let out = p.tm().args(args).output().unwrap();
+        let out = child.wait_with_output().unwrap();
         beating.join().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        reader.join().unwrap();
+        let stderr = stderr_text.lock().unwrap().clone();
         assert!(
             out.status.success(),
             "looked for tm {} to go on once the lock file was gone; got exit {:?} with stderr: {stderr}",

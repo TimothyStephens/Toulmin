@@ -15,7 +15,9 @@ summary { cursor: pointer; font-weight: 600; }
 .verdict.fails { color: #b3261e; }
 .verdict.not-checkable { color: #8a6d00; }
 .verdict.error { color: #b3261e; }
-/* 11.20: the holds color only where every check on the claim holds. */
+/* 11.20: in a cell that lists a claim's checks, holds is colored only when
+   every check holds; a page that shows each check on its own colors each
+   outcome. */
 .checks.not-all-hold .verdict.holds { color: inherit; }
 .unavailable { color: #b3261e; font-weight: 600; }
 .flag { display: inline-block; padding: 0 .4em; border-radius: .3em; background: #fff3cd; border: 1px solid #e0c36a; margin: 0 .2em .2em 0; }
@@ -24,7 +26,7 @@ tr.cited td { background: #fbfbe6; }
 tr.emphasized td { background: #fff0c2; }
 td.em, th.em { font-weight: 600; background: #ffe9a8; }
 tr.emphasized td.em { background: #ffd966; }
-.missing { color: #888; font-style: italic; }
+.missing { color: #595959; font-style: italic; } /* 7:1 on white, 5:1 on the row tints */
 .drifted { color: #b3261e; }
 .same { color: #1a7f37; }
 .muted { color: #666; font-size: .9em; }

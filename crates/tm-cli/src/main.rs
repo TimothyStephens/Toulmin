@@ -198,8 +198,8 @@ pub enum FileCmd {
         description: String,
         #[arg(long)]
         source: Option<String>,
-        /// A provider checksum list (GNU or BSD form) compared once
-        #[arg(long)]
+        /// A provider checksum list (GNU or BSD form) compared once (not with --defer-hash: the comparison needs the hash)
+        #[arg(long, conflicts_with = "defer_hash")]
         checksums: Option<PathBuf>,
         /// Register the identity without hashing (hash it later with tm file hash)
         #[arg(long)]
@@ -614,21 +614,43 @@ fn real_main() -> i32 {
     let json = cli.json;
     match dispatch(&cap, cli.command) {
         Ok(Outcome { output, exit }) => {
-            if json {
-                println!("{}", output.json);
-            } else if !output.text.is_empty() {
-                println!("{}", output.text);
+            let line = if json {
+                Some(output.json.to_string())
+            } else if output.text.is_empty() {
+                None
+            } else {
+                Some(output.text)
+            };
+            match line.map_or(Ok(()), |l| print_line(&l)) {
+                Ok(()) => exit,
+                // `tm ... | head`: the reader went away; the command itself
+                // did its work, so its own exit code stands and nothing is
+                // reported (a `println!` would panic here).
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => exit,
+                Err(e) => {
+                    eprintln!("tm: standard output: {e}");
+                    1
+                }
             }
-            exit
         }
         Err(e) => {
             eprintln!("tm: {e}");
             if json && let Some(f) = e.as_format() {
-                println!("{}", f.to_json());
+                let _ = print_line(&f.to_json().to_string());
             }
             exit_code(e.catalog_code())
         }
     }
+}
+
+/// One line to standard output, as an error rather than a panic when the
+/// output cannot be written.
+fn print_line(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 /// Item 83's exit code for a refusal: 3 when the lock was not acquired

@@ -163,7 +163,7 @@ pub fn stored_spans(
             vec![Param::from(r.to_string())],
         ),
         None => (
-            "SELECT report, ref, line, pos, sentence, inline_code, section_kind, attributes FROM spans ORDER BY report, line, pos",
+            "SELECT report, ref, line, pos, sentence, inline_code, section_kind, attributes FROM spans ORDER BY CAST(substr(report, 2) AS INTEGER), line, pos",
             Vec::new(),
         ),
     };

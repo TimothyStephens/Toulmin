@@ -463,11 +463,6 @@ fn paused_holder_is_fenced_out_nfs() {
     paused_holder_is_fenced_out(&nfs_dir().join("fenced"));
 }
 
-/// A holder killed after writing its lock file but before its lock-time
-/// HEAD write leaves HEAD's epoch below its own; the taker's epoch is
-/// above both, so a batch the displaced holder still writes cannot share
-/// it (full review of 2026-12-22, "Possible issues": epoch reused when a
-/// paused holder is taken over).
 /// A `main/lock` that is a symbolic link to nothing: the exclusive create
 /// fails on it and a read finds nothing, so the lock reports it instead
 /// of spinning.
@@ -490,6 +485,11 @@ fn a_dangling_lock_symlink_is_an_error_not_a_spin() {
     );
 }
 
+/// A holder killed after writing its lock file but before its lock-time
+/// HEAD write leaves HEAD's epoch below its own; the taker's epoch is
+/// above both, so a batch the displaced holder still writes cannot share
+/// it (full review of 2026-12-22, "Possible issues": epoch reused when a
+/// paused holder is taken over).
 #[test]
 fn a_takeover_epoch_passes_the_displaced_holders_epoch() {
     let dir = tempfile::tempdir().unwrap();

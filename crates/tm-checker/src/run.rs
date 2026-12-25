@@ -851,7 +851,12 @@ pub fn evaluate_located(assertion: &Value, observed: &Value) -> Result<Outcome, 
     };
     let obs = match &a {
         Assertion::Value { .. } => Obs::Cell(typed(observed.get("cell").ok_or_else(bad)?)?),
-        Assertion::Rank { .. } => Obs::Position(observed.get("position").ok_or_else(bad)?.as_u64()),
+        Assertion::Rank { .. } => {
+            Obs::Position(match observed.get("position").ok_or_else(bad)? {
+                Value::Null => None,
+                v => Some(v.as_u64().filter(|n| *n >= 1).ok_or_else(bad)?),
+            })
+        }
         Assertion::Count { .. } => Obs::Count(
             observed
                 .get("count")

@@ -42,8 +42,8 @@ impl Dirs {
     /// user's ([`crate::index::locate::cache_root`]).
     #[must_use]
     pub fn from_env() -> Dirs {
-        let config = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(x) => PathBuf::from(x).join("toulmin"),
+        let config = match absolute_dir(std::env::var_os("XDG_CONFIG_HOME")) {
+            Some(x) => x.join("toulmin"),
             None => home().join(".config").join("toulmin"),
         };
         Dirs {
@@ -276,6 +276,13 @@ fn read_small(path: &Path) -> Result<Option<Value>> {
     }
 }
 
+/// An environment variable's directory when it is set and absolute: the
+/// base directory specification says a relative `XDG_*` path is invalid
+/// and to be ignored, and `TMPDIR` is read the same way.
+pub(crate) fn absolute_dir(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
 fn write_small(path: &Path, value: &Value) -> Result<()> {
     use std::io::Write as _;
     if let Some(parent) = path.parent() {
@@ -292,12 +299,12 @@ fn write_small(path: &Path, value: &Value) -> Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", tm_fsfacts::racy::random_hex()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| Error::io(&tmp, e))?;
     let written = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| Error::io(&tmp, e))?;
         f.write_all(text.as_bytes())
             .map_err(|e| Error::io(&tmp, e))?;
         f.sync_all().map_err(|e| Error::io(&tmp, e))?;
@@ -499,6 +506,15 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_or_empty_directory_variable_is_ignored() {
+        let dir = |s: &str| absolute_dir(Some(std::ffi::OsString::from(s)));
+        assert_eq!(dir("/abs/path"), Some(PathBuf::from("/abs/path")));
+        assert_eq!(dir("relative/path"), None);
+        assert_eq!(dir(""), None);
+        assert_eq!(absolute_dir(None), None);
+    }
 
     /// A symbolic link at the file's path is replaced, not followed, and
     /// no temporary file is left behind.

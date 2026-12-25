@@ -45,6 +45,9 @@ pub struct Report {
     pub kernel: Option<String>,
     /// `getconf GNU_LIBC_VERSION`.
     pub glibc: Option<String>,
+    /// This binary's build flavour (`musl` or `glibc`), whether or not the
+    /// engine opened.
+    pub build: &'static str,
     /// `tm-duckdb` facts: version, extensions, build flavour.
     pub duckdb: Option<(String, Vec<String>, String)>,
     /// The lock holder, if any.
@@ -133,6 +136,7 @@ impl Report {
                 "rename_visible": d.rename_visible,
             })).collect::<Vec<_>>(),
             "kernel": self.kernel,
+            "build": self.build,
             "glibc": self.glibc,
             "duckdb": self.duckdb.as_ref().map(|(v, e, b)| json!({"version": v, "extensions": e, "build": b})),
             "lock_holder": self.lock_holder,
@@ -183,7 +187,13 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
             .ok()
             .map(|s| s.trim().to_owned())
     });
-    let glibc = command_line("getconf", &["GNU_LIBC_VERSION"]);
+    // A static musl binary links no glibc; `getconf` would report the host's.
+    let build = tm_duckdb::build_flavour();
+    let glibc = if build == "musl" {
+        None
+    } else {
+        command_line("getconf", &["GNU_LIBC_VERSION"])
+    };
     let duckdb = tm_duckdb::open(core.engine_settings())
         .and_then(|e| e.facts())
         .ok()
@@ -193,6 +203,7 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
         dirs,
         kernel,
         glibc,
+        build,
         duckdb,
         lock_holder,
         index_open_error: core.index_open_error.clone(),
@@ -226,6 +237,7 @@ mod tests {
             dirs: vec![dir("record"), dir("index")],
             kernel: None,
             glibc: None,
+            build: "glibc",
             duckdb: None,
             lock_holder: None,
             index_open_error: None,

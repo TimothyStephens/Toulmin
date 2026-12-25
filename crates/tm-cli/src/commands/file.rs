@@ -243,11 +243,11 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
             )
         }
         FileCmd::Panels { handle, names } => {
-            let ev = file_panels::set(&mut core, cap, &handle, &names)?;
+            let (version, ev) = file_panels::set(&mut core, cap, &handle, &names)?;
             owner_done(
                 &core,
-                json!({"version": handle, "panels": names, "event": ev.as_str()}),
-                format!("panels {} set on {handle}", names.join(", ")),
+                json!({"version": version.to_string(), "panels": names, "event": ev.as_str()}),
+                format!("panels {} set on {version}", names.join(", ")),
             )
         }
     }

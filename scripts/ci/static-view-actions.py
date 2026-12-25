@@ -56,6 +56,11 @@ def drive_review(page, outcome, note, download_to):
             block = json.loads(tab.text_content("#tm-review"))
             tab.check(f"form.tm-review input[name=outcome][value={outcome}]")
             tab.fill("form.tm-review input[name=note]", note)
+            # Enter in the note field must not submit the form (a GET that
+            # reloads the page with the note in its URL).
+            url_before = tab.url
+            tab.press("form.tm-review input[name=note]", "Enter")
+            check(tab.url == url_before, f"Enter in the note field changed the URL to {tab.url}")
             count = tab.text_content("#tm-count")
             with tab.expect_download() as download:
                 tab.click("#tm-download")

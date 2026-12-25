@@ -103,20 +103,24 @@ impl Record {
         let dir = final_path.parent().unwrap_or(&final_path).to_path_buf();
         // A new shard directory is itself an entry of its parent, which
         // must reach the disk too, or a crash could lose the whole shard.
-        let new_shard = match std::fs::create_dir(&dir) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        // A directory created here is a new entry of its parent, which must
+        // reach the disk too, or a crash could lose the whole shard.
+        let new_dirs: Vec<PathBuf> = match std::fs::create_dir(&dir) {
+            Ok(()) => vec![dir.clone()],
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Vec::new(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-                true
+                vec![dir.clone(), self.objects_dir()]
             }
             Err(e) => return Err(Error::io(&dir, e)),
         };
         std::fs::rename(&tmp, &final_path).map_err(|e| Error::io(&final_path, e))?;
         guard.armed = false;
         fsync_dir(&dir)?;
-        if new_shard && let Some(parent) = dir.parent() {
-            fsync_dir(parent)?;
+        for created in &new_dirs {
+            if let Some(parent) = created.parent() {
+                fsync_dir(parent)?;
+            }
         }
         Ok(Kept {
             object: expected.clone(),

@@ -141,7 +141,13 @@ fn listed<'a>(index: &'a Page, query: &str) -> impl Iterator<Item = &'a serde_js
 /// JSON is absent (after `tm audit --out OTHER` the record holds none) or
 /// does not hash to its name, neither file is written, each missing one is
 /// recorded as skipped, and the pages show the hash without a link.
-fn bring_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Written) -> Result<()> {
+fn bring_audit_report(
+    core: &Core,
+    dir: &Path,
+    index: &Page,
+    written: &mut Written,
+    verify: &dyn Fn(&Path) -> Option<(serde_json::Value, EventId)>,
+) -> Result<()> {
     let Some(last) = index
         .calls
         .iter()
@@ -163,7 +169,7 @@ fn bring_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Writt
         return Ok(());
     }
     let source = core.project.record.root().join(&json_rel);
-    let Some((report, hash)) = verified_report(&source) else {
+    let Some((report, hash)) = verify(&source) else {
         for (rel, target) in [(html_rel, &html_target), (json_rel.as_str(), &json_target)] {
             if !target.is_file() {
                 written.audit_skipped.push(rel.to_owned());
@@ -188,41 +194,108 @@ fn bring_audit_report(core: &Core, dir: &Path, index: &Page, written: &mut Writt
     Ok(())
 }
 
-/// `tm view --out DIR`.
+/// `tm view --out DIR`. The pages are written, then the chain head is
+/// read again: when another command committed meanwhile the pages may
+/// disagree, so they are removed and written again (three attempts).
+/// A failure removes what this call wrote, so the next `tm view` into the
+/// same directory is not `E8001`.
 ///
 /// # Errors
 /// `E8001`; the read interface's; `Error::Render`; `Error::Io`.
 pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
     check_dir(dir)?;
+    let created_dir = !dir.exists();
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut written = Written {
+            dir: dir.to_path_buf(),
+            chain_head: String::new(),
+            exported_at: core.at.clone(),
+            pages: Vec::new(),
+            audit_copied: Vec::new(),
+            audit_skipped: Vec::new(),
+        };
+        let outcome = export_into(core, dir, &mut written);
+        match outcome {
+            Ok(true) => return Ok(written),
+            Ok(false) if attempt < 3 => remove_written(dir, &written, created_dir),
+            Ok(false) => {
+                remove_written(dir, &written, created_dir);
+                return Err(Error::Render(format!(
+                    "the chain moved during each of {attempt} export attempts; run tm view again"
+                )));
+            }
+            Err(e) => {
+                remove_written(dir, &written, created_dir);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// Remove what an export wrote: the directory itself when this export
+/// created it, else each file written and any directory left empty.
+fn remove_written(dir: &Path, written: &Written, created_dir: bool) {
+    if created_dir {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    let statics = [
+        "static/style.css".to_owned(),
+        "static/actions.js".to_owned(),
+    ];
+    for rel in written
+        .pages
+        .iter()
+        .chain(written.audit_copied.iter())
+        .chain(statics.iter())
+    {
+        let path = dir.join(rel);
+        let _ = std::fs::remove_file(&path);
+        if let Some(parent) = path.parent()
+            && parent != dir
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
+/// One pass of [`export`]: every page into `dir`, recorded in `written`.
+/// `Ok(false)` when the chain head moved while the pages were written.
+fn export_into(core: &mut Core, dir: &Path, written: &mut Written) -> Result<bool> {
     let head = core.record().head()?;
     let export = Export {
         chain_head: head.last_id.as_str().to_owned(),
         exported_at: core.at.clone(),
     };
-    let mut written = Written {
-        dir: dir.to_path_buf(),
-        chain_head: export.chain_head.clone(),
-        exported_at: export.exported_at.clone(),
-        pages: Vec::new(),
-        audit_copied: Vec::new(),
-        audit_skipped: Vec::new(),
-    };
+    written.chain_head.clone_from(&export.chain_head);
     write(dir, "static/style.css", STYLE_CSS)?;
     write(dir, "static/actions.js", ACTIONS_JS)?;
     // The export holds the report page when `DIR` already has it or the
     // record's JSON hashes to its name (`bring_audit_report` then renders
-    // the page from it); a page links the report only then (11.20).
+    // the page from it); a page links the report only then (11.20). The
+    // JSON is read and hashed once, however many pages ask.
     let record_root = core.project.record.root().to_path_buf();
+    let verified: std::cell::RefCell<
+        std::collections::BTreeMap<PathBuf, Option<(serde_json::Value, EventId)>>,
+    > = std::cell::RefCell::new(std::collections::BTreeMap::new());
+    let verify = |path: &Path| -> Option<(serde_json::Value, EventId)> {
+        verified
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| verified_report(path))
+            .clone()
+    };
     let in_export = |rel: &str| {
         dir.join(rel).is_file()
-            || json_of(rel)
-                .is_some_and(|json_rel| verified_report(&record_root.join(json_rel)).is_some())
+            || json_of(rel).is_some_and(|json_rel| verify(&record_root.join(json_rel)).is_some())
     };
     let index = pages::index(core, &export, &in_export)?;
-    write_page(dir, &index, &mut written)?;
-    write_page(dir, &pages::flags_page(core)?, &mut written)?;
-    write_page(dir, &pages::audit_page(core, &in_export)?, &mut written)?;
+    write_page(dir, &index, written)?;
+    write_page(dir, &pages::flags_page(core)?, written)?;
+    write_page(dir, &pages::audit_page(core, &in_export)?, written)?;
     let reports: Vec<(ReportHandle, String)> = listed(&index, "reports.list")
         .filter_map(|r| {
             Some((
@@ -239,7 +312,7 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
         write_page(
             dir,
             &pages::report(core, *report, path, &all_flags)?,
-            &mut written,
+            written,
         )?;
     }
     let claims: Vec<ClaimRef> = listed(&index, "claims.list")
@@ -249,17 +322,19 @@ pub fn export(core: &mut Core, _cap: &OwnerCap, dir: &Path) -> Result<Written> {
         write_page(
             dir,
             &pages::claim(core, *claim_ref, &export, &all_flags)?,
-            &mut written,
+            written,
         )?;
     }
     let files: Vec<FileHandle> = listed(&index, "files.list")
         .filter_map(|f| FileHandle::parse(f.get("file")?.as_str()?))
         .collect();
     for file in &files {
-        write_page(dir, &pages::file(core, *file, &all_flags)?, &mut written)?;
+        write_page(dir, &pages::file(core, *file, &all_flags)?, written)?;
     }
-    bring_audit_report(core, dir, &index, &mut written)?;
-    Ok(written)
+    bring_audit_report(core, dir, &index, written, &verify)?;
+    // Each page read the index in its own transaction; a commit by another
+    // command in between would leave the pages disagreeing.
+    Ok(core.record().head()?.last_id == head.last_id)
 }
 
 #[cfg(test)]

@@ -144,14 +144,16 @@ fn read_lock_raw(main: &Path) -> Result<Option<Vec<u8>>> {
             // exclusive create fails on it and this read finds nothing, so
             // without this check the lock loop would spin on it forever.
             match std::fs::symlink_metadata(&path) {
-                Err(_) => Ok(None),
-                Ok(_) => Err(Error::io(
+                Ok(md) if md.file_type().is_symlink() => Err(Error::io(
                     path,
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "main/lock is a dangling symbolic link",
                     ),
                 )),
+                // Gone, or a regular lock another waiter created since the
+                // read: the caller reads again.
+                _ => Ok(None),
             }
         }
         Err(e) => Err(Error::io(path, e)),
