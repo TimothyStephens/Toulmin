@@ -1,0 +1,33 @@
+{
+  "description": "a repeated key name after a name the columns lack: the list's form (E3105 at the repeat) is checked before its names (E3103 at the unknown one), 11.7's order",
+  "input": {
+    "spec": 1,
+    "format": "tsv",
+    "delimiter": "\t",
+    "header": true,
+    "columns": [
+      {
+        "name": "g",
+        "type": "str",
+        "missing": []
+      },
+      {
+        "name": "zzz",
+        "type": "int",
+        "missing": []
+      }
+    ],
+    "key": [
+      "nope",
+      "g",
+      "g"
+    ],
+    "nan": "missing",
+    "inf": "missing",
+    "encoding": "utf-8"
+  },
+  "expect": {
+    "code": "E3105",
+    "field": "/key/2"
+  }
+}

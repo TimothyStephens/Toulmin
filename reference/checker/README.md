@@ -33,19 +33,23 @@ for d in conformance/checker/cases/*/ conformance/checker/assertions/eval/*/; do
 done
 ```
 
-## Validating steps and assertion documents
+## Validating parse spec, steps and assertion documents
 
 ```
 python3 -I reference/checker/validate.py conformance/formats/steps/invalid/*.json
 python3 -I reference/checker/validate.py --check conformance/formats/assertions/schema/*.json
+python3 -I reference/checker/validate.py --check conformance/formats/parse_spec/*.json
 ```
 
 Each file is a schema case (`{"description", "input", ..., "expect"}`).
-The input is validated against 11.8 (steps; against the file's `specs`
-when present) or 11.9 (assertion; against the file's `table` schema when
+The input is validated against 11.7 (a parse spec, an object with `spec`
+and `columns`; when the file has a `header` list, the spec's columns are
+then located in it), 11.8 (steps; against the file's `specs` when
+present) or 11.9 (assertion; against the file's `table` schema when
 present). Per file the script prints `ok` or `<code> <JSON Pointer>`.
-With `--check` it also compares with the file's `expect` and exits 1 on
-any mismatch.
+With `--check` it also compares with the file's `expect`, and for a valid
+parse spec whose `expect` carries a `fingerprint` compares that with the
+ID of the spec's canonical JSON (11.7); it exits 1 on any mismatch.
 
 ## Modules
 
@@ -53,7 +57,7 @@ any mismatch.
 | --- | --- |
 | `typed_values.py` | 11.6 typed values, lexical checks (E1004), the decimal context, equality, grouping identity, order |
 | `exprs.py` | 11.18.1 grammar, static types and evaluation (11.18.2), `{expr}` re-serialization (11.18.4) |
-| `tables.py` | 11.7 parse specs and CSV/TSV cells |
+| `tables.py` | 11.7 parse specs (`check_spec`, in 11.7's check order), the header check (`check_header`, E3103 for a column absent or repeated), and CSV/TSV cells |
 | `ops.py` | 11.8 validation (shape, then against specs) and 11.18.2 execution of every op |
 | `assertion.py` | 11.9 schema and 11.18.3 evaluation |
 | `describe.py` | 11.18.4 description templates |
@@ -110,8 +114,9 @@ its assumptions stay together. Each item names the reading taken.
 15. `compare_rows` schema order: left row, left column, right row, right column, type comparability (`/right/column`), op for the class (`/op`), tol (`/tol`). At evaluation: type comparability (`/expected` or `/right`) before tol.
 16. `between` with `str` or `bool` bounds: E6004 at `/op`; `lo` and `hi` of different comparison classes: E6004 at `/expected/1` (11.9; ruled 2026-11-20, D12).
 17. A `list` typed value in `row` or `expected`: E6004 (wrong type), not E1004; nan or inf in `row`: E6004 at `/row/i`.
-18. A `tables` entry with no spec in the case: E6002 at `/tables/<name>`.
+18. A `tables` entry with no spec in the case: E6002 at `/tables/<name>`, checked in `ops.py` before any op, so every entry point applies it (11.8; ruled 2026-11-20, D14).
 19. `take` accepts any earlier `sort` or `rank`, not only the immediately preceding op.
 20. Withdrawn (ruled 2026-11-20, D16): a key cell that is missing, nan, or inf is E3102 with `field` null, so a key never holds them before a `group`.
-21. CSV cells are located by header name; a header lacking a spec column is E3103 at `/columns/i/name` (11.7; ruled 2026-11-20, D15); blank lines are skipped; a datetime second is 00 to 59.
+21. CSV cells are located by header name; a header lacking a spec column, or naming one twice, is E3103 at `/columns/i/name` (11.7; ruled 2026-11-20, D15; D34); blank lines are skipped; a datetime second is 00 to 59.
 22. Eval case `observed` shapes: `{"cell"}`, `{"position"}`, `{"count"}`, `{"left","right"}`, `{"present"}`, as the case files show.
+23. Parse spec check order (11.7): members present, members unknown, then values in listing order; per column the same way with `scale` required only for `dec` and, on another type, reported at `/columns/i/scale` in the value phase after `type`; `key`'s form (every name a distinct string) before any name is looked up in the columns.

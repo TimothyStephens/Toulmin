@@ -132,6 +132,7 @@ jobs:
           done
           python3 -I reference/checker/validate.py --check conformance/formats/steps/invalid/*.json conformance/formats/steps/valid/*.json
           python3 -I reference/checker/validate.py --check conformance/formats/assertions/schema/*.json
+          python3 -I reference/checker/validate.py --check conformance/formats/parse_spec/*.json
       - name: checker cases regenerate byte-identically
         # The hand-worked cases are only as frozen as their generator: run
         # it in place and fail on any changed or new file.

@@ -48,7 +48,6 @@ pub fn parse(text: &str) -> Result<Value, Error> {
         s: text.as_bytes(),
         i: 0,
         lone_surrogate: false,
-        depth: 0,
     };
     p.ws();
     let v = p.value()?;
@@ -64,11 +63,21 @@ pub fn parse(text: &str) -> Result<Value, Error> {
 
 const MAX_DEPTH: usize = 512;
 
+/// A member read so far: its name with the name's lone surrogates, and
+/// its value.
+type Member = ((String, Surrogates), Value);
+
+/// An open container: the members read so far and, for an object, the
+/// name of the member whose value is being read.
+enum Frame {
+    Object(Vec<Member>, (String, Surrogates)),
+    Array(Vec<Value>),
+}
+
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
     lone_surrogate: bool,
-    depth: usize,
 }
 
 impl Parser<'_> {
@@ -98,10 +107,85 @@ impl Parser<'_> {
         }
     }
 
+    /// One value. The open containers live on an explicit stack, so the
+    /// nesting cap, not the thread's stack, bounds the depth that is read.
     fn value(&mut self) -> Result<Value, Error> {
+        let mut stack: Vec<Frame> = Vec::new();
+        loop {
+            self.ws();
+            let mut done = match self.peek() {
+                Some(b'{') => {
+                    self.enter(stack.len())?;
+                    self.i += 1;
+                    self.ws();
+                    if self.peek() == Some(b'}') {
+                        self.i += 1;
+                        Value::Object(Map::new())
+                    } else {
+                        let k = self.member_name()?;
+                        stack.push(Frame::Object(Vec::new(), k));
+                        continue;
+                    }
+                }
+                Some(b'[') => {
+                    self.enter(stack.len())?;
+                    self.i += 1;
+                    self.ws();
+                    if self.peek() == Some(b']') {
+                        self.i += 1;
+                        Value::Array(Vec::new())
+                    } else {
+                        stack.push(Frame::Array(Vec::new()));
+                        continue;
+                    }
+                }
+                _ => self.scalar()?,
+            };
+            // The finished value goes into the innermost open container;
+            // a container the value completes is finished in turn.
+            loop {
+                match stack.pop() {
+                    None => return Ok(done),
+                    Some(Frame::Array(mut items)) => {
+                        items.push(done);
+                        self.ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                self.i += 1;
+                                stack.push(Frame::Array(items));
+                                break;
+                            }
+                            Some(b']') => {
+                                self.i += 1;
+                                done = Value::Array(items);
+                            }
+                            _ => return Err(self.syntax("expected ',' or ']'")),
+                        }
+                    }
+                    Some(Frame::Object(mut pairs, key)) => {
+                        pairs.push((key, done));
+                        self.ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                self.i += 1;
+                                let k = self.member_name()?;
+                                stack.push(Frame::Object(pairs, k));
+                                break;
+                            }
+                            Some(b'}') => {
+                                self.i += 1;
+                                done = Self::object_of(pairs)?;
+                            }
+                            _ => return Err(self.syntax("expected ',' or '}'")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn scalar(&mut self) -> Result<Value, Error> {
         match self.peek() {
-            Some(b'{') => self.object(),
-            Some(b'[') => self.array(),
             Some(b'"') => Ok(Value::String(self.string()?)),
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b't') if self.eat(b"true") => Ok(Value::Bool(true)),
@@ -111,48 +195,31 @@ impl Parser<'_> {
         }
     }
 
-    fn enter(&mut self) -> Result<(), Error> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
+    /// Refuse to open a container inside `open` open ones past the cap.
+    fn enter(&self, open: usize) -> Result<(), Error> {
+        if open >= MAX_DEPTH {
             return Err(self.syntax("nesting too deep"));
         }
         Ok(())
     }
 
-    fn object(&mut self) -> Result<Value, Error> {
-        self.enter()?;
-        self.i += 1;
-        let mut pairs: Vec<((String, Surrogates), Value)> = Vec::new();
+    /// A member's name and the colon after it.
+    fn member_name(&mut self) -> Result<(String, Surrogates), Error> {
         self.ws();
-        if self.peek() == Some(b'}') {
-            self.i += 1;
-        } else {
-            loop {
-                self.ws();
-                if self.peek() != Some(b'"') {
-                    return Err(self.syntax("expected a member name"));
-                }
-                let k = self.string_marked()?;
-                self.ws();
-                if self.peek() != Some(b':') {
-                    return Err(self.syntax("expected ':'"));
-                }
-                self.i += 1;
-                self.ws();
-                let v = self.value()?;
-                pairs.push((k, v));
-                self.ws();
-                match self.peek() {
-                    Some(b',') => self.i += 1,
-                    Some(b'}') => {
-                        self.i += 1;
-                        break;
-                    }
-                    _ => return Err(self.syntax("expected ',' or '}'")),
-                }
-            }
+        if self.peek() != Some(b'"') {
+            return Err(self.syntax("expected a member name"));
         }
-        self.depth -= 1;
+        let k = self.string_marked()?;
+        self.ws();
+        if self.peek() != Some(b':') {
+            return Err(self.syntax("expected ':'"));
+        }
+        self.i += 1;
+        Ok(k)
+    }
+
+    /// The object of its members, `E1003` for a name that appears twice.
+    fn object_of(pairs: Vec<Member>) -> Result<Value, Error> {
         let mut map = Map::new();
         let mut seen = HashSet::new();
         for (k, v) in pairs {
@@ -165,32 +232,6 @@ impl Parser<'_> {
             map.insert(k.0, v);
         }
         Ok(Value::Object(map))
-    }
-
-    fn array(&mut self) -> Result<Value, Error> {
-        self.enter()?;
-        self.i += 1;
-        let mut items = Vec::new();
-        self.ws();
-        if self.peek() == Some(b']') {
-            self.i += 1;
-        } else {
-            loop {
-                self.ws();
-                items.push(self.value()?);
-                self.ws();
-                match self.peek() {
-                    Some(b',') => self.i += 1,
-                    Some(b']') => {
-                        self.i += 1;
-                        break;
-                    }
-                    _ => return Err(self.syntax("expected ',' or ']'")),
-                }
-            }
-        }
-        self.depth -= 1;
-        Ok(Value::Array(items))
     }
 
     fn hex4(&mut self) -> Result<u32, Error> {
@@ -521,34 +562,72 @@ mod tests {
     }
 
     /// Nesting stops at `MAX_DEPTH` (512): that deep is read, one deeper
-    /// is E1003. On a thread of its own with the stack `tm` gives its
-    /// worker (8 MiB, `tm-cli/src/main.rs`): a debug build's parser
-    /// frames overflow the test harness's 2 MiB thread before the cap.
+    /// is E1003, and the depth read is bounded by the cap and not by the
+    /// thread's stack: the parses run on a 256 KiB thread, which a
+    /// recursive parser's debug frames would overflow long before 512.
+    /// The values are returned and freed on the test's own thread, since
+    /// `serde_json` frees a value recursively.
     #[test]
     fn nesting_stops_at_the_depth_cap() {
-        let body = || {
-            let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
-            assert!(parse(&nested(MAX_DEPTH)).is_ok());
-            let e = parse(&nested(MAX_DEPTH + 1)).unwrap_err();
-            assert_eq!(e.code, Code::E1003);
-            assert!(e.message.contains("nesting"), "{}", e.message);
-            let objects = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
-            let deep = parse(&objects(MAX_DEPTH)).unwrap();
-            assert!(
-                canonical(&deep).is_ok(),
-                "the writer takes what the reader took"
-            );
-            assert_eq!(
-                parse(&objects(MAX_DEPTH + 1)).unwrap_err().code,
-                Code::E1003
-            );
-        };
-        std::thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
-            .spawn(body)
+        let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let objects = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
+        let empty_at = |n: usize| format!("{}{{}}{}", "[".repeat(n), "]".repeat(n));
+        let read = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let e = parse(&nested(MAX_DEPTH + 1)).unwrap_err();
+                assert_eq!(e.code, Code::E1003);
+                assert!(e.message.contains("nesting"), "{}", e.message);
+                assert_eq!(
+                    parse(&objects(MAX_DEPTH + 1)).unwrap_err().code,
+                    Code::E1003
+                );
+                // An empty container counts as a level too.
+                assert_eq!(parse(&empty_at(MAX_DEPTH)).unwrap_err().code, Code::E1003);
+                [
+                    parse(&nested(MAX_DEPTH)).unwrap(),
+                    parse(&empty_at(MAX_DEPTH - 1)).unwrap(),
+                    parse(&objects(MAX_DEPTH)).unwrap(),
+                ]
+            })
             .unwrap()
             .join()
             .unwrap();
+        assert!(
+            canonical(&read[2]).is_ok(),
+            "the writer takes what the reader took"
+        );
+    }
+
+    /// The error at each point of a malformed container is the same one
+    /// the recursive parser gave (message text is part of the catalog's
+    /// `E1003` stories).
+    #[test]
+    fn container_syntax_errors_name_what_was_expected() {
+        let at = |text: &str| parse(text).unwrap_err().message;
+        assert!(
+            at("[1 2]").contains("expected ',' or ']'"),
+            "{}",
+            at("[1 2]")
+        );
+        assert!(at("{\"a\":1 \"b\":2}").contains("expected ',' or '}'"));
+        assert!(at("{1:2}").contains("expected a member name"));
+        assert!(at("{\"a\" 1}").contains("expected ':'"));
+        assert!(at("[1,]").contains("expected a value"));
+        assert!(at("{\"a\":1,}").contains("expected a member name"));
+        assert!(at("[").contains("expected a value"));
+        assert!(at("{\"a\":[1,{\"b\":2}],\"a\":3}").contains("duplicate member name"));
+        assert_eq!(
+            parse("{\"a\":[1,{\"b\":2,\"b\":3}],\"a\":3}")
+                .unwrap_err()
+                .message,
+            "not I-JSON: duplicate member name \"b\"",
+            "the inner object closes first"
+        );
+        assert_eq!(
+            parse("[[1,2],[3,[4]],{\"k\":[]}]").unwrap(),
+            serde_json::json!([[1, 2], [3, [4]], {"k": []}])
+        );
     }
 
     #[test]

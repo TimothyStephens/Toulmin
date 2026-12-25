@@ -285,9 +285,12 @@ class Schema:
 def validate_against_specs(steps, parsed, specs):
     """Check the steps against the cited specs (11.8). `specs` maps a table
     name to its parse spec. Returns the final Schema."""
+    # 11.8: a `tables` entry with no parse spec is E6002 at `/tables/<name>`,
+    # checked before any op, whether or not an op uses it.
     for name in steps["tables"]:
-        if name in specs:
-            check_spec(specs[name])
+        if name not in specs:
+            raise CheckError("E6002", f"no parse spec for table {name!r}", pointer("tables", name))
+        check_spec(specs[name])
     schema = Schema(spec_columns(specs[steps["from"]]), specs[steps["from"]]["key"])
     for i, op in enumerate(steps["ops"]):
         schema = _check_op(i, op, parsed.get(i), schema, specs)

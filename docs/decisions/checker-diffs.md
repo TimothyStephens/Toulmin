@@ -180,6 +180,7 @@ None of these showed in the 30,000 cases run so far: each needs an input the gen
 - Proposed: every `tables` entry names a table with a spec, `E6002` at `/tables/<name>` otherwise, checked before the ops. Rust changes.
 - **Ruling (2026-11-20).** Every `tables` entry names a table with a spec, `E6002` at `/tables/<name>`, checked before the ops: a declared input nothing uses is a mistake the author should hear about. Rust changes. 11.8 lists it.
 - Applied 2026-11-20: `Steps::check` looks every `tables` entry up before the ops. Unit test `rulings_of_2026_11_20_against_the_specs`.
+- **Python, 2026-12-25.** The reference had the check only in `refcheck.py`, so `validate.py` skipped it and raised a `KeyError` when `from` named a table with no spec (the full review's "validate.py lacks the missing-spec check"). Moved into `ops.validate_against_specs`, where every entry point gets it; case `conformance/formats/steps/invalid/tables_entry_without_spec.json`.
 
 ### D15. A header lacking a spec column: Rust `E3103` at `/columns/<i>/name`, Python at `/columns/<i>`
 
@@ -341,6 +342,7 @@ Each split below was found by the full review (`reviews/2026-12-22-full-review.m
 
 - Sentence: determinism; `tm-formats` reports the first absent member in 11.7's order and the first unknown one in canonical order.
 - **Ruling (2026-12-23).** Rust's order. Applied: `SPEC_KEYS` is a tuple in 11.7's order, and unknown members (top level and per column) are reported in canonical (UTF-16) order.
+- **Extended (2026-12-25).** The same order for the values: 11.7 now says a spec is checked member by member in its listing order (presence, unknown members, then each value; a column's members in the order `name`, `type`, `missing`, `scale`; `key`, then `nan`, `inf`, `encoding`). Python checked `encoding`, `nan`, and `inf` before `columns` and `key`, so a spec with two faults reported another one than Rust did; no case reached it because the generator writes valid specs. Python reorders, under the sentence; case `conformance/formats/parse_spec/two_faults_columns_before_encoding.json`. `validate.py` now runs the `parse_spec` cases too, which it did not before, so the 22 existing cases are cross-checked for the first time.
 
 ### D31. A `dec` cell such as `1e999999999`: Python raises `InvalidOperation` or `MemoryError`, Rust `E3102` (row 86)
 
@@ -362,10 +364,37 @@ Each split below was found by the full review (`reviews/2026-12-22-full-review.m
 - Case: a CSV header `id,n,n` under a spec with columns `id` and `n`. Python reads `n` at its first position (`header.index`); Rust did the same through `DuckDB`'s name lookup until 2026-12-24 and now does so by position (docs/decisions.md, "2026-12-24 reader items"). Neither refuses.
 - Sentence: item 47, "the first line is the header ... and the spec's columns are read by name"; nothing on a name that appears twice.
 - Recommendation: `E3103` at `/columns/<i>/name`, "column 'n' appears twice in the header", on both sides, since the owner cannot have meant one of two columns; a `conformance/checker/cases` case would pin it. Waits on a ruling (the `reference/` and `conformance/checker/` no-edit rule).
+- **Ruling (2026-12-25).** Refused on both sides, `E3103` at `/columns/<i>/name`; 11.7 says so (a header that "has more than once" a spec column). The alternative, writing "the first occurrence is read" into 11.7 and changing nothing, was rejected: a claim could then validate against the wrong column silently. Applied: `tm-formats`' `check_header` (every `tm-files` parse goes through it); Python `tables.py`, written from the sentence by an agent that did not see the Rust change; cases `conformance/formats/parse_spec/header_duplicate_column.json` and a checker case (header `id,n,n`).
 
 ### D35. An `observed.position` that is not an integer of at least 1: Rust `E5001`, Python compares it, open
 
 - Case: none in `assertions/eval/`; an `observed` record with `"position": 1.5`, `"3"`, `0`, `-1` or `true`. Rust read `as_u64()` and took `None`, so the rank quietly failed as if the row were absent; since 2026-12-25 it is `E5001` ("observed does not match the assertion kind"). Python (`assertion.py`, `evaluate`) wraps it in `Value("int", pos)` and compares.
 - Sentence: 11.18.3, "`position` is the row's 1-based position in the final order or `null`"; a stored `claim.checked` body already validates it as `IntFrom1`, so only an eval case or a hand-written record reaches this.
 - Recommendation: `E5001` on both sides, with an eval case. Needs a ruling, since it changes `reference/`.
+- **Ruling (2026-12-25).** No change to the reference. No product path carries such a value: both implementations compute `position` themselves (`null` or at least 1), and a stored `claim.checked` body is validated as `IntFrom1`; only a hand-written eval case can reach `evaluate_located`, which is a test entry point. Rust's `E5001` stays as input validation of that entry point. Closed.
 
+
+## Review of the 2026-12-25 rulings (2026-12-25)
+
+Found by the reviewer of the D34/D30/D14 changes while walking `ParseSpec::from_json` against `check_spec`; none is reached by a case or by the generator, and each waits on a ruling (the `reference/` no-edit rule).
+
+### D36. Two `tables` entries with no spec: Rust reports the first in canonical order, Python the first written
+
+- Rust's `Steps.tables` is a `BTreeMap`; Python walks the object as written. 11.8 names the code and field but not which of two absent specs is reported.
+- Python also checks each entry's spec as it walks, so a bad spec on one entry and no spec on a later one report the bad spec; in Rust the specs are validated before the steps are checked (they arrive as `ParseSpec` values). Harness-level: a product spec is always validated at `table.spec`.
+
+### D37. A `missing` list with a non-string item: Rust `E3105` at `/columns/<i>/missing/<j>`, Python at `/columns/<i>/missing`
+
+- 11.7 says `missing` "is the list of tokens"; `field` "points at the offending member" does not say whether the list or its item is the member.
+
+### D38. An `encoding` that is not a string: Rust `E3105`, Python `E3104`
+
+- 11.7: "`utf-8` is the only encoding accepted in V1; another value is refused with `E3104`". Python reads "another value" as any value; Rust types the member first (`E3105`), as it does every other member.
+
+### D39. A zero-byte file under `header: true`: Rust `E3103` at `/columns/0/name`, Python `E3103` with `field` null
+
+- Rust's header pass splits the empty first line into one empty field and then finds the first column absent; Python says "file has no header".
+
+### D40. The NFC fold of the header lives in `tm-files` (`header_names`), not in `check_header`; Python's `check_header` folds
+
+- Equal in the product (every parse goes through `header_names`); a `parse_spec` conformance case with a decomposed `header` list would pass Python and fail the Rust harness, which calls `check_header` directly. No such case exists.

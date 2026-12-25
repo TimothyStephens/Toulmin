@@ -3,7 +3,8 @@
 //! through the `parquet` Arrow reader; each cell then becomes a typed value
 //! under the spec and the columns become Arrow arrays of item 47's types.
 //! `E3101` for a duplicate key, `E3102` for a cell that does not read as
-//! its column's type, `E3103` for a spec column the file lacks. A table
+//! its column's type, `E3103` for a spec column the file lacks or whose
+//! header names it twice. A table
 //! that does not parse under the spec is told from a read that faulted
 //! (item 47): the first is `E3102`, the second propagates as the engine's,
 //! the Parquet reader's, or Arrow's error, classified by [`ReadKind`].
@@ -333,9 +334,8 @@ fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Resul
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     spec.check_header(&refs)?;
     let engine = tm_duckdb::open(settings.clone())?;
-    // Each spec column at its first position in the header (the Python
-    // reference reads the same one). See docs/decisions.md, "2026-12-24
-    // reader items".
+    // Each spec column at its position in the header; `check_header` has
+    // refused a header that names one twice (11.7).
     let selected: Vec<String> = spec
         .columns
         .iter()
@@ -796,9 +796,9 @@ fn batch_of(rows: Vec<Vec<TypedValue>>, spec: &ParseSpec) -> Result<RecordBatch>
 /// for a cell that does not read as its column's type (naming row and
 /// column), for a text table `DuckDB` cannot read, and for bytes that are
 /// not Parquet (naming the path); `E3103` for a spec column the file
-/// lacks. A read that faulted (item 47, [`ReadKind::Fault`]) propagates
-/// as `Error::Engine`, `Error::Parquet` (naming the path), `Error::Arrow`,
-/// or `Error::Io`.
+/// lacks or whose header names it twice. A read that faulted (item 47,
+/// [`ReadKind::Fault`]) propagates as `Error::Engine`, `Error::Parquet`
+/// (naming the path), `Error::Arrow`, or `Error::Io`.
 pub fn parse(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result<RecordBatch> {
     let raw = cells(path, spec, settings)?;
     let rows = typed_table(raw, spec)?;

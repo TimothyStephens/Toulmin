@@ -497,6 +497,11 @@ fn a_spec_with_each_type_and_the_parse_failures() {
         code(parse(&tmp.path().join("short.csv"), &spec_kn, &st)).catalog_code(),
         Some(Code::E3103)
     );
+    // A spec column the header names twice (11.7): neither can be meant.
+    fs::write(tmp.path().join("twice.csv"), "k,n,n\na,1,2\n").unwrap();
+    let e = code(parse(&tmp.path().join("twice.csv"), &spec_kn, &st));
+    assert_eq!(e.catalog_code(), Some(Code::E3103));
+    assert!(e.to_string().contains("more than once"), "{e}");
     // A longer fraction than the spec's scale on a later version.
     fs::write(
         tmp.path().join("scale.csv"),
@@ -1657,13 +1662,18 @@ fn header_oddities_glob_characters_and_compressed_names() {
     };
     // Unused header names repeated, colliding in case, and empty (an R
     // export's unnamed row-name column); the spec's columns read by their
-    // header positions, with the first of a repeated spec name.
+    // header positions. A repeated spec name is E3103 (11.7).
+    fs::write(tmp.path().join("first.csv"), "id,n,n\na,1,2\n").unwrap();
+    let e = parse(&tmp.path().join("first.csv"), &two, &st).unwrap_err();
+    assert!(
+        matches!(e, tm_files::Error::Format(ref f) if f.code == Code::E3103),
+        "{e}"
+    );
     for (name, header) in [
         ("dup.csv", "id,x,x,n"),
         ("case.csv", "id,x,X,n"),
         ("empty.csv", "id,,n"),
         ("empties.csv", "id,,,n"),
-        ("first.csv", "id,n,n"),
     ] {
         let width = header.split(',').count();
         let cells: Vec<String> = (0..width).map(|i| (i + 10).to_string()).collect();

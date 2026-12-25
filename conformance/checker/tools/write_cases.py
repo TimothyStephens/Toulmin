@@ -1771,6 +1771,24 @@ case("int_cell_wider_than_38_digits", ["w39"], "w39", [],
            "(log_of_int_beyond_double holds 10^37).")
 
 table(
+    "hd",
+    "id,n,n\na,1,2\nb,3,4\n",
+    spec([col("id", "str"), col("n", "int")], ["id"]),
+    ["id", "n"], ["id"],
+    {"a": [S("a"), I(1)], "b": [S("b"), I(3)]},
+)
+
+case("header_names_column_twice", ["hd"], "hd", [],
+     a_count("eq", I(2)), "error", error=("E3103", "/columns/1/name"),
+     notes="11.7: 'a column the file's header does not have or has more than once, is E3103, field "
+           "/columns/<i>/name ... (a header naming a spec column twice is refused, since neither occurrence "
+           "can be the one meant)'. The header is id,n,n and the spec's column 1 is n, so the file is refused "
+           "at parse with E3103 at /columns/1/name. Item 92: the harness parses every table before the steps "
+           "and the assertion, so this is the case's error whatever they hold; verdict error, row-level fields "
+           "null. The rows listed for the table are what a reader that took the first n would see; no case "
+           "reads them.")
+
+table(
     "sm",
     "id,x\na,9\nb,10\n",
     spec([col("id", "str"), col("x", "int")], ["id"]),
