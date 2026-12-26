@@ -511,3 +511,163 @@ fn a_takeover_epoch_passes_the_displaced_holders_epoch() {
     assert_eq!(taker.taken_over().map(|h| h.epoch), Some(7));
     assert_eq!(taker.epoch(), 8, "above HEAD's 0 and the displaced 7");
 }
+
+/// 3.1: a `HEAD.offset` inside a committed batch is corruption and nothing
+/// truncates it; the lock refuses instead of cutting the batch in two.
+#[test]
+fn a_head_offset_inside_a_batch_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let len = std::fs::metadata(&seg).unwrap().len();
+    Head {
+        offset: head.offset - 5,
+        ..head
+    }
+    .write(&main)
+    .unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103));
+    assert!(e.to_string().contains("head_offset_mismatch"), "{e}");
+    assert_eq!(
+        std::fs::metadata(&seg).unwrap().len(),
+        len,
+        "nothing was truncated"
+    );
+    assert!(!main.join("lock").exists(), "the lock file was cleaned up");
+}
+
+/// A `HEAD.segment` past the segments present is refused at lock time
+/// (`head_field_mismatch`), before the append would walk to it.
+#[test]
+fn a_head_segment_beyond_the_files_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let head = record.head().unwrap();
+    Head {
+        segment: (1 << 53) - 1,
+        offset: 0,
+        ..head
+    }
+    .write(&main)
+    .unwrap();
+    let started = Instant::now();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(e.catalog_code(), Some(Code::E2103));
+    assert!(e.to_string().contains("head_field_mismatch"), "{e}");
+    assert!(!main.join("lock").exists());
+}
+
+/// 3.1: the inode created with `O_EXCL` is the lock. A holder whose file
+/// was moved aside and replaced by a copy (same epoch) fails its own
+/// commit instead of writing under a lock it no longer holds.
+#[test]
+fn a_lock_moved_aside_fails_its_own_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let before = record.head().unwrap();
+    let mut lock = record.lock(&opts(300, Some(500)), |_, _| {}).unwrap();
+    let b = batch(&lock, 1);
+    // No heartbeat rewrite while the file is copied: a torn copy would
+    // parse as epoch 0 and fail the epoch re-read instead of the inode check.
+    lock.suspend_heartbeat();
+    std::fs::rename(main.join("lock"), main.join("lock.moved")).unwrap();
+    std::fs::copy(main.join("lock.moved"), main.join("lock")).unwrap();
+    let Err(e) = record.append_locked(&lock, &b) else {
+        panic!("the append was accepted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2102));
+    let after = record.head().unwrap();
+    assert_eq!(
+        (after.batch, after.seq),
+        (before.batch, before.seq),
+        "nothing committed"
+    );
+    drop(lock);
+    assert!(
+        main.join("lock").exists(),
+        "the other file at the path is left alone"
+    );
+}
+
+/// A taker that died between renaming a stale holder aside and writing
+/// its own holder leaves an empty lock beside `lock.stale`. The next
+/// waiter removes the empty file instead of renaming it over the record,
+/// so the displaced holder is still recorded and its epoch passed.
+#[test]
+fn an_empty_lock_beside_a_recorded_stale_holder_keeps_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let ghost = crate::lock::LockHolder {
+        host: "ghost".into(),
+        pid: 4242,
+        started: AT.into(),
+        heartbeat: AT.into(),
+        epoch: 7,
+    };
+    let mut text = tm_formats::canonical::canonical(&ghost.to_json()).unwrap();
+    text.push('\n');
+    std::fs::write(main.join("lock.stale"), text).unwrap();
+    std::fs::write(main.join("lock"), b"").unwrap();
+    let lock = record.lock(&opts(50, Some(3000)), |_, _| {}).unwrap();
+    assert_eq!(lock.epoch(), 8, "above the displaced holder's epoch");
+    let displaced = lock.taken_over().expect("the displaced holder is recorded");
+    assert_eq!((displaced.host.as_str(), displaced.pid), ("ghost", 4242));
+    assert!(!main.join("lock.stale").exists());
+}
+
+/// 3.1: the boundary check runs on every lock, not only when a torn tail
+/// exists: a segment cut to exactly a `HEAD.offset` inside a batch is
+/// refused too.
+#[test]
+fn a_segment_ending_inside_a_batch_at_head_offset_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let cut = head.offset - 5;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&seg)
+        .unwrap()
+        .set_len(cut)
+        .unwrap();
+    Head {
+        offset: cut,
+        ..head
+    }
+    .write(&main)
+    .unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103));
+    assert!(e.to_string().contains("head_offset_mismatch"), "{e}");
+}
+
+/// A `HEAD.tmp*` left by a crash is removed when the lock is taken.
+#[test]
+fn head_temporaries_are_removed_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    std::fs::write(main.join("HEAD.tmp"), b"{").unwrap();
+    std::fs::write(main.join("HEAD.tmp.7"), b"{").unwrap();
+    let lock = record.lock(&opts(300, Some(500)), |_, _| {}).unwrap();
+    assert!(!main.join("HEAD.tmp").exists());
+    assert!(!main.join("HEAD.tmp.7").exists());
+    lock.release().unwrap();
+}

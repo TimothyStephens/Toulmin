@@ -101,6 +101,13 @@ impl BatchHeader {
             h: EventId::parse(m.get("h")?.as_str()?)?,
             epoch: int("epoch")?,
         };
+        // 11.3: a batch holds `n` events, and the writer never writes an
+        // empty one, so a header of no events is not a header (a header
+        // whose `len` cannot hold its `n` lines is the verifier's
+        // `segment_line_removed`).
+        if header.n == 0 {
+            return None;
+        }
         // One encoding: the line must be the canonical form.
         (header.line().as_bytes() == [line, b"\n"].concat()).then_some(header)
     }
@@ -476,5 +483,20 @@ mod tests {
         c[mid] ^= 0xff;
         std::fs::write(packed_path(main, 1), &c).unwrap();
         assert!(matches!(load(main, 1), Err(LoadError::PackedCorrupt(1, _))));
+    }
+
+    /// 11.3: a batch holds `n` events; a header of no events is not a
+    /// header (the verifier reports the line, not an empty batch), while
+    /// one whose `len` is short for its `n` parses and is the verifier's
+    /// `segment_line_removed`.
+    #[test]
+    fn a_header_of_no_events_is_not_a_header() {
+        let empty = payload_hash(b"");
+        let line = |n: u64, len: u64| {
+            format!("{{\"b\":4,\"epoch\":3,\"h\":\"{empty}\",\"len\":{len},\"n\":{n}}}")
+        };
+        assert!(BatchHeader::parse(line(0, 0).as_bytes()).is_none());
+        assert!(BatchHeader::parse(line(0, 8).as_bytes()).is_none());
+        assert!(BatchHeader::parse(line(1, 0).as_bytes()).is_some());
     }
 }

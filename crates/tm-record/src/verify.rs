@@ -182,6 +182,56 @@ impl Record {
                 ),
             });
         }
+        self.head_findings(&head, &link, present, open_clean, &mut findings)?;
+        self.verify_objects(&mut findings)?;
+        Ok(findings)
+    }
+
+    /// Load segment `n` for verification; `None` (after a finding) when it
+    /// is missing or does not decode.
+    fn load_for_verify(
+        &self,
+        n: u64,
+        head: &Head,
+        link: &mut Link,
+        findings: &mut Vec<Finding>,
+    ) -> Result<Option<segment::Loaded>> {
+        match segment::load(&self.main_dir(), n) {
+            Ok(Some(l)) => Ok(Some(l)),
+            Ok(None) => {
+                if !(n == head.segment && head.offset == 0) {
+                    findings.push(at(
+                        FindingKind::SegmentLineRemoved,
+                        n,
+                        0,
+                        format!("segment {n} is missing"),
+                    ));
+                    link.prev_id = None;
+                }
+                Ok(None)
+            }
+            Err(LoadError::PackedCorrupt(_, why)) => {
+                findings.push(at(FindingKind::PackedSegmentCorrupt, n, 0, why));
+                link.prev_id = None;
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The findings about `HEAD` itself and the segments around it, once
+    /// the walk is done: a segment beyond `HEAD.segment`, and HEAD's
+    /// `last_id`, `seq`, `batch` and `epoch` against the last event read
+    /// (only when the chain linked up to it).
+    fn head_findings(
+        &self,
+        head: &Head,
+        link: &Link,
+        present: u64,
+        open_clean: bool,
+        findings: &mut Vec<Finding>,
+    ) -> Result<()> {
+        let main = self.main_dir();
         let next = segment::forms(&main, head.segment.saturating_add(1));
         if next == (true, false)
             && segment::forms(&main, head.segment) == (false, true)
@@ -209,6 +259,20 @@ impl Record {
                 message: format!(
                     "segment {} exists beyond HEAD.segment {}",
                     head.segment.saturating_add(1),
+                    head.segment
+                ),
+            });
+        }
+        if present > head.segment.saturating_add(1) {
+            // The writer refuses to roll into a segment that exists, so a
+            // stray one is reported before the chain reaches it.
+            findings.push(Finding {
+                kind: FindingKind::HeadFieldMismatch,
+                segment: Some(present),
+                offset: None,
+                object: None,
+                message: format!(
+                    "segment {present} exists beyond HEAD.segment {}",
                     head.segment
                 ),
             });
@@ -247,41 +311,23 @@ impl Record {
                     ),
                 });
             }
-        }
-        self.verify_objects(&mut findings)?;
-        Ok(findings)
-    }
-
-    /// Load segment `n` for verification; `None` (after a finding) when it
-    /// is missing or does not decode.
-    fn load_for_verify(
-        &self,
-        n: u64,
-        head: &Head,
-        link: &mut Link,
-        findings: &mut Vec<Finding>,
-    ) -> Result<Option<segment::Loaded>> {
-        match segment::load(&self.main_dir(), n) {
-            Ok(Some(l)) => Ok(Some(l)),
-            Ok(None) => {
-                if !(n == head.segment && head.offset == 0) {
-                    findings.push(at(
-                        FindingKind::SegmentLineRemoved,
-                        n,
-                        0,
-                        format!("segment {n} is missing"),
-                    ));
-                    link.prev_id = None;
-                }
-                Ok(None)
+            // 3.1: the next taker's epoch is HEAD.epoch + 1, so a HEAD
+            // whose epoch fell below the last batch's would let a new
+            // epoch repeat one already on the chain.
+            if head.epoch < link.epoch {
+                findings.push(Finding {
+                    kind: FindingKind::HeadFieldMismatch,
+                    segment: None,
+                    offset: None,
+                    object: None,
+                    message: format!(
+                        "HEAD.epoch {} is below the last batch's epoch {}",
+                        head.epoch, link.epoch
+                    ),
+                });
             }
-            Err(LoadError::PackedCorrupt(_, why)) => {
-                findings.push(at(FindingKind::PackedSegmentCorrupt, n, 0, why));
-                link.prev_id = None;
-                Ok(None)
-            }
-            Err(e) => Err(e.into()),
         }
+        Ok(())
     }
 
     fn verify_segment(
@@ -388,9 +434,9 @@ impl Record {
     }
 
     /// Each kept object decoded and hashed as a stream, so an object of
-    /// any size costs one buffer: an object that does not decode, or whose
-    /// bytes hash to another fingerprint, is `kept_byte_changed`; a failure
-    /// to read the file itself is an error, as before.
+    /// any size costs one buffer: an object that does not decode, whose
+    /// bytes hash to another fingerprint, or that cannot be opened or read
+    /// is `kept_byte_changed`.
     fn verify_objects(&self, findings: &mut Vec<Finding>) -> Result<()> {
         for fp in self.objects()? {
             let path = self.object_path(&fp);
@@ -401,7 +447,16 @@ impl Record {
                 object: Some(fp.clone()),
                 message: msg,
             };
-            let file = std::fs::File::open(&path).map_err(|e| crate::Error::io(&path, e))?;
+            // An object that cannot be opened or read (a directory, a
+            // permission, a bad block) is this object's finding, not the
+            // end of the audit.
+            let file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    findings.push(finding(format!("cannot be read: {e}")));
+                    continue;
+                }
+            };
             let mut source = Recorded {
                 inner: file,
                 error: None,
@@ -410,7 +465,7 @@ impl Record {
                 Ok(computed) if computed == fp => {}
                 Ok(computed) => findings.push(finding(format!("bytes hash to {computed}"))),
                 Err(e) => match source.error.take() {
-                    Some(read) => return Err(crate::Error::io(&path, read)),
+                    Some(read) => findings.push(finding(format!("cannot be read: {read}"))),
                     None => findings.push(finding(format!("does not decode: {e}"))),
                 },
             }
@@ -837,5 +892,68 @@ mod tests {
             vec![FindingKind::BatchHashMismatch],
             "{findings:?}"
         );
+    }
+
+    /// `HEAD.epoch` below the last batch's epoch is `head_field_mismatch`:
+    /// the next taker's epoch (`HEAD.epoch + 1`) could repeat one on the chain.
+    #[test]
+    fn a_head_epoch_below_the_last_batch_is_a_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _) = two_batches(dir.path());
+        let main = r.main_dir();
+        let head = r.head().unwrap();
+        assert!(head.epoch >= 1);
+        Head { epoch: 0, ..head }.write(&main).unwrap();
+        let findings = r.verify().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == FindingKind::HeadFieldMismatch
+                    && f.message.starts_with("HEAD.epoch 0 is below")),
+            "{findings:?}"
+        );
+    }
+
+    /// A segment file beyond `HEAD.segment + 1` is one `head_field_mismatch`
+    /// (the writer would refuse to roll into it).
+    #[test]
+    fn a_stray_segment_beyond_head_plus_one_is_a_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _) = two_batches(dir.path());
+        let main = r.main_dir();
+        std::fs::write(segment::plain_path(&main, 3), b"").unwrap();
+        let findings = r.verify().unwrap();
+        let stray: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.message == "segment 3 exists beyond HEAD.segment 1")
+            .collect();
+        assert_eq!(stray.len(), 1, "{findings:?}");
+        assert_eq!(stray[0].kind, FindingKind::HeadFieldMismatch);
+    }
+
+    /// A kept object that cannot be read (a directory at its path) is that
+    /// object's finding, not the end of the audit.
+    #[test]
+    fn an_unreadable_kept_object_is_a_finding_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT).unwrap();
+        let bytes = b"kept bytes".to_vec();
+        let fp = id_from_digest(&Sha256::digest(&bytes));
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        let path = r.object_path(&fp);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let findings = r.verify().unwrap();
+        let kept: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::KeptByteChanged)
+            .collect();
+        assert_eq!(kept.len(), 1, "{findings:?}");
+        assert!(
+            kept[0].message.starts_with("cannot be read"),
+            "{}",
+            kept[0].message
+        );
+        assert_eq!(kept[0].object.as_ref(), Some(&fp));
     }
 }

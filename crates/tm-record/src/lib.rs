@@ -192,16 +192,43 @@ impl Record {
 }
 
 /// Write `value` as canonical JSON plus one newline at `path` (11.3's small
-/// files), creating or truncating.
+/// files), creating it fresh: a file left at the path is replaced, a
+/// symbolic link there is refused (`E2103`), so the write never lands
+/// through a planted link.
 pub(crate) fn write_small_json(path: &Path, value: &serde_json::Value) -> Result<()> {
     use std::io::Write as _;
     let mut text = tm_formats::canonical::canonical(value)?;
     text.push('\n');
-    let mut f = std::fs::File::create(path).map_err(|e| Error::io(path, e))?;
+    let mut f = create_fresh(path)?;
     f.write_all(text.as_bytes())
         .map_err(|e| Error::io(path, e))?;
     f.sync_all().map_err(|e| Error::io(path, e))?;
     Ok(())
+}
+
+/// Create `path` exclusively; a plain file already there is removed and
+/// the creation tried once more, a symbolic link is `E2103`.
+fn create_fresh(path: &Path) -> Result<std::fs::File> {
+    let create = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    };
+    match create() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let md = std::fs::symlink_metadata(path).map_err(|e| Error::io(path, e))?;
+            if md.file_type().is_symlink() {
+                return Err(Error::code(
+                    Code::E2103,
+                    format!("{} is a symbolic link", path.display()),
+                ));
+            }
+            std::fs::remove_file(path).map_err(|e| Error::io(path, e))?;
+            create().map_err(|e| Error::io(path, e))
+        }
+        r => r.map_err(|e| Error::io(path, e)),
+    }
 }
 
 /// Read a small JSON file written by [`write_small_json`]; `name` is how a

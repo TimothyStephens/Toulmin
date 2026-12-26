@@ -65,7 +65,7 @@ another machine, bind the same record with
 
 `tm doctor` checks the record directory (atomic create, rename visibility
 across two processes) and the local cache directory, and reports the
-engine version. It prints its full report either way, and exits 1 with
+DuckDB version it was built with. It prints its full report either way, and exits 1 with
 `E2003` when a directory is unsuitable:
 
 ```sh
@@ -355,7 +355,9 @@ flags, the reviews, the other claims citing the same rows, and the
 analysis tree. Each page embeds the data it was built from in a
 `tm-data` block, the same JSON `tm ... --json` prints.
 
-Tick "confirm", "dispute", or "question" on the claim pages; the page's
+Tick "confirm", "dispute", or "question" on the claim pages (recorded as
+the outcomes `confirmed`, `disputed`, and `question`, the values
+`tm claim review --outcome` takes); the page's
 script assembles an action file and offers it as a download. Save it and
 apply it; `tm apply` prints one line per item and asks before writing:
 
@@ -425,23 +427,40 @@ the two ways on: keep the version as its fingerprint only first, or
 raise the budget. You can also keep a version before any claim cites it,
 or keep its fingerprint only; a fingerprint-only version stays so (no
 later add upgrades it, and the claims citing it carry
-`evidence not kept`). `F6` and `F7` below are files registered after the
-claims of section 4 (every version those claims cite is already kept,
-and keeping one again is refused): `F6@v1` is kept with its bytes, and
-`F7` as its fingerprint only.
+`evidence not kept`). Every version the claims of section 4 cite is
+already kept, and keeping one again is refused, so the block registers
+two more files first: `F6@v1` is then kept with its bytes, and `F7` as
+its fingerprint only. Both settings take a whole number of MiB, 1 or
+more (`E7002` otherwise); `keep.budget_mib` is unset by default.
 
 ```sh
+printf 'id\tn\nx\t1\n' > extra.tsv
+tm file register extra.tsv --title "Extra table" --description "A table kept with its bytes"
+printf 'notes\n' > notes.txt
+tm file register notes.txt --title "Notes" --description "A file kept as its fingerprint"
 tm file keep F6@v1
 tm file keep F7 --fingerprint-only
 tm settings set keep.budget_mib 4096
+```
+
+A `tm status` line that starts with `flag` names something to act on
+and the next command that clears it; one that starts with `label`
+records a state that stays until the owner changes it (`removable`,
+`restored`, `evidence not kept`, `metadata only`, `retracted`,
+`superseded`).
+
+A file you expect to delete is marked `removable` (its versions then
+carry the `expected-missing` flag while it is gone instead of counting
+as missing); a rename on disk is recorded with `tm file rename`, which
+moves nothing itself, so the block moves the file first; `tm file
+lineage` shows a version's ancestry.
+
+```sh
 tm file removable F3
 mv counts.tsv raw_counts.tsv
 tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
-
-`tm file rename` records a rename you make on disk and moves nothing
-itself, so the block moves the file first.
 
 A version that is not kept is held nowhere outside your working copy: no
 claim cites it yet; the owner kept only its fingerprint; it is a
@@ -488,9 +507,13 @@ tm settings unset view.rows_per_page
 
 Every writing command takes a lock on the record; `tm audit` holds it
 while it re-hashes the files and re-runs the checks. A command that
-finds the lock held waits and says who holds it; `tm lock status` shows
-the holder and `tm lock break` takes over a lock whose heartbeat has
-stopped (and refuses one that still beats):
+finds the lock held waits, printing who holds it and the time until a
+takeover is allowed, for as long as the holder's heartbeat keeps
+changing; once the heartbeat has not changed for `lock.takeover_seconds`
+(300 by default) it takes the lock over and records `lock.taken_over`.
+`tm lock status` shows the holder; `tm lock break` waits one takeover
+period and then takes over a lock whose heartbeat has stopped, and is
+the one command that exits 3 (`E2201`) when the heartbeat still beats:
 
 ```sh
 tm lock status
@@ -504,7 +527,7 @@ tm lock break
 | 0 | Success |
 | 1 | Refused by a catalog error: the code (`E6201`, ...) is printed, and `--json` prints the error object; a value the command line accepted and `tm` refuses is one too (a malformed citation, `E6007`; a setting value outside its form, `E7002`). Also a failure that carries no catalog code (an I/O, index, or engine error): its message is printed, with no code and no error object |
 | 2 | Usage: an argument missing or not of its form, or arguments that do not go together (no code, no error object) |
-| 3 | The lock was not acquired (a live holder) |
+| 3 | `tm lock break` found a live holder (`E2201`); every other command waits for the lock instead |
 | 4 | An integrity failure was found (a fork, corruption, or an audit with integrity findings); a torn tail is not one: `tm audit` truncates it, records it, and reports it under `E2101` with exit 0 |
 
 The error catalog is `docs/errors.md`.

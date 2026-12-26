@@ -135,6 +135,7 @@ impl Head {
     /// `fsync`, rename, `fsync` the directory.
     ///
     /// # Errors
+    /// `E2103` when a symbolic link sits at the temporary's path;
     /// `Error::Io`.
     pub fn write(&self, main: &Path) -> Result<()> {
         self.write_checked(main, None)
@@ -142,12 +143,18 @@ impl Head {
 
     /// [`Head::write`] with the lock re-read of 11.21 step 3: when
     /// `expected_epoch` is given, `main/lock` must exist and carry it, or
-    /// the write stops with `E2102`.
+    /// the write stops with `E2102`. The temporary is `HEAD.tmp.<epoch>`
+    /// then, so a deposed writer that wakes late and the live one never
+    /// share a file; the lock removes every `HEAD.tmp*` when it is taken.
     ///
     /// # Errors
-    /// `E2102` when the lock has changed hands; `Error::Io`.
+    /// `E2102` when the lock has changed hands; `E2103` when a symbolic
+    /// link sits at the temporary's path; `Error::Io`.
     pub fn write_checked(&self, main: &Path, expected_epoch: Option<u64>) -> Result<()> {
-        let tmp = main.join("HEAD.tmp");
+        let tmp = main.join(match expected_epoch {
+            Some(epoch) => format!("HEAD.tmp.{epoch}"),
+            None => "HEAD.tmp".to_owned(),
+        });
         let path = main.join("HEAD");
         write_small_json(&tmp, &self.to_json())?;
         if let Some(epoch) = expected_epoch {

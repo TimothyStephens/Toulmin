@@ -109,7 +109,10 @@ gives the same result on every machine, and the glibc build may differ
 in the last digit (`docs/user/getting-started.md`, Install).
 
 `tm table describe --steps claims/1/steps.json` validates a steps file
-and describes each step in a sentence without reading any table;
+and describes each step in a sentence without reading any table (a
+file that does not validate is reported, not refused: the result says
+`valid: false` with the error's code and field, and the command exits
+0, like every read);
 `tm table preview --steps claims/1/steps.json` runs it and shows every
 step's output without recording anything.
 

@@ -242,9 +242,11 @@ impl Record {
     ///
     /// # Errors
     /// `E2102` when `HEAD` has another epoch, the open segment's length (in
-    /// whichever form exists) is not `HEAD.offset`, or the batch does not
-    /// continue the chain; `E2103` when the segment the writer would roll to
-    /// already exists; `E2008` on a read-only record; `Error::Io`.
+    /// whichever form exists) is not `HEAD.offset`, the batch does not
+    /// continue the chain, or `main/lock` is no longer this writer's file;
+    /// `E2103` when the segment the writer would roll to already exists, or
+    /// a symbolic link sits where `HEAD`'s temporary goes; `E2008` on a
+    /// read-only record; `Error::Io`.
     pub fn append(&self, _cap: &OwnerCap, lock: &Lock, batch: &Batch) -> Result<Head> {
         self.append_locked(lock, batch)
     }
@@ -333,6 +335,7 @@ impl Record {
             epoch: lock.epoch(),
             format: 1,
         };
+        lock.still_held()?;
         new_head.write_checked(&main, Some(lock.epoch()))?;
         Ok(new_head)
     }
