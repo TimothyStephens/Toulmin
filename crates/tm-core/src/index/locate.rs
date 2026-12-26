@@ -71,10 +71,4 @@ impl Locality {
             writable: probes::is_writable(dir),
         }
     }
-
-    /// Acceptable for the index and the stat cache.
-    #[must_use]
-    pub fn suitable(&self) -> bool {
-        !self.network && self.writable
-    }
 }

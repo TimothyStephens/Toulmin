@@ -73,13 +73,17 @@ pub fn tm_data_text(calls: &[Call]) -> String {
     script_json(&list)
 }
 
-/// JSON text safe inside a `<script type="application/json">` element.
+/// JSON text safe inside a `<script type="application/json">` element:
+/// `<`, `>`, `&`, and the separators U+2028 and U+2029 (line ends to a
+/// script parser that predates ES2019) as `\u` escapes.
 #[must_use]
 pub fn script_json(v: &Value) -> String {
     v.to_string()
         .replace('&', "\\u0026")
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// The Markdown sanitizer for owner- and agent-written strings (11.20;
@@ -105,14 +109,18 @@ pub fn markdown(text: &str) -> String {
 /// element (`title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`,
 /// `plaintext`, `noscript`, `style`, `script`), which a test holds them to.
 #[must_use]
-pub fn sanitizer() -> ammonia::Builder<'static> {
-    let mut builder = ammonia::Builder::default();
-    builder
-        .rm_tags(&["img"])
-        .link_rel(Some("noopener noreferrer"))
-        .url_schemes(["http", "https", "mailto"].into_iter().collect())
-        .url_relative(ammonia::UrlRelative::Deny);
-    builder
+pub fn sanitizer() -> &'static ammonia::Builder<'static> {
+    static SANITIZER: std::sync::LazyLock<ammonia::Builder<'static>> =
+        std::sync::LazyLock::new(|| {
+            let mut builder = ammonia::Builder::default();
+            builder
+                .rm_tags(&["img"])
+                .link_rel(Some("noopener noreferrer"))
+                .url_schemes(["http", "https", "mailto"].into_iter().collect())
+                .url_relative(ammonia::UrlRelative::Deny);
+            builder
+        });
+    &SANITIZER
 }
 
 /// [`markdown`] for a string shown inline (a title, a sentence in a table

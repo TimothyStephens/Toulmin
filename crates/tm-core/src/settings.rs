@@ -709,8 +709,16 @@ mod tests {
             s.rehash_settings().trust_ctime,
             "looked for hashing.trust_ctime's default, true"
         );
-        assert_eq!(s.u64_of("keep.budget_mib"), 0, "no default: 0 when unset");
+        // `keep.budget_mib` has no default: the table says so, `get` and
+        // `int` read nothing, and only `u64_of` substitutes 0.
+        assert_eq!(
+            default_value(def("keep.budget_mib").unwrap()),
+            None,
+            "keep.budget_mib's DEFS entry carries no default"
+        );
+        assert_eq!(s.get("keep.budget_mib"), None);
         assert_eq!(s.int("keep.budget_mib"), None);
+        assert_eq!(s.u64_of("keep.budget_mib"), 0, "no default: 0 when unset");
         assert_eq!(s.harness_env_vars(), vec!["AGENTBOX_SESSION", "CLAUDECODE"]);
         assert_eq!(s.manifest_ignore().len(), DEFAULT_IGNORE.len());
         assert_eq!(s.show().as_array().unwrap().len(), DEFS.len());

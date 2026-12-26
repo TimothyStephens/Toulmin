@@ -3605,3 +3605,54 @@ Beside these, `header_names` read the whole file to take its first line (a Low r
 **Not changed, for the owner.** Nested blockquotes in a sentence or span make `tm view`'s Markdown step quadratic (10 000 `>` took 65 s); a cap on block nesting or on sentence length at record time is a design choice. A symbolic link inside a registered directory is hashed as item 28 says (finding 15).
 
 **Checked.** The round-2 chain: clippy, spec-drift, the suites of every changed crate, the conformance cases `conformance/formats/action_file/{exported_at_not_a_time,items_over_the_cap,note_over_the_cap}.json`, the unit tests `a_line_of_unclosed_brackets_scans_in_linear_time` and `digits_past_the_cap_are_refused_on_the_text`.
+
+## 2026-12-26 bloat and performance after the probe campaign: the flags once per export, one query per current verdict, a shared read transaction helper, the sanitizer built once, dead items removed
+
+**What.** The bloat and performance audit of the probe campaign (`reviews/2026-12-26-naive-probe-round-1.md`, "Bloat and performance") ranked ten items by gain per line; these change:
+- `tm view` computes the flags once (`flags::compute`) and hands them to the index page and the flags page as it already did to the report, claim and file pages; the two pages each ran the whole pass again.
+- `current_verdict` is one query (`WHERE ref = ? AND revision = ? ORDER BY rowid DESC LIMIT 1`) instead of reading and parsing every verdict body of the ref (the key maps included) to keep the last one; `claims.list`, `claims.show` and the audit call it once per claim.
+- `Core::read(|tx| …)` runs a closure in a read transaction and rolls it back; the fifteen five-line blocks of that shape use it (the multi-statement read blocks are left as they are).
+- `drifts` looks a ref's current sentence and state up once per ref, not once per span citing it.
+- The ammonia sanitizer `Builder` is built once (`LazyLock`) instead of per sanitized string; its allow lists are static.
+- Removed, nothing in the workspace named them: `audit::html_path_under`, `read::claims::is_claim_added`, `Locality::suitable`, `Core::with_source`, `ops::split`, `Source::plain`, `stat_cache::all`.
+- Also in this change, from the record and security hunts: `hash_file` opens with `O_NONBLOCK` and checks the open descriptor instead of a `stat` before the open (the window in which a FIFO replaced a regular file blocked the hash); `write_small` syncs the directory after its rename (the binding and the project file were durable as bytes but not as names); a `manifest.ignore` pattern is folded to NFC like the entry names it is matched against.
+
+**Why.** Each removes repeated work or a dead item without changing an output; the view export and `claims.list` were quadratic in the number of claims through the flags and the verdict bodies.
+
+**Rejected.** Collapsing the one-variant `Actor` enum: it is 4.4's actor model, the session and viewer variants arrive with gates B and D, and a struct now would be rewritten then. Replacing `tm-cli`'s mirror enums with `value_parser` functions: `value_enum` lists the accepted values in `--help` and in the error for a wrong value for free. Collapsing `Error::Record` and `Error::Claims` into `Error::Format`: the variant names the refusing library in the error's `Display`, and the change touches every `match` on `Error` in `tm-cli`. Sharing `preflight`'s reads with the `rescan` after the commit: `preflight` exists to read the reports before the commit and `rescan` to record them after it; sharing would record pre-commit reads. One idempotence check per folded event instead of the Core's and each library fold's own: 11.17's fold contract makes each library fold idempotent on its own, which the libraries' tests hold them to. The `Sync` payloads (`events` folded) and `ReadIn.journal_lines`/`receipts`: unread today, two integers, named by the design (3.4, section 9); kept. `files_bytes`: a design-table query not yet exposed, for the owner.
+
+**Not changed, for the owner.** `**` in a `manifest.ignore` pattern: item 28 defines `*` as a run without `/` and says nothing of `**`, so `**/*.tmp` matches at one depth only, where a user trained by `.gitignore` expects any depth; defining `**` is a design choice.
+
+**Checked.** `cargo clippy -p tm-core -p tm-fsfacts --lib -D warnings`; the full chain with the round-2 tests (see the round-2 report).
+
+## 2026-12-26 apply path after the informed hunt: a target retracted or superseded since the export is outdated, the report is hashed under the lock, the byte cap follows the item caps, a non-regular action file is refused
+
+**What.** The apply-path hunt of the probe campaign (`.dev/probe/out/apply-hunt.md` while it exists; summarized in `reviews/2026-12-26-naive-probe-round-2.md`) reproduced eight findings; these change:
+- An item whose claim has a `claim.retracted` or `claim.superseded` event after the file's `chain_head` is `E8101` ("was retracted since the export"), at planning and again under the lock. 11.15 refuses "an item whose target changed since `chain_head`"; the reviewer ticked an open claim, and `current_revision`, which the check compared, does not move on a retraction or a supersession. A claim already closed at the export is still reviewable, as the direct command allows any state (a review is a line, not a state).
+- The `claim.reviewed` events are built under the lock, in `tm apply` and in `tm claim review`, so the `report_fingerprint` recorded is the report's when the event is written (5.4 "at review time"); the plan's events serve the listing only. `Item` carries the outcome, the note and the report path for that.
+- The action file's byte cap is derived from the item and note caps (`MAX_ITEMS × (MAX_NOTE_CHARS × 4 + 1024)`, about 16 MiB): the fixed 8 MiB refused a file of 1000 items with 4000-character CJK notes, which both other caps admit and the view writes.
+- The action file is opened through `tm_fsfacts::hash::open_regular` (`O_NONBLOCK`, regular file required), the opener `hash_file` now uses: a FIFO at the path hung `tm apply`.
+- The `E8101` text says "never had the revision … the item names" when the item's revision was never the ref's, instead of "was revised since the export".
+- Section 9's `apply` row lists `E6201` (an item naming a ref the chain does not hold), which the code returned already, and names retraction and supersession as target changes.
+
+**Why.** Each is 11.15 or 5.4 as written. The derived byte cap keeps a bound (the formats caps are the real limits) without contradicting them.
+
+**Rejected.** Printing the claim's state on the plan line instead of refusing: the owner would confirm a review of a closed claim they did not see closed; refusing and asking for a fresh export is 11.15's rule. Making the note cap a byte cap: the view counts characters, and a character cap is what a reviewer can reason about.
+
+**Not changed, for the owner.** `E8104` resolves `chain_head` through the index's `events` table, and every owner operation reads `claims.current_revision` from the index; item 80 and 5.3 say owner operations never trust the index. Resolving through the record (`Record::find_by_id`, a chain scan) is a cost and consistency decision across all owner operations, not apply's alone. Under `--json`, a non-catalog error (`Error::Io`, such as a registered report file that is missing) prints a line on stderr and nothing on stdout; 11.12's object needs a code, and the catalog has none for an I/O failure: a code to add, or a `code: null` object, is the owner's call. Duplicate items in one file, and a file applied twice, each record every item as a new review event; no design rule asks for idempotence.
+
+**Checked.** The round-2 chain (see the round-2 report).
+
+## 2026-12-26 steps table names and header quotes after the SQL and index hunt: names the engine folds together are refused, a quote inside a header field is the character
+
+**What.** The informed hunt over SQL quoting and the index fold (`.dev/probe/out/sql-index-hunt.md` while it exists; `reviews/2026-12-26-naive-probe-round-2.md`) reproduced two defects in the Rust side:
+- `tm-checker` refuses a `tables` object whose names differ only in ASCII case (`E6002` at `/tables/<second name>`) before any statement runs, and the join's "already registered" check compares names as the engine does. DuckDB folds ASCII case in identifiers, quoted or not, so `CREATE OR REPLACE TABLE "input.L"` replaced `"input.l"`; a later join read the wrong table (a recorded wrong verdict) or indexed the Rust-side table with the other table's row numbers (a panic).
+- `tm-files`' header splitter treats a `"` inside an unquoted field as the character: `a"b` in a header entered quoted mode for the rest of the line, so no later column could be named in a spec, while DuckDB reads the data rows and the reference checker reads the header (`csv.reader`) literally.
+
+**Why.** Both are the Rust side disagreeing with the engine it records SQL for and with the reference checker; the header fix converges the two implementations, the name refusal is stricter than the reference (D41) and closes a panic and a wrong-verdict path.
+
+**Rejected.** Registering the engine tables by position (`t0`, `t1`) so that any names work: it changes the recorded SQL of every claim (`"input.<name>"` is what the SQL header comments and the spec's reproduction rule name) and the reference's SQL with it; a ruling, not a fix. Refusing the pair in the reference too: `reference/` changes only by ruling (D41 asks for one).
+
+**Not changed, for the owner.** A delimiter equal to `"` or a line break (both parse spec checks accept one character); a backtick in a derived column name; a non-NFC column name in a steps file; zero spans reported after the index is lost until a scan (3.4); the full takeover wait after a writer dies on the same host (OQ2).
+
+**Checked.** `cargo clippy -p tm-files -p tm-checker --all-targets -D warnings`; the test `tables_whose_names_differ_only_in_case_are_refused` and the header splitter's new case; the full chain (round-2 report).

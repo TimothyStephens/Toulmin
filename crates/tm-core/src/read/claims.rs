@@ -5,7 +5,6 @@
 use serde_json::{Value, json};
 use tm_claims::claim::{Content, Kind, State};
 use tm_formats::citation::Citation;
-use tm_formats::events::{EventType, KnownEvent};
 use tm_formats::id::{ClaimRef, FileHandle, ReportHandle, VersionHandle};
 use tm_formats::typed_value::TypedValue;
 use tm_index::{IndexTx, Param, Row};
@@ -161,30 +160,34 @@ pub struct VerdictRow {
 /// `Error::Index`.
 pub fn verdicts_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<VerdictRow>> {
     let rows = tx.query_rows(
-        "SELECT event_id, revision, against, evidence_outcome, assertion_outcome, body, at FROM verdicts WHERE ref = ? ORDER BY rowid",
+        &format!("SELECT {VERDICT_COLUMNS} FROM verdicts WHERE ref = ? ORDER BY rowid"),
         &[Param::from(claim_ref.to_string())],
     )?;
-    Ok(rows
-        .iter()
-        .map(|r| VerdictRow {
-            event_id: r.text(0).unwrap_or_default().to_owned(),
-            revision: r.text(1).unwrap_or_default().to_owned(),
-            against: serde_json::from_str::<Value>(r.text(2).unwrap_or("[]"))
-                .ok()
-                .and_then(|v| {
-                    v.as_array().map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_owned))
-                            .collect()
-                    })
+    Ok(rows.iter().map(verdict_row).collect())
+}
+
+const VERDICT_COLUMNS: &str =
+    "event_id, revision, against, evidence_outcome, assertion_outcome, body, at";
+
+fn verdict_row(r: &Row) -> VerdictRow {
+    VerdictRow {
+        event_id: r.text(0).unwrap_or_default().to_owned(),
+        revision: r.text(1).unwrap_or_default().to_owned(),
+        against: serde_json::from_str::<Value>(r.text(2).unwrap_or("[]"))
+            .ok()
+            .and_then(|v| {
+                v.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
                 })
-                .unwrap_or_default(),
-            evidence_outcome: r.text(3).unwrap_or_default().to_owned(),
-            assertion_outcome: r.text(4).map(str::to_owned),
-            body: serde_json::from_str(r.text(5).unwrap_or("null")).unwrap_or(Value::Null),
-            at: r.text(6).unwrap_or_default().to_owned(),
-        })
-        .collect())
+            })
+            .unwrap_or_default(),
+        evidence_outcome: r.text(3).unwrap_or_default().to_owned(),
+        assertion_outcome: r.text(4).map(str::to_owned),
+        body: serde_json::from_str(r.text(5).unwrap_or("null")).unwrap_or(Value::Null),
+        at: r.text(6).unwrap_or_default().to_owned(),
+    }
 }
 
 /// The latest verdict of a ref's current revision, if any.
@@ -192,9 +195,16 @@ pub fn verdicts_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<Verd
 /// # Errors
 /// `Error::Index`.
 pub fn current_verdict(tx: &mut IndexTx<'_>, row: &ClaimRow) -> Result<Option<VerdictRow>> {
-    Ok(verdicts_of(tx, row.claim_ref)?
-        .into_iter()
-        .rfind(|v| v.revision == row.current_revision))
+    let rows = tx.query_rows(
+        &format!(
+            "SELECT {VERDICT_COLUMNS} FROM verdicts WHERE ref = ? AND revision = ? ORDER BY rowid DESC LIMIT 1"
+        ),
+        &[
+            Param::from(row.claim_ref.to_string()),
+            Param::from(row.current_revision.as_str()),
+        ],
+    )?;
+    Ok(rows.first().map(verdict_row))
 }
 
 /// A review (`reviews` row).
@@ -824,12 +834,6 @@ pub fn claims_evidence(
         "error": run.verdict.error.as_ref().map(|e| json!({"code": e.code.as_str(), "field": e.field, "message": e.message})),
         "limit": limit,
     }))
-}
-
-/// A `claim.added` body's type, for callers that check what they read.
-#[must_use]
-pub fn is_claim_added(k: &KnownEvent) -> bool {
-    k.ty() == EventType::ClaimAdded
 }
 
 /// The reason shown beside an assertion check recorded `not_checkable`

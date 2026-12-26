@@ -359,7 +359,11 @@ Tick "confirm", "dispute", or "question" on the claim pages (recorded as
 the outcomes `confirmed`, `disputed`, and `question`, the values
 `tm claim review --outcome` takes); the page's
 script assembles an action file and offers it as a download. Save it and
-apply it; `tm apply` prints one line per item and asks before writing:
+apply it; `tm apply` prints one line per item, with its outcome and the
+start of its note, and asks before writing. A file with more than 1000
+items or a note over 4000 characters is refused (`E8103`), as is one longer
+than those caps allow (about 16 MiB). A claim retracted or superseded since
+the export, like one revised since, is refused (`E8101`): export again.
 
 ```sh
 tm apply review/actions.json

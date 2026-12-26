@@ -319,6 +319,9 @@ impl Excludes {
     pub fn parse(patterns: &[String]) -> Result<Excludes, Error> {
         let mut out = Vec::with_capacity(patterns.len());
         for p in patterns {
+            // Entry names are NFC, so a pattern typed in another form
+            // matches the same names.
+            let p = &nfc(p);
             let bad = |why: &str| {
                 Error::io(
                     p.as_str(),

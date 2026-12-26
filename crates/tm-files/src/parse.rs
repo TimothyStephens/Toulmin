@@ -212,7 +212,9 @@ fn sql_str(s: &str) -> String {
     out
 }
 
-/// Split one header line into RFC 4180 fields.
+/// Split one header line into RFC 4180 fields. A `"` opens a quoted field
+/// only at the field's start; inside an unquoted field it is the
+/// character, as `DuckDB` and the reference checker read it.
 fn split_fields(line: &str, delim: char) -> Vec<String> {
     let mut fields = Vec::new();
     let mut cur = String::new();
@@ -230,7 +232,7 @@ fn split_fields(line: &str, delim: char) -> Vec<String> {
             } else {
                 cur.push(c);
             }
-        } else if c == '"' {
+        } else if c == '"' && cur.is_empty() {
             quoted = true;
         } else if c == delim {
             fields.push(std::mem::take(&mut cur));
@@ -951,6 +953,11 @@ mod tests {
             ["x,y", "q\"r", ""]
         );
         assert_eq!(split_fields("a\tb", '\t'), ["a", "b"]);
+        assert_eq!(
+            split_fields("id\ta\"b\tc", '\t'),
+            ["id", "a\"b", "c"],
+            "a quote inside a field is the character"
+        );
         assert_eq!(sql_str("it's\t"), "E'it\\'s\\t'");
         assert_eq!(fraction_len("1.250"), 3);
         assert_eq!(fraction_len("12"), 0);

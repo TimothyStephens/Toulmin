@@ -16,13 +16,18 @@
 
 mod common;
 
+mod apply_outdated_target;
+mod apply_refused_untouched;
 mod audit_idempotent;
 mod audit_tampering;
+mod bytes_unavailable_reason;
 mod claim_pages;
 mod correct_claim;
+mod heartbeat_lapse;
 mod holds_scan;
 mod human_writer;
 mod index_rebuild_budget;
+mod rebuilt_index_equals_synced;
 mod register_and_claim;
 mod static_view_apply;
 mod static_view_parity;

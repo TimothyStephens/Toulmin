@@ -165,9 +165,15 @@ fn every_tm_data_entry_equals_the_read_interface_result() {
             compared += 1;
         }
     }
-    assert!(
-        compared >= 60,
-        "looked for every page's calls; compared only {compared}"
+    // Six calls on the index, two on the report page, one each on the flags
+    // and audit pages, two per file page (files.show and the one version's
+    // claims.list), and per claim page claims.show, claims.evidence,
+    // claims.citing_rows, claims.history, a files.show per file its verdict
+    // is against, and a files.lineage per cited version: the fixture's
+    // eleven citations (C4 cites two files, the rest one) give 82.
+    assert_eq!(
+        compared, 82,
+        "looked for every page's calls, 82 over the fixture; compared {compared}"
     );
     // 11.20 (M1): a claim page records a files.show call per file its
     // verdict's against names; C4 cites F1@v1 and F3@v1.

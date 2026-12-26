@@ -78,17 +78,6 @@ impl Source {
         }
     }
 
-    /// A source for a command with no terminal and no harness (tests).
-    #[must_use]
-    pub fn plain(source: SourceKind) -> Source {
-        Source {
-            source,
-            tty: false,
-            harness_env: false,
-            harness_name: None,
-        }
-    }
-
     /// The 11.2 `src` object.
     #[must_use]
     pub fn envelope_source(&self) -> envelope::Source {

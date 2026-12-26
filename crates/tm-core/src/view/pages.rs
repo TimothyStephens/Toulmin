@@ -16,7 +16,7 @@ use tm_formats::id::{ClaimRef, FileHandle, ReportHandle, VersionHandle};
 use crate::ops::Core;
 use crate::read::claims::{self, ListFilter as ClaimFilter};
 use crate::read::files::{self, ListFilter as FileFilter};
-use crate::read::{Flag, audit, flags, reports, settings};
+use crate::read::{Flag, audit, reports, settings};
 use crate::view::actions::Export;
 use crate::view::{
     Call, Page, TableStyle, checks_html, document, markdown, markdown_inline, outcome_html,
@@ -948,7 +948,12 @@ fn verdict_view(v: &Value, unavailable: Option<&str>) -> VerdictView {
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Result<Page> {
+pub fn index(
+    core: &mut Core,
+    export: &Export,
+    in_export: InExport<'_>,
+    all_flags: &[Flag],
+) -> Result<Page> {
     let mut calls = Vec::new();
     let file_filter = FileFilter::default();
     let files_json = files::files_list(core, &file_filter)?;
@@ -970,12 +975,7 @@ pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Resul
         params: json!({}),
         result: Ok(reports_json.clone()),
     });
-    let flags_json = Value::Array(
-        flags::flags_list(core, None, None)?
-            .iter()
-            .map(Flag::to_json)
-            .collect(),
-    );
+    let flags_json = Value::Array(all_flags.iter().map(Flag::to_json).collect());
     calls.push(Call {
         query: "flags.list",
         params: json!({"name": null, "subject": null}),
@@ -1702,13 +1702,8 @@ pub fn file(core: &mut Core, file: FileHandle, all_flags: &[Flag]) -> Result<Pag
 ///
 /// # Errors
 /// The read interface's; `Error::Render`.
-pub fn flags_page(core: &mut Core) -> Result<Page> {
-    let flags_json = Value::Array(
-        flags::flags_list(core, None, None)?
-            .iter()
-            .map(Flag::to_json)
-            .collect(),
-    );
+pub fn flags_page(all_flags: &[Flag]) -> Result<Page> {
+    let flags_json = Value::Array(all_flags.iter().map(Flag::to_json).collect());
     let calls = vec![Call {
         query: "flags.list",
         params: json!({"name": null, "subject": null}),

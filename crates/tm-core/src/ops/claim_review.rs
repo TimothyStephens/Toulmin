@@ -36,20 +36,8 @@ pub fn review(
         tx.rollback()?;
         (row, path)
     };
-    let fp = match report_path {
-        Some(p) => report_fingerprint(core, &p)?,
-        None => tm_fsfacts::hash::fingerprint_of(b""),
-    };
     let revision = EventId::parse(&row.current_revision)
         .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
-    let ev = Review {
-        claim_ref,
-        revision,
-        outcome,
-        note,
-        report_fingerprint: fp,
-    }
-    .event(Some(row.state))?;
     let mut locked = core.lock(cap)?;
     // The review names the revision read above; another command may have
     // revised the claim since.
@@ -61,6 +49,20 @@ pub fn review(
             &now.current_revision,
         ));
     }
+    // The report is hashed under the lock: the fingerprint recorded is the
+    // report's at review time (5.4).
+    let fp = match report_path {
+        Some(p) => report_fingerprint(locked.core, &p)?,
+        None => tm_fsfacts::hash::fingerprint_of(b""),
+    };
+    let ev = Review {
+        claim_ref,
+        revision,
+        outcome,
+        note,
+        report_fingerprint: fp,
+    }
+    .event(Some(now.state))?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok(committed.own()[0].clone())

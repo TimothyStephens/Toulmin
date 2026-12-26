@@ -315,12 +315,7 @@ pub fn validate(core: &mut Core, content: &Content) -> Result<()> {
                 if let std::collections::btree_map::Entry::Vacant(slot) =
                     keys_present.entry(version.to_string())
                 {
-                    let (file, row) = {
-                        let mut tx = core.tx()?;
-                        let r = super::citable(&mut tx, version)?;
-                        tx.rollback()?;
-                        r
-                    };
+                    let (file, row) = core.read(|tx| super::citable(tx, version))?;
                     // The keys are validated against the pinned table, which
                     // exists only while the pinned bytes do (item 48): E3203
                     // otherwise, whatever the parse cache holds.
@@ -420,12 +415,7 @@ fn chain_last_owner_ref(core: &Core) -> Result<Option<ClaimRef>> {
 pub fn allocate(locked: &mut Locked<'_>) -> Result<ClaimRef> {
     let chain_last = chain_last_owner_ref(locked.core)?;
     for attempt in 0..2 {
-        let highest = {
-            let mut tx = locked.core.tx()?;
-            let h = refs::highest_owner_ref(&mut tx)?;
-            tx.rollback()?;
-            h
-        };
+        let highest = locked.core.read(|tx| Ok(refs::highest_owner_ref(tx)?))?;
         match refs::allocate(highest, chain_last) {
             Ok(r) => return Ok(r),
             Err(m) if attempt == 0 => {

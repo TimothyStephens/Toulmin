@@ -40,12 +40,7 @@ pub fn hash(
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let identity = row.identity.clone();
     let mut locked = core.lock(cap)?;
-    let latest = {
-        let mut tx = locked.core.tx()?;
-        let l = latest_version(&mut tx, identity.file)?;
-        tx.rollback()?;
-        l
-    };
+    let latest = locked.core.read(|tx| latest_version(tx, identity.file))?;
     let mut state = identity.state();
     state.latest = latest.as_ref().map(super::VersionRow::kept);
     state.apply(Action::Hash { again })?;

@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 use tm_claims::claim::{Content, Kind};
@@ -484,12 +484,7 @@ fn rehash_files(
     at: &str,
     counts: &mut Counts,
 ) -> Result<Vec<Value>> {
-    let rows = {
-        let mut tx = locked.core.tx()?;
-        let r = files(&mut tx)?;
-        tx.rollback()?;
-        r
-    };
+    let rows = locked.core.read(files)?;
     let mut files_json = Vec::new();
     for f in &rows {
         let (latest, entry) = {
@@ -585,20 +580,10 @@ struct Rerun {
 /// the chain. A `claim.checked` whose `revision` is not the row's current
 /// revision is `E2103`: the index names a verdict of another revision.
 fn rerun_candidates(locked: &mut Locked<'_>) -> Result<Vec<Rerun>> {
-    let claims = {
-        let mut tx = locked.core.tx()?;
-        let c = claim_rows(&mut tx)?;
-        tx.rollback()?;
-        c
-    };
+    let claims = locked.core.read(claim_rows)?;
     let mut out = Vec::new();
     for row in claims {
-        let stored = {
-            let mut tx = locked.core.tx()?;
-            let v = current_verdict(&mut tx, &row)?;
-            tx.rollback()?;
-            v
-        };
+        let stored = locked.core.read(|tx| current_verdict(tx, &row))?;
         let Some(stored) = stored else {
             continue;
         };
@@ -930,12 +915,6 @@ pub fn relative_html_path(report_hash: &str) -> String {
         "audit/{}.html",
         report_hash.strip_prefix("sha256:").unwrap_or(report_hash)
     )
-}
-
-/// A path under `DIR/audit/` for a hash (the view's link target).
-#[must_use]
-pub fn html_path_under(dir: &Path, report_hash: &str) -> PathBuf {
-    dir.join(relative_html_path(report_hash))
 }
 
 #[cfg(test)]

@@ -186,13 +186,6 @@ impl Core {
         })
     }
 
-    /// Use a detected source other than the process's (tests, `tm apply`).
-    #[must_use]
-    pub fn with_source(mut self, source: Source) -> Core {
-        self.source = source;
-        self
-    }
-
     /// The record.
     #[must_use]
     pub fn record(&self) -> &Record {
@@ -205,6 +198,17 @@ impl Core {
     /// `Error::Index`.
     pub fn tx(&mut self) -> Result<IndexTx<'_>> {
         Ok(self.index.begin()?)
+    }
+
+    /// Run `f` in a read transaction over the index, rolled back after it.
+    ///
+    /// # Errors
+    /// `Error::Index`; `f`'s.
+    pub fn read<T>(&mut self, f: impl FnOnce(&mut IndexTx<'_>) -> Result<T>) -> Result<T> {
+        let mut tx = self.index.begin()?;
+        let out = f(&mut tx)?;
+        tx.rollback()?;
+        Ok(out)
     }
 
     /// Re-read the settings after a `settings.changed` was folded, or after
@@ -293,19 +297,6 @@ impl Env<'_> {
         let _ = std::fs::create_dir_all(&dir);
         self.settings.engine_settings(&dir)
     }
-}
-
-/// Split a command into its environment and its index, so a transaction
-/// over the index and the byte helpers can be used together.
-#[must_use]
-pub fn split(core: &mut Core) -> (Env<'_>, &mut Index) {
-    (
-        Env {
-            project: &core.project,
-            settings: &core.settings,
-        },
-        &mut core.index,
-    )
 }
 
 /// A command holding the lock.

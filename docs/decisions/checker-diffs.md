@@ -398,3 +398,7 @@ Found by the reviewer of the D34/D30/D14 changes while walking `ParseSpec::from_
 ### D40. The NFC fold of the header lives in `tm-files` (`header_names`), not in `check_header`; Python's `check_header` folds
 
 - Equal in the product (every parse goes through `header_names`); a `parse_spec` conformance case with a decomposed `header` list would pass Python and fail the Rust harness, which calls `check_header` directly. No such case exists.
+
+### D41. `tables` names that differ only in ASCII case: Rust `E6002`, Python accepts both
+
+- DuckDB folds ASCII case in identifiers, quoted or not, so `{"l": ..., "L": ...}` registered one engine table over the other; a later join read the wrong table, recorded a wrong verdict, or indexed past the Rust-side table (a panic). Rust refuses the pair at `/tables/<second name>` before any statement runs (informed hunt of 2026-12-26). Python keys its tables in a dict and runs both; the spec (checker.md "tables is a non-empty object from table name to version handle") does not restrict names. For a ruling: refuse in the reference too (one `E6002` case), or rename the engine tables by position (`t0`, `t1`), which changes the recorded SQL of every claim.

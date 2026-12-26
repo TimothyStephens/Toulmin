@@ -213,12 +213,7 @@ pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Res
     let mut locked = core.lock(cap)?;
     let read_in = locked.read_in.clone();
     let context = if hash { Context::Run } else { Context::Scan };
-    let rows = {
-        let mut tx = locked.core.tx()?;
-        let r = files(&mut tx)?;
-        tx.rollback()?;
-        r
-    };
+    let rows = locked.core.read(files)?;
     let marker = Marker::touch(&locked.core.project.repo_root)?;
     let mut scan = Scan::default();
     let mut events = Vec::new();
@@ -227,12 +222,7 @@ pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Res
         if f.identity.level != tm_files::Level::Registered {
             continue;
         }
-        let latest = {
-            let mut tx = locked.core.tx()?;
-            let l = latest_version(&mut tx, f.identity.file)?;
-            tx.rollback()?;
-            l
-        };
+        let latest = locked.core.read(|tx| latest_version(tx, f.identity.file))?;
         let Some(latest) = latest else {
             continue;
         };

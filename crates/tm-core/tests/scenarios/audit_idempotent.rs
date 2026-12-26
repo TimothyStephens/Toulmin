@@ -114,6 +114,8 @@ fn two_audits_after_the_adds_are_clean_and_the_kept_objects_are_re_hashed() {
 fn two_audits_on_an_untouched_project_differ_only_in_at() {
     let mut fx = Fx::with_claims();
     let first = audit::audit(&mut fx.core, &fx.cap, &Args::default()).expect("first audit");
+    // `at` has whole seconds (11.2) and the Core takes no clock of the
+    // caller's, so a later `at` needs a later second.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let mut core = Core::open_unsynced(&fx.repo, Dirs::under(fx.tmp.path()), SourceKind::Cli)
         .expect("a second open of the project");

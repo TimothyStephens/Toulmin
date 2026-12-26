@@ -495,16 +495,19 @@ fn forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result() {
         let rows = tx
             .query_rows("SELECT body FROM verdicts WHERE ref = 'C1'", &[])
             .unwrap();
+        // The rows come in no stated order: the one to forge is found by
+        // its content.
         let body = rows
             .iter()
             .filter_map(|r| r.text(0))
-            .next_back()
-            .unwrap()
+            .find(|b| b.contains("\"outcome\":\"holds\""))
+            .unwrap_or_else(|| {
+                panic!(
+                    "looked for C1's stored evidence outcome holds in an index row; got {} rows",
+                    rows.len()
+                )
+            })
             .to_owned();
-        assert!(
-            body.contains("\"outcome\":\"holds\""),
-            "looked for C1's stored evidence outcome holds in the index row; got {body}"
-        );
         let forged_body = body.replacen("\"outcome\":\"holds\"", "\"outcome\":\"fails\"", 1);
         let n = tx
             .execute(
@@ -523,11 +526,12 @@ fn forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result() {
             )
             .unwrap();
         tx.commit().unwrap();
-        (n, m)
+        (n, m, rows.len())
     };
-    assert!(
-        forged.0 >= 1 && forged.1 >= 1,
-        "looked for C1's verdicts rows and C2's claim_revisions row forged; got {forged:?}"
+    assert_eq!(
+        (forged.0, forged.1),
+        (forged.2, 1),
+        "every verdicts row of C1 and C2's one claim_revisions row forged; got (verdicts updated, revisions updated, verdicts rows) {forged:?}"
     );
     let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert!(
@@ -637,9 +641,9 @@ fn forged_latest_fingerprint_changes_no_audit_result() {
     let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
         panic!("looked for the audit to complete on a sound chain with no claims; got {e}")
     });
-    assert!(
-        report.counts.files_rehashed >= 1,
-        "looked for de.tsv among the files re-hashed; got {:?}",
+    assert_eq!(
+        report.counts.files_rehashed, 5,
+        "every registered file on disk is re-hashed, the fixture's five; got {:?}",
         report.counts
     );
     no_change(&report, &real, "re-hash, no claims");

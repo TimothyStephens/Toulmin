@@ -295,12 +295,7 @@ pub fn plan_cited_keeps(
     let mut large: Vec<(VersionHandle, u64)> = Vec::new();
     let mut threshold = 0u64;
     for handle in cited {
-        let (file, row) = {
-            let mut tx = core.tx()?;
-            let r = super::citable(&mut tx, handle)?;
-            tx.rollback()?;
-            r
-        };
+        let (file, row) = core.read(|tx| super::citable(tx, handle))?;
         if row.kept() != tm_files::Kept::No {
             continue;
         }
@@ -355,12 +350,9 @@ pub fn keep_planned(
 ) -> Result<Vec<(VersionHandle, u64, KnownEvent)>> {
     let mut out = Vec::with_capacity(planned.len());
     for k in planned {
-        let now = {
-            let mut tx = locked.core.tx()?;
-            let r = version_by_handle(&mut tx, &k.row.handle)?;
-            tx.rollback()?;
-            r
-        };
+        let now = locked
+            .core
+            .read(|tx| version_by_handle(tx, &k.row.handle))?;
         if now.is_none_or(|r| r.kept() != tm_files::Kept::No) {
             continue;
         }

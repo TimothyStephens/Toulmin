@@ -217,6 +217,9 @@ pub fn run(req: &Request<'_>) -> RunResult {
         }
         Err(e) => return failed(ctx, versions, e, None),
     }
+    if let Err(e) = distinct_to_the_engine(req.tables.keys()) {
+        return failed(ctx, versions, e, None);
+    }
     let schemas: BTreeMap<String, TableSchema> = req
         .tables
         .iter()
@@ -240,6 +243,26 @@ pub fn run(req: &Request<'_>) -> RunResult {
         Err(e) => return failed(ctx, versions, e, None),
     };
     finish(ctx, versions, &v.assertion, &final_table)
+}
+
+/// `DuckDB` folds ASCII case in identifiers, quoted or not, so two
+/// `tables` names that differ only in case would share one engine table and
+/// a join would read the wrong one: refused as `E6002` at the second name.
+fn distinct_to_the_engine<'a>(names: impl Iterator<Item = &'a String>) -> Result<(), Error> {
+    let mut seen: Vec<&String> = Vec::new();
+    for name in names {
+        if let Some(other) = seen.iter().find(|s| s.eq_ignore_ascii_case(name)) {
+            return Err(Error::at(
+                Code::E6002,
+                ptr("/tables", name),
+                format!(
+                    "table names {other:?} and {name:?} differ only in letter case, which the engine does not tell apart"
+                ),
+            ));
+        }
+        seen.push(name);
+    }
+    Ok(())
 }
 
 fn failed(
@@ -471,7 +494,11 @@ fn apply(ctx: &mut Ctx<'_>, i: usize, op: &Op, at: &str, cur: &Table) -> Result<
             let st = translate::statement(op, &input, cur, Some((&rname, &rt)))
                 .ok_or_else(|| Error::new(Code::E5001, "no statement for join"))?;
             ctx.register(&input, cur, &st.extras())?;
-            if !ctx.registered.contains(&rname) {
+            if !ctx
+                .registered
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&rname))
+            {
                 ctx.register(&rname, &rt, &crate::table::Extras::default())?;
             }
             let b = ctx.query(&st.sql)?;

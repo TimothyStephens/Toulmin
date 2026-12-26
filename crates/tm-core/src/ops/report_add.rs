@@ -65,12 +65,7 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
     let (handle, registered) = if let Some(r) = existing {
         (r.report, false)
     } else {
-        let h = {
-            let mut tx = locked.core.tx()?;
-            let h = next_report_handle(&mut tx)?;
-            tx.rollback()?;
-            h
-        };
+        let h = locked.core.read(next_report_handle)?;
         let ev = KnownEvent::new(
             EventType::ReportRegistered,
             &json!({"report": h.to_string(), "path": rel}),
@@ -121,7 +116,18 @@ mod tests {
         assert_eq!(code_of(&e), Some(Code::E6601), "{e}");
         fx.write("report.md", "# Report\n");
         let added = add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
-        assert!(added.registered);
+        assert!(
+            added.registered,
+            "a first add registers the path; {added:?}"
+        );
+        // The same path added again writes nothing and returns the handle it
+        // has, with `registered` false.
+        let again = add(&mut fx.core, &fx.cap, Path::new("report.md")).unwrap();
+        assert_eq!(
+            (again.registered, &again.report, again.path.as_str()),
+            (false, &added.report, "report.md"),
+            "a second add of a registered path returns its handle unregistered; first {added:?}, second {again:?}"
+        );
         assert!(is_markdown("a/b.MD") && is_markdown("x.markdown") && !is_markdown("x.md.txt"));
     }
 }

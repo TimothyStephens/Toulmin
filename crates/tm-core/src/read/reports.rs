@@ -14,12 +14,7 @@ use crate::{Code, Error, Result};
 /// # Errors
 /// `Error::Index`.
 pub fn reports_list(core: &mut Core) -> Result<Value> {
-    let rows = {
-        let mut tx = core.tx()?;
-        let r = reports(&mut tx)?;
-        tx.rollback()?;
-        r
-    };
+    let rows = core.read(reports)?;
     let all = drifts(core, None)?;
     Ok(list(rows.iter().map(|r| {
         let mine: Vec<_> = all.iter().filter(|d| d.span.report == r.report).collect();

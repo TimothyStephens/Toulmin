@@ -49,18 +49,6 @@ fn entry(r: &Row) -> Entry {
     }
 }
 
-/// Every row.
-///
-/// # Errors
-/// `Error::Index`.
-pub fn all(tx: &mut IndexTx<'_>) -> Result<Vec<Entry>> {
-    let rows = tx.query_rows(
-        "SELECT path, snapshot, fingerprint, confirmed_at FROM stat_cache ORDER BY path",
-        &[],
-    )?;
-    Ok(rows.iter().map(entry).collect())
-}
-
 /// Write a row: the snapshot found (or `None` for an absent path) and the
 /// fingerprint it was confirmed against.
 ///

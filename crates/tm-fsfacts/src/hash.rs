@@ -2,8 +2,8 @@
 //! several files, a bandwidth cap, and timing (item 27; D19).
 
 use std::fmt::Write as _;
-use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -142,19 +142,31 @@ fn hash_file_with(
     throttle: Option<&Throttle>,
     buf: &mut [u8],
 ) -> Result<Hashed, Error> {
-    // A FIFO would block the open until a writer comes, and a device or a
-    // socket has no bytes to hash: refused before the open. A FIFO put in
-    // place between this stat and the open would still block; that needs
-    // a writer racing a scan of its own project, which this does not guard.
-    let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
-    if !md.is_file() {
-        return Err(Error::io(
-            path,
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"),
+    let file = open_regular(path).map_err(|e| Error::io(path, e))?;
+    hash_reader_with(file, path, throttle, buf)
+}
+
+/// Open `path` for reading and require a regular file (a symbolic link to
+/// one is followed). The open does not block, so a FIFO at the path is
+/// refused instead of holding the open until a writer comes; a device or a
+/// socket has no bytes to read. `O_NONBLOCK` has no effect on the reads of
+/// a regular file.
+///
+/// # Errors
+/// The open's; `InvalidInput` ("not a regular file") for anything else.
+pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    let nonblock = i32::try_from(rustix::fs::OFlags::NONBLOCK.bits()).unwrap_or(0);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblock)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
         ));
     }
-    let file = File::open(path).map_err(|e| Error::io(path, e))?;
-    hash_reader_with(file, path, throttle, buf)
+    Ok(file)
 }
 
 /// Hash one file.

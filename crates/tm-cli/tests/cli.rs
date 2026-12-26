@@ -331,6 +331,14 @@ fn shared() -> &'static Project {
     SHARED.get_or_init(Project::fixture)
 }
 
+/// True when the tests run as root, whom directory modes do not stop: the
+/// process's uid, read from `/proc/self` (false where there is no procfs,
+/// so the modes are then required to hold).
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
+}
+
 /// A page's `tm-data` block.
 /// The page with its HTML character references decoded, so a test looks for
 /// text rather than for the template engine's spelling of an escape.
@@ -436,21 +444,29 @@ fn init_creates_the_record_and_refuses_a_second_init_and_a_non_repository() {
         "E2002"
     );
 
-    // A config directory that cannot be written: the binding fails, E2006
-    // (skipped as root, who can write anywhere).
+    // A config directory that cannot be written: the binding fails, E2006.
+    // Root alone is exempt, since no directory mode stops it; for anyone
+    // else the mode must hold.
+    if running_as_root() {
+        eprintln!(
+            "skipped: running as root, whom no directory mode keeps out of the config directory"
+        );
+        return;
+    }
     let unwritable = Project::empty();
     let config = unwritable.tmp.path().join("config");
     let mut perms = std::fs::metadata(&config).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o500);
     std::fs::set_permissions(&config, perms).unwrap();
-    let probe = std::fs::write(config.join("probe"), "x").is_err();
-    if probe {
-        let rec = unwritable.tmp.path().join("record");
-        assert_eq!(
-            unwritable.code(&["init", "--record", rec.to_str().unwrap()]),
-            "E2006"
-        );
-    }
+    assert!(
+        std::fs::write(config.join("probe"), "x").is_err(),
+        "mode 0500 keeps this user from writing in the config directory"
+    );
+    let rec = unwritable.tmp.path().join("record");
+    assert_eq!(
+        unwritable.code(&["init", "--record", rec.to_str().unwrap()]),
+        "E2006"
+    );
     let mut perms = std::fs::metadata(&config).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
     std::fs::set_permissions(&config, perms).unwrap();
@@ -3502,6 +3518,151 @@ fn table_spec_by_handle_takes_the_format_from_the_files_path() {
     );
 }
 
+/// Three bodies and names a text table may have, at `tm table spec` and
+/// `tm status`. A Latin-1 body (`0xE9` in a cell) is bytes not of the
+/// spec's format: `E3102` naming the table at `tm table spec` (item 47;
+/// `E3104` is a spec whose `encoding` is not `utf-8`, which the command
+/// never drafts), and the registered version `tm status` finds unchanged.
+/// A header with no rows parses as a spec of zero rows, a `dec` column's
+/// scale the draft's 0, recorded and read back. A path that is not UTF-8
+/// is `E3003` where the Core first sees it: at registration
+/// (`project.relative`), and for an entry of a registered directory at the
+/// status scan that hashes it (`Manifest::build`); `tm table spec` takes
+/// its `PATH` as text, so such an argument is a usage error before the
+/// Core sees it (exit 2, the encoding named).
+#[test]
+fn table_spec_and_status_over_a_latin1_body_an_empty_body_and_a_non_utf8_path() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let p = Project::initialized();
+    std::fs::write(p.repo.join("latin1.tsv"), b"gene_id\tname\nG01\tcaf\xE9\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "latin1.tsv",
+        "--title",
+        "Latin-1",
+        "--description",
+        "A cell in Latin-1",
+    ]);
+    assert_eq!(r["file"], "F1", "{r}");
+    let (exit, obj) = p.refused(&[
+        "table",
+        "spec",
+        "latin1.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,name:str",
+    ]);
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3102")), "{obj}");
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("cannot read the text table")),
+        "the table-level message names the condition; got {obj}"
+    );
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!([]),
+        "the Latin-1 file is the version registered, unchanged; got {v}"
+    );
+
+    std::fs::write(p.repo.join("empty.tsv"), "gene_id\tvalue\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "empty.tsv",
+        "--title",
+        "Empty",
+        "--description",
+        "A header and no rows",
+    ]);
+    assert_eq!(r["file"], "F2", "{r}");
+    let v = p.json(&[
+        "table",
+        "spec",
+        "empty.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,value:dec",
+    ]);
+    assert_eq!(
+        (&v["rows"], &v["spec"]["columns"][1]["scale"]),
+        (&json!(0), &json!(0)),
+        "a header with no rows is a spec of zero rows at the draft's scale; got {v}"
+    );
+    let shown = p.json(&["file", "show", "F2"]);
+    assert_eq!(
+        shown["parse_spec"]["spec"]["key"],
+        json!(["gene_id"]),
+        "the zero-row spec is recorded; got {shown}"
+    );
+    let v = p.json(&["status"]);
+    assert_eq!(v["scan"]["new_versions"], json!([]), "{v}");
+
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xE9.tsv");
+    std::fs::write(p.repo.join(odd), "gene_id\tvalue\nG01\t1\n").unwrap();
+    let out = p
+        .tm()
+        .args(["file", "register"])
+        .arg(odd)
+        .args([
+            "--title",
+            "Odd",
+            "--description",
+            "A non-UTF-8 name",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let obj: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for the 11.12 error object from tm file register over a non-UTF-8 path; got {e}: {}",
+            excerpt(&String::from_utf8_lossy(&out.stdout))
+        )
+    });
+    assert_eq!(
+        (out.status.code(), obj["code"].as_str()),
+        (Some(1), Some("E3003")),
+        "{obj}"
+    );
+    let out = p
+        .tm()
+        .args(["table", "spec"])
+        .arg(odd)
+        .args(["--key", "gene_id", "--types", "gene_id:str,value:int"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        (out.status.code(), stderr.contains("UTF-8")),
+        (Some(2), true),
+        "a non-UTF-8 PATH is a usage error naming the encoding; got exit {:?} with stderr {stderr}",
+        out.status.code()
+    );
+    std::fs::create_dir_all(p.repo.join("raw")).unwrap();
+    std::fs::write(p.repo.join("raw/a.txt"), "alpha\n").unwrap();
+    let r = p.json(&[
+        "file",
+        "register",
+        "raw",
+        "--title",
+        "Raw",
+        "--description",
+        "A directory",
+    ]);
+    assert_eq!(r["file"], "F3", "{r}");
+    std::fs::write(p.repo.join("raw").join(odd), "beta\n").unwrap();
+    assert_eq!(
+        p.code(&["status", "--refresh"]),
+        "E3003",
+        "the scan that hashes the directory meets the non-UTF-8 entry"
+    );
+}
+
 // ----------------------------------------------------------------- claim
 
 #[test]
@@ -4667,7 +4828,8 @@ fn audit_since_rehashes_a_file_edited_and_renamed_after_an_audit_that_skipped_it
     let a = p.json(&["audit"]);
     assert_eq!(a["report"]["files"], json!([]), "{a}");
     // `at` has whole seconds (11.2): the rows are older than the second
-    // audit only if it starts in a later second than the first.
+    // audit only if it starts in a later second than the first, and `tm`
+    // takes no clock of the caller's, so the test waits one out.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let b = p.json(&["audit", "--since", "LAST"]);
     assert_eq!(b["report"]["files"], json!([]), "{b}");
@@ -4929,18 +5091,42 @@ fn the_claim_page_names_the_limit_that_returns_every_row() {
         "without --limit the JSON stops at the page's cap; got {}",
         capped["steps"][0]
     );
-    if let Some(i) = page.find("tm claim citing-rows C1 --limit ") {
-        let rest = &page[i + "tm claim citing-rows C1 --limit ".len()..];
-        let n: usize = rest[..rest.find(' ').unwrap()].parse().unwrap();
-        let rows = p.json(&["claim", "citing-rows", "C1", "--limit", &n.to_string()]);
-        assert_eq!(
-            (
-                rows["row_count"].as_u64(),
-                rows["rows"].as_array().map(Vec::len)
-            ),
-            (Some(n as u64), Some(n)),
-            "the named citing-rows command returns every row; got {rows}"
-        );
+    // The citing-rows line names its command exactly when the page's cap
+    // cuts the rows, which the verb's default limit (the same cap) shows.
+    let capped_rows = p.json(&["claim", "citing-rows", "C1"]);
+    let citing_count = capped_rows["row_count"].as_u64().unwrap();
+    let shown = capped_rows["rows"].as_array().unwrap().len();
+    let citing_cmd = "tm claim citing-rows C1 --limit ";
+    match page.find(citing_cmd) {
+        Some(i) => {
+            assert!(
+                citing_count > shown as u64,
+                "the page names the citing-rows command only when the cap cuts the rows; the verb shows {shown} of {citing_count}: {capped_rows}"
+            );
+            let rest = &page[i + citing_cmd.len()..];
+            let n: usize = rest[..rest.find(' ').unwrap()].parse().unwrap();
+            assert_eq!(
+                n as u64,
+                citing_count,
+                "the named --limit is the true count; the page around \"citing-rows\": {}",
+                around(&page, "citing-rows", 200)
+            );
+            let rows = p.json(&["claim", "citing-rows", "C1", "--limit", &n.to_string()]);
+            assert_eq!(
+                (
+                    rows["row_count"].as_u64(),
+                    rows["rows"].as_array().map(Vec::len)
+                ),
+                (Some(n as u64), Some(n)),
+                "the named citing-rows command returns every row; got {rows}"
+            );
+        }
+        None => assert_eq!(
+            citing_count,
+            shown as u64,
+            "the page names no citing-rows command, so the cap must not cut the rows; the verb shows {shown} of {citing_count}; the page around \"citing these rows\": {}",
+            around(&page, "citing these rows", 300)
+        ),
     }
 }
 
@@ -5273,25 +5459,28 @@ fn doctor_prints_its_report_when_the_index_cannot_be_opened() {
 
 /// Section 9's doctor row (review m6): a record directory that fails a
 /// check 2.3 says the doctor refuses (here: not writable) is `E2003`,
-/// exit 1, after the full report; `--json` carries the refusal. A process
-/// that ignores directory modes (root) cannot make the record unwritable,
-/// so the test then stops with a note.
+/// exit 1, after the full report; `--json` carries the refusal. Root, whom
+/// no directory mode stops, cannot make the record unwritable, so as root
+/// alone the test prints a `skipped:` note and stops; for anyone else the
+/// mode must hold.
 #[test]
 fn doctor_exits_1_with_e2003_when_a_refused_check_fails_and_still_prints_its_report() {
     use std::os::unix::fs::PermissionsExt as _;
 
+    if running_as_root() {
+        eprintln!("skipped: running as root, whom no directory mode keeps out of the record");
+        return;
+    }
     let p = Project::initialized();
     let record = p.tmp.path().join("record");
     let original = std::fs::metadata(&record).unwrap().permissions();
     let mut read_only = original.clone();
     read_only.set_mode(0o555);
     std::fs::set_permissions(&record, read_only).unwrap();
-    if std::fs::File::create(record.join("probe-as-root")).is_ok() {
-        let _ = std::fs::remove_file(record.join("probe-as-root"));
-        std::fs::set_permissions(&record, original).unwrap();
-        eprintln!("skipped: directory modes are ignored here (root), so the record stays writable");
-        return;
-    }
+    assert!(
+        std::fs::File::create(record.join("probe-as-root")).is_err(),
+        "mode 0555 keeps this user from writing in the record directory"
+    );
     let json_run = p.tm().args(["doctor", "--json"]).output().unwrap();
     let text_run = p.tm().args(["doctor"]).output().unwrap();
     std::fs::set_permissions(&record, original).unwrap();
@@ -6060,9 +6249,15 @@ fn static_view_parity_every_tm_data_entry_equals_the_verb_json() {
     ]);
     p.ok(&["audit"]);
     let (compared, refused) = parity(&p, &p.tmp.path().join("parity"));
-    assert!(
-        compared >= 60,
-        "looked for every page's calls; compared only {compared}"
+    // Six calls on the index, two on the report page, one each on the flags
+    // and audit pages, two per file page (files.show and the one version's
+    // claims.list), and per claim page claims.show, claims.evidence,
+    // claims.citing_rows, claims.history, a files.show per file its verdict
+    // is against, and a files.lineage per cited version: the fixture's
+    // eleven citations (C4 cites two files, the rest one) give 82.
+    assert_eq!(
+        compared, 82,
+        "looked for every page's calls, 82 over the fixture; compared {compared}"
     );
     // 11.20 (M1): each claim page records a files.show call per file its
     // verdict's against names, compared like every other call; C4 cites

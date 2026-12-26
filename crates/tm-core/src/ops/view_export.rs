@@ -296,9 +296,13 @@ fn export_into(core: &mut Core, dir: &Path, written: &mut Written) -> Result<boo
         dir.join(rel).is_file()
             || json_of(rel).is_some_and(|json_rel| verify(&record_root.join(json_rel)).is_some())
     };
-    let index = pages::index(core, &export, &in_export)?;
+    // The flags once for the whole export (`flags::compute` is a pass over
+    // the whole index; per page, through `claims.list` and `claims.show`,
+    // it made the export quadratic).
+    let all_flags = crate::read::flags::compute(core)?;
+    let index = pages::index(core, &export, &in_export, &all_flags)?;
     write_page(dir, &index, written)?;
-    write_page(dir, &pages::flags_page(core)?, written)?;
+    write_page(dir, &pages::flags_page(&all_flags)?, written)?;
     write_page(dir, &pages::audit_page(core, &in_export)?, written)?;
     let reports: Vec<(ReportHandle, String)> = listed(&index, "reports.list")
         .filter_map(|r| {
@@ -308,10 +312,6 @@ fn export_into(core: &mut Core, dir: &Path, written: &mut Written) -> Result<boo
             ))
         })
         .collect();
-    // The flags once for every report, claim and file page
-    // (`flags::compute` is a pass over the whole index; per page, through
-    // `claims.list` and `claims.show`, it made the export quadratic).
-    let all_flags = crate::read::flags::compute(core)?;
     for (report, path) in &reports {
         write_page(
             dir,

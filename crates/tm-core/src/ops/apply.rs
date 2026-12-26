@@ -6,7 +6,11 @@
 //! static-view`. Gate A applies `claim.review` items only: a
 //! `draft.promote` or `run.approve` item is `E8102`; a file that is I-JSON
 //! but not of 11.15's shape, or an item that is not a well-formed instance
-//! of its `op`, is `E8103`.
+//! of its `op`, is `E8103`; an item naming a ref the chain does not hold is
+//! `E6201`. A target changed when its current revision is not the item's,
+//! or when it was retracted or superseded after `chain_head`. The events
+//! are built under the lock, so the `report_fingerprint` each review
+//! records is the report's at the time it is written (5.4).
 
 use std::path::Path;
 
@@ -24,7 +28,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::ops::{Core, owner, reports};
-use crate::read::claims::claim_row;
+use crate::read::claims::{claim_row, revisions_of};
 use crate::{Code, Error, Result};
 
 /// One item of the plan: what `tm apply` prints and asks about.
@@ -38,8 +42,15 @@ pub struct Item {
     pub revision: String,
     /// The override the item sets, if any (none in gate A).
     pub override_: Option<String>,
-    /// The event to write.
+    /// The event as planned, for the listing; the commit builds its own
+    /// under the lock.
     pub event: KnownEvent,
+    /// The outcome.
+    pub outcome: ReviewOutcome,
+    /// The note.
+    pub note: Option<String>,
+    /// The registered report's path, when the claim's report is registered.
+    pub report_path: Option<String>,
 }
 
 /// The plan `tm apply` confirms.
@@ -104,12 +115,14 @@ struct Pending {
 }
 
 /// Check item `i` against the index (`E8102`, `E6201`, `E8101`) and read
-/// what it needs; the shape was item 19a's (`E8103`).
+/// what it needs; the shape was item 19a's (`E8103`). `head_seq` is the
+/// file's `chain_head` position on the chain.
 fn pending_item(
     tx: &mut tm_index::IndexTx<'_>,
     i: usize,
     item: &action_file::Item,
     report_paths: &[crate::ops::ReportRow],
+    head_seq: i64,
 ) -> Result<Pending> {
     let (claim_ref, revision, outcome, note) = match item {
         action_file::Item::HeldBack { op } => {
@@ -138,12 +151,26 @@ fn pending_item(
     let row = claim_row(tx, claim_ref)?
         .ok_or_else(|| Error::code(Code::E6201, format!("item {i}: no claim {claim_ref}")))?;
     if row.current_revision != revision.as_str() {
+        let ever = revisions_of(tx, claim_ref)?
+            .iter()
+            .any(|(id, _, _)| id == revision.as_str());
+        let what = if ever {
+            format!(
+                "was revised since the export ({} is current, the item names {revision})",
+                row.current_revision
+            )
+        } else {
+            format!("never had the revision {revision} the item names")
+        };
         return Err(Error::code(
             Code::E8101,
-            format!(
-                "item {i}: {claim_ref} was revised since the export ({} is current, the item names {revision})",
-                row.current_revision
-            ),
+            format!("item {i}: {claim_ref} {what}"),
+        ));
+    }
+    if let Some(ty) = closed_after(tx, claim_ref, head_seq)? {
+        return Err(Error::code(
+            Code::E8101,
+            format!("item {i}: {claim_ref} was {ty} since the export"),
         ));
     }
     let report_path = report_paths
@@ -169,12 +196,14 @@ fn pending_item(
 /// `E8101` the target changed since `chain_head`; `E8102` a
 /// `draft.promote` or `run.approve` item; `E6201` unknown ref; `Error::Io`.
 pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
-    // 1000 items of a few KiB each fit in a MiB; anything larger is not an
-    // action file the view wrote.
-    const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+    // The most the view writes within the item and note caps: a note
+    // character is at most four bytes, and an item's other members, the
+    // pretty-printing included, well under a KiB.
+    const MAX_FILE_BYTES: u64 =
+        (action_file::MAX_ITEMS * (action_file::MAX_NOTE_CHARS * 4 + 1024)) as u64;
     let bytes = {
         use std::io::Read as _;
-        let f = std::fs::File::open(file).map_err(|e| Error::io(file, e))?;
+        let f = tm_fsfacts::hash::open_regular(file).map_err(|e| Error::io(file, e))?;
         let mut bytes = Vec::new();
         f.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -193,46 +222,39 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
     let parsed = ActionFile::from_bytes(&bytes)?;
     let chain_head = parsed.chain_head.as_str().to_owned();
     let mut tx = core.index.begin()?;
-    let on_chain = !tx
+    let head_seq = tx
         .query_rows(
-            "SELECT 1 FROM events WHERE id = ?",
+            "SELECT seq FROM events WHERE id = ?",
             &[Param::from(chain_head.as_str())],
         )?
-        .is_empty();
-    if !on_chain {
+        .first()
+        .and_then(|r| r.int(0));
+    let Some(head_seq) = head_seq else {
         return Err(Error::code(
             Code::E8104,
             format!("chain_head {chain_head} is not on this chain; export the view again"),
         ));
-    }
+    };
     let report_paths = reports(&mut tx)?;
     // What each item needs from the index, read first so the transaction
     // ends before the report files are hashed.
     let mut pending = Vec::new();
     for (i, item) in parsed.items.iter().enumerate() {
-        pending.push(pending_item(&mut tx, i, item, &report_paths)?);
+        pending.push(pending_item(&mut tx, i, item, &report_paths, head_seq)?);
     }
     tx.rollback()?;
     let mut items = Vec::new();
     for p in pending {
-        let fp = match &p.report_path {
-            Some(path) => report_fingerprint(core, path)?,
-            None => tm_fsfacts::hash::fingerprint_of(b""),
-        };
-        let event = Review {
-            claim_ref: p.claim_ref,
-            revision: p.revision.clone(),
-            outcome: p.outcome,
-            note: p.note,
-            report_fingerprint: fp,
-        }
-        .event(Some(p.state))?;
+        let event = review_event(core, &p)?;
         items.push(Item {
             op: "claim.review".to_owned(),
             target: p.claim_ref.to_string(),
             revision: p.revision.as_str().to_owned(),
             override_: None,
             event,
+            outcome: p.outcome,
+            note: p.note,
+            report_path: p.report_path,
         });
     }
     Ok(Plan {
@@ -260,8 +282,28 @@ pub fn commit(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventI
 }
 
 fn commit_as_static_view(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventId>> {
-    let events: Vec<KnownEvent> = plan.items.iter().map(|i| i.event.clone()).collect();
     let mut locked = core.lock(cap)?;
+    let head_seq = locked
+        .core
+        .read(|tx| {
+            Ok(tx
+                .query_rows(
+                    "SELECT seq FROM events WHERE id = ?",
+                    &[Param::from(plan.chain_head.as_str())],
+                )?
+                .first()
+                .and_then(|r| r.int(0)))
+        })?
+        .ok_or_else(|| {
+            Error::code(
+                Code::E8104,
+                format!(
+                    "chain_head {} is not on this chain; export the view again",
+                    plan.chain_head
+                ),
+            )
+        })?;
+    let mut events = Vec::with_capacity(plan.items.len());
     for (i, item) in plan.items.iter().enumerate() {
         let Some(claim_ref) = ClaimRef::parse(&item.target) else {
             return Err(Error::code(
@@ -269,6 +311,12 @@ fn commit_as_static_view(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result
                 format!("item {i}: target {:?} is not a claim ref", item.target),
             ));
         };
+        let revision = EventId::parse(&item.revision).ok_or_else(|| {
+            Error::code(
+                Code::E8103,
+                format!("item {i}: revision {:?} is not an ID", item.revision),
+            )
+        })?;
         let row = crate::ops::claim_row_under_lock(&mut locked, claim_ref)?;
         if row.current_revision != item.revision {
             return Err(Error::code(
@@ -279,10 +327,69 @@ fn commit_as_static_view(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result
                 ),
             ));
         }
+        if let Some(ty) = locked
+            .core
+            .read(|tx| closed_after(tx, claim_ref, head_seq))?
+        {
+            return Err(Error::code(
+                Code::E8101,
+                format!(
+                    "item {i}: {claim_ref} was {ty} since the export; nothing was recorded: export the view again"
+                ),
+            ));
+        }
+        events.push(review_event(
+            locked.core,
+            &Pending {
+                claim_ref,
+                revision,
+                outcome: item.outcome,
+                note: item.note.clone(),
+                state: row.state,
+                report_path: item.report_path.clone(),
+            },
+        )?);
     }
     let committed = locked.commit(&owner(cap), &events)?;
     locked.release()?;
     Ok(committed.own().to_vec())
+}
+
+/// The `claim.reviewed` event for `p`, with the report's fingerprint now.
+fn review_event(core: &Core, p: &Pending) -> Result<KnownEvent> {
+    let fp = match &p.report_path {
+        Some(path) => report_fingerprint(core, path)?,
+        None => tm_fsfacts::hash::fingerprint_of(b""),
+    };
+    Review {
+        claim_ref: p.claim_ref,
+        revision: p.revision.clone(),
+        outcome: p.outcome,
+        note: p.note.clone(),
+        report_fingerprint: fp,
+    }
+    .event(Some(p.state))
+    .map_err(Into::into)
+}
+
+/// The event type (`retracted`, `superseded`) that closed `claim_ref`
+/// after chain position `head_seq`, if one did: the reviewer saw an open
+/// claim.
+fn closed_after(
+    tx: &mut tm_index::IndexTx<'_>,
+    claim_ref: ClaimRef,
+    head_seq: i64,
+) -> Result<Option<&'static str>> {
+    let rows = tx.query_rows(
+        "SELECT ce.type FROM claim_events ce JOIN events e ON e.id = ce.event_id \
+         WHERE ce.ref = ? AND ce.type IN ('claim.retracted', 'claim.superseded') AND e.seq > ? \
+         ORDER BY e.seq LIMIT 1",
+        &[Param::from(claim_ref.to_string()), Param::from(head_seq)],
+    )?;
+    Ok(rows.first().and_then(|r| r.text(0)).map(|t| match t {
+        "claim.retracted" => "retracted",
+        _ => "superseded",
+    }))
 }
 
 /// `text` with every control character, and every character that

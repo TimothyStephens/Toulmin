@@ -97,12 +97,7 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
         tx.rollback()?;
     }
     // 2. Labels from rows.
-    let claims = {
-        let mut tx = core.index.begin()?;
-        let c = claim_rows(&mut tx)?;
-        tx.rollback()?;
-        c
-    };
+    let claims = core.read(claim_rows)?;
     let retract_reasons = state_labels(core, &claims, &mut out)?;
     let mut tx = core.index.begin()?;
     let file_rows = files(&mut tx)?;
