@@ -15,14 +15,15 @@ pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures"
 
 /// One project: the repository, the open Core, and the capability.
 pub struct Fx {
-    /// Holds every directory; dropped last.
-    pub tmp: tempfile::TempDir,
-    /// The repository root (a copy of `fixtures/` with `.git`).
-    pub repo: PathBuf,
-    /// The open project.
+    /// The open project; declared first so it is dropped before the
+    /// directory it lives in (fields drop in declaration order).
     pub core: Core,
     /// The owner's capability.
     pub cap: OwnerCap,
+    /// The repository root (a copy of `fixtures/` with `.git`).
+    pub repo: PathBuf,
+    /// Holds every directory; dropped last.
+    pub tmp: tempfile::TempDir,
 }
 
 pub fn copy_tree(from: &Path, to: &Path) {
@@ -79,10 +80,10 @@ impl Fx {
         )
         .expect("tm init");
         Fx {
-            tmp,
-            repo,
             core,
             cap,
+            repo,
+            tmp,
         }
     }
 

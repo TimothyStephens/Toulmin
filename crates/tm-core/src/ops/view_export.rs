@@ -85,7 +85,8 @@ pub fn check_dir(dir: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(dir, e))?;
         let name = entry.file_name();
-        if name == "audit" && entry.path().is_dir() {
+        // The entry's own type (a link named audit is not the directory).
+        if name == "audit" && entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         return Err(Error::code(
@@ -181,16 +182,17 @@ fn bring_audit_report(
     if let Some(parent) = html_target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
+    // Written without following a link planted at the name (a dangling
+    // one is not a file, so `is_file` alone would write through it).
     if !html_target.is_file() {
         written.audit_copied.push(html_rel.to_owned());
-        std::fs::write(&html_target, crate::audit::html(&report, &hash))
-            .map_err(|e| Error::io(&html_target, e))?;
+        crate::write_fresh(&html_target, crate::audit::html(&report, &hash).as_bytes())?;
     }
     if !json_target.is_file() {
         let mut text = tm_formats::canonical::canonical(&report)?;
         text.push('\n');
         written.audit_copied.push(json_rel);
-        std::fs::write(&json_target, text).map_err(|e| Error::io(&json_target, e))?;
+        crate::write_fresh(&json_target, text.as_bytes())?;
     }
     Ok(())
 }

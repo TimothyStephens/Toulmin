@@ -231,6 +231,34 @@ pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| Error::io(path, e))
 }
 
+/// Write `bytes` at `path` without following a link planted there: the
+/// file is created exclusively; a plain file already at the path is
+/// removed and the creation tried once more; a symbolic link is refused.
+pub(crate) fn write_fresh(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let create = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    };
+    let mut f = match create() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let md = std::fs::symlink_metadata(path).map_err(|e| Error::io(path, e))?;
+            if md.file_type().is_symlink() {
+                return Err(Error::io(
+                    path,
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "is a symbolic link"),
+                ));
+            }
+            std::fs::remove_file(path).map_err(|e| Error::io(path, e))?;
+            create().map_err(|e| Error::io(path, e))?
+        }
+        r => r.map_err(|e| Error::io(path, e))?,
+    };
+    f.write_all(bytes).map_err(|e| Error::io(path, e))
+}
+
 /// Read a whole UTF-8 text file.
 pub(crate) fn read_text(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).map_err(|e| Error::io(path, e))

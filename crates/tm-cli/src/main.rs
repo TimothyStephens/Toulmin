@@ -166,7 +166,7 @@ pub struct StatusArgs {
     /// lock and reads nothing in
     #[arg(long, conflicts_with_all = ["refresh", "hash"])]
     pub flags: bool,
-    /// With --flags: only this 5.6 name
+    /// With --flags: only the flags and labels of this name
     #[arg(long, requires = "flags")]
     pub name: Option<String>,
     /// With --flags: only this subject (a ref, a handle, a span)
@@ -192,10 +192,13 @@ pub enum FileCmd {
     Register {
         /// The path inside the repository
         path: PathBuf,
+        /// A short title for the file
         #[arg(long)]
         title: String,
+        /// What the file is, in a sentence
         #[arg(long)]
         description: String,
+        /// Where the file came from (free text, recorded with the identity)
         #[arg(long)]
         source: Option<String>,
         /// A provider checksum list (GNU or BSD form) compared once (not with --defer-hash: the comparison needs the hash)
@@ -209,8 +212,10 @@ pub enum FileCmd {
     Hash {
         /// F<n> or path
         handle: String,
+        /// Hash a file already hashed, recording a new version when its bytes changed
         #[arg(long)]
         again: bool,
+        /// A provider checksum list (GNU or BSD form) compared with the hash
         #[arg(long)]
         checksums: Option<PathBuf>,
     },
@@ -243,7 +248,7 @@ pub enum FileCmd {
         #[arg(long)]
         text: Option<String>,
     },
-    /// Rows of a table version (files.rows): a version handle for a row
+    /// Rows of a table version: a version handle for a row
     /// range, or F<n>@v<m>#<column>=<value> for rows by key
     Rows {
         #[arg(required = true, num_args = 1..)]
@@ -297,6 +302,7 @@ pub enum FileCmd {
     Panels {
         /// F<n>@v<m>, or F<n> for its latest version
         handle: String,
+        /// The panel names, in order (A B ...)
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
     },
@@ -348,8 +354,8 @@ pub enum TableCmd {
         #[arg(long, value_enum)]
         format: Option<FormatArg>,
     },
-    /// Rows of a table (files.rows), or every step's output of a steps
-    /// file over its own tables (checker.preview_steps with --steps)
+    /// Rows of a table, or every step's output of a steps
+    /// file over its own tables (with --steps)
     Preview {
         /// A version handle for a row range, or F<n>@v<m>#<column>=<value>
         /// for rows by key
@@ -364,12 +370,12 @@ pub enum TableCmd {
         /// Columns to return, comma-separated
         #[arg(long, value_delimiter = ',', conflicts_with = "steps")]
         columns: Option<Vec<String>>,
-        /// A steps file (11.8); its "tables" member names the versions read
+        /// A steps file (docs/user/claims.md); its "tables" member names the versions read
         #[arg(long)]
         steps: Option<PathBuf>,
     },
     /// Validate a steps file and describe each step in plain language
-    /// (checker.describe_steps); no table is read
+    ///; no table is read
     Describe {
         #[arg(long)]
         steps: PathBuf,
@@ -406,10 +412,10 @@ pub struct ClaimAddArgs {
     /// F<n>@v<m>#panel=<name>
     #[arg(long, required = true, action = clap::ArgAction::Append)]
     pub cited: Vec<String>,
-    /// The steps file (11.8)
+    /// The steps file (docs/user/claims.md)
     #[arg(long)]
     pub steps: Option<PathBuf>,
-    /// The assertion file (11.9)
+    /// The assertion file (docs/user/claims.md)
     #[arg(long = "assert", value_name = "FILE")]
     pub assert_file: Option<PathBuf>,
     #[arg(long, value_enum)]
@@ -423,7 +429,7 @@ pub struct ClaimAddArgs {
 pub enum ClaimCmd {
     /// Add an owner claim: allocate C<n>, run both checks, record the verdict
     Add(ClaimAddArgs),
-    /// The full claim: revisions, verdicts, reviews, flags, spans (claims.show)
+    /// The full claim: revisions, verdicts, reviews, flags, spans
     Show {
         #[arg(value_parser = claim_ref)]
         r#ref: ClaimRef,
@@ -485,6 +491,7 @@ pub enum ClaimCmd {
         r#ref: ClaimRef,
         #[arg(long, value_enum)]
         outcome: OutcomeArg,
+        /// A note recorded with the review
         #[arg(long)]
         note: Option<String>,
     },
@@ -497,6 +504,7 @@ pub enum ClaimCmd {
     Retract {
         #[arg(value_parser = claim_ref)]
         r#ref: ClaimRef,
+        /// Why the claim is withdrawn (recorded with it)
         #[arg(long)]
         reason: String,
     },
@@ -560,7 +568,7 @@ pub struct AuditArgs {
 
 #[derive(Subcommand)]
 pub enum AuditSub {
-    /// The last completed audit's summary (audit.last); a stopped audit
+    /// The last completed audit's summary; a stopped audit
     /// records no event and is not shown, its report being on disk only
     Last,
 }
@@ -580,7 +588,9 @@ pub enum SettingsCmd {
     /// Set a setting; a list-valued key takes repeated values and the
     /// whole list is replaced
     Set {
+        /// The setting's name (tm settings show lists them)
         key: String,
+        /// The new value, or the values of a list-valued setting
         #[arg(required = true, num_args = 1..)]
         values: Vec<String>,
     },

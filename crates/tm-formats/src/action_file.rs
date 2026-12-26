@@ -13,6 +13,14 @@ use crate::id::{ClaimRef, EventId};
 use crate::schema::{self, Codes};
 use crate::{canonical, version};
 
+/// The most items one action file holds, and the longest `note`: a review
+/// round's size, so one file cannot become one giant batch or event (see
+/// docs/decisions.md, "2026-12-26 security findings of the probe
+/// campaign").
+pub const MAX_ITEMS: usize = 1000;
+/// See [`MAX_ITEMS`].
+pub const MAX_NOTE_CHARS: usize = 4000;
+
 /// Every shape fault is `E8103` malformed action file, with `field` at the
 /// member (11.15).
 const CODES: Codes = Codes {
@@ -119,8 +127,22 @@ impl ActionFile {
             }
         }
         let exported_at = schema::nonempty_string(m, "exported_at", "", CODES)?.to_owned();
+        if !crate::events::is_at(&exported_at) {
+            return Err(Error::at(
+                Code::E8103,
+                "/exported_at",
+                "`exported_at` is a time YYYY-MM-DDTHH:MM:SSZ",
+            ));
+        }
         let chain_head = EventId::parse(schema::string(m, "chain_head", "", CODES)?)
             .ok_or_else(|| Error::at(Code::E8103, "/chain_head", "`chain_head` is an event ID"))?;
+        if m["items"].as_array().is_some_and(|l| l.len() > MAX_ITEMS) {
+            return Err(Error::at(
+                Code::E8103,
+                "/items",
+                format!("an action file holds at most {MAX_ITEMS} items"),
+            ));
+        }
         let Some(list) = m["items"].as_array() else {
             return Err(Error::at(Code::E8103, "/items", "`items` is a list"));
         };
@@ -174,6 +196,16 @@ fn read_review(m: &Map<String, Value>, at: &str) -> Result<Item, Error> {
             ));
         }
     };
+    if note
+        .as_ref()
+        .is_some_and(|n| n.chars().count() > MAX_NOTE_CHARS)
+    {
+        return Err(Error::at(
+            Code::E8103,
+            ptr(at, "note"),
+            format!("`note` is at most {MAX_NOTE_CHARS} characters"),
+        ));
+    }
     Ok(Item::ClaimReview {
         claim_ref,
         revision,
@@ -191,9 +223,10 @@ mod tests {
     use super::*;
 
     const ID: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+    const AT: &str = "2026-11-28T10:00:00Z";
 
     fn file(items: Value) -> Value {
-        let mut v = json!({"actions": 1, "exported_at": "2026-11-28T10:00:00Z", "chain_head": ID});
+        let mut v = json!({"actions": 1, "exported_at": AT, "chain_head": ID});
         v["items"] = items;
         v
     }
@@ -210,7 +243,7 @@ mod tests {
             {"op": "claim.review", "ref": "S4.12", "revision": ID, "outcome": "confirmed"}
         ])))
         .unwrap();
-        assert_eq!(f.exported_at, "2026-11-28T10:00:00Z");
+        assert_eq!(f.exported_at, AT);
         assert_eq!(f.chain_head.as_str(), ID);
         assert_eq!(f.items.len(), 2);
         assert_eq!(
@@ -250,11 +283,11 @@ mod tests {
         let cases: Vec<(Value, &str)> = vec![
             (json!([]), ""),
             (
-                json!({"exported_at": "x", "chain_head": ID, "items": []}),
+                json!({"exported_at": AT, "chain_head": ID, "items": []}),
                 "/actions",
             ),
             (
-                json!({"actions": 2, "exported_at": "x", "chain_head": ID, "items": []}),
+                json!({"actions": 2, "exported_at": AT, "chain_head": ID, "items": []}),
                 "/actions",
             ),
             (
@@ -262,15 +295,19 @@ mod tests {
                 "/exported_at",
             ),
             (
-                json!({"actions": 1, "exported_at": "x", "chain_head": "abc", "items": []}),
+                json!({"actions": 1, "exported_at": "x", "chain_head": ID, "items": []}),
+                "/exported_at",
+            ),
+            (
+                json!({"actions": 1, "exported_at": AT, "chain_head": "abc", "items": []}),
                 "/chain_head",
             ),
             (
-                json!({"actions": 1, "exported_at": "x", "chain_head": ID, "items": {}}),
+                json!({"actions": 1, "exported_at": AT, "chain_head": ID, "items": {}}),
                 "/items",
             ),
             (
-                json!({"actions": 1, "exported_at": "x", "chain_head": ID, "items": [], "extra": 1}),
+                json!({"actions": 1, "exported_at": AT, "chain_head": ID, "items": [], "extra": 1}),
                 "/extra",
             ),
             (file(json!([{"op": "session.start"}])), "/items/0/op"),

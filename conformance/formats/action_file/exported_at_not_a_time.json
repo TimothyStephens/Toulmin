@@ -1,0 +1,21 @@
+{
+  "description": "exported_at that is not a time YYYY-MM-DDTHH:MM:SSZ is E8103 (a control sequence in it would rewrite the terminal listing)",
+  "input": {
+    "actions": 1,
+    "exported_at": "2026-12-26T00:00:00Z\u001b[3A\u001b[J",
+    "chain_head": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+    "items": [
+      {
+        "op": "claim.review",
+        "ref": "C3",
+        "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+        "outcome": "confirmed",
+        "note": null
+      }
+    ]
+  },
+  "expect": {
+    "code": "E8103",
+    "field": "/exported_at"
+  }
+}

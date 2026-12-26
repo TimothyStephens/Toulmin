@@ -92,7 +92,7 @@ fn look(
     context: Context,
     refresh: bool,
 ) -> Result<Found> {
-    let abs = locked.core.project.abs(&f.identity.path);
+    let abs = locked.core.project.abs_inside(&f.identity.path)?;
     let current = match Snapshot::take(&abs) {
         Ok(s) => s,
         Err(tm_fsfacts::Error::Io { source, .. })
@@ -205,7 +205,8 @@ fn hand_edit(
 /// threshold too (the `Run` context of item 30).
 ///
 /// # Errors
-/// The lock's and the append's; `Error::Io` for a path that stats but does
+/// The lock's and the append's; `E3001` for a registered path that resolves
+/// outside the repository; `Error::Io` for a path that stats but does
 /// not read, and `Error::Io` for a registered report that does not read, found before anything is recorded; `Error::Index`. An error after the commit names
 /// how many events were recorded.
 pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Result<Status> {
@@ -252,7 +253,7 @@ pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Res
             }
             Found::Hashed(cand) => {
                 scan.hashed += 1;
-                let abs = locked.core.project.abs(&f.identity.path);
+                let abs = locked.core.project.abs_inside(&f.identity.path)?;
                 match hand_edit(&mut locked, f, &latest, &cand, &abs)? {
                     Some((v, ev)) => {
                         scan.new_versions.push(v.handle);

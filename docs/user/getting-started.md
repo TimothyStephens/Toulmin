@@ -471,7 +471,8 @@ goes `not checkable`, since a check never reads a table without its
 pinned bytes, and a `cells` or `page` citation of it goes
 `not checkable` in the evidence check too; the next `tm status` records
 the edit as a new version (for a file above `hashing.inline_threshold`,
-plain `tm status` lists it as `possibly changed (unconfirmed)`, and
+64 MiB by default, plain `tm status` lists it as `possibly changed
+(unconfirmed)`, and
 `tm status --hash` records the version; for a directory version
 `tm status` compares the directory's own stat, which changes when an
 entry is added, removed, or renamed directly in it, so a file rewritten

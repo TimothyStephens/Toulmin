@@ -102,18 +102,22 @@ fn attributes(text: &str) -> Option<(ClaimRef, Vec<String>)> {
 /// The spans of one line, left to right.
 fn line_spans(line: &str, number: u64, section_kind: Option<&String>, out: &mut Vec<Span>) {
     let b = line.as_bytes();
+    // The next unescaped `]` and the next `}` at or after each byte, computed
+    // once, so a line of many `[` costs its length and not its square.
+    let next_close = next_positions(b, |k| b[k] == b']' && (k == 0 || b[k - 1] != b'\\'));
+    let next_brace = next_positions(b, |k| b[k] == b'}');
     let mut i = 0;
     while i < b.len() {
         if b[i] != b'[' {
             i += 1;
             continue;
         }
-        let close = (i + 1..b.len()).find(|&k| b[k] == b']' && b[k - 1] != b'\\');
+        let close = next_close.get(i + 1).copied().flatten();
         let found = close.and_then(|k| {
             if b.get(k + 1) != Some(&b'{') {
                 return None;
             }
-            let end = (k + 2..b.len()).find(|&m| b[m] == b'}')?;
+            let end = next_brace.get(k + 2).copied().flatten()?;
             let (claim_ref, attrs) = attributes(&line[k + 2..end])?;
             Some((k, end, claim_ref, attrs))
         });
@@ -130,9 +134,29 @@ fn line_spans(line: &str, number: u64, section_kind: Option<&String>, out: &mut 
                 });
                 i = end + 1;
             }
-            None => i += 1,
+            // Every `[` before this `]` finds the same close and fails the
+            // same way, so the scan resumes after it (one attribute parse
+            // per `]`, whatever the count of `[`).
+            None => match close {
+                Some(k) => i = k + 1,
+                None => break,
+            },
         }
     }
+}
+
+/// For each index, the first index at or after it where `hit` holds
+/// (`None` past the last), by one pass from the right.
+fn next_positions(b: &[u8], hit: impl Fn(usize) -> bool) -> Vec<Option<usize>> {
+    let mut out = vec![None; b.len()];
+    let mut next = None;
+    for k in (0..b.len()).rev() {
+        if hit(k) {
+            next = Some(k);
+        }
+        out[k] = next;
+    }
+    out
 }
 
 /// Every span of a report, in file order: by line, then by position.
@@ -196,5 +220,26 @@ mod tests {
         assert_eq!(fence_open("    ```"), None);
         assert!(!fence_closes("```` x", b'`', 3));
         assert!(!fence_closes("``", b'`', 3));
+    }
+
+    /// A line of many unclosed `[` scans in time linear in its length (it
+    /// was quadratic: every `[` searched to the end of the line).
+    #[test]
+    fn a_line_of_unclosed_brackets_scans_in_linear_time() {
+        let line = "[".repeat(200_000);
+        let started = std::time::Instant::now();
+        let spans = scan(&format!("# R\n\n{line}\n"));
+        assert_eq!(spans.len(), 0);
+        // The same `]` and `{...}` found from every `[`: the attributes
+        // are parsed once, not once per `[`.
+        let shared = format!("{line}]{{.claim{}}}\n", " x".repeat(100_000));
+        assert_eq!(scan(&shared).len(), 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // The scanner still finds every well-formed span on such a line.
+        let spans = scan(&format!(
+            "{line} [a]{{.claim ref=C1}} [b]{{.claim ref=C2}}\n"
+        ));
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[1].text, "b");
     }
 }

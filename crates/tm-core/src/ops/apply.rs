@@ -19,6 +19,10 @@ use tm_index::Param;
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::claim_check::report_fingerprint;
+use std::fmt::Write as _;
+
+use serde_json::Value;
+
 use crate::ops::{Core, owner, reports};
 use crate::read::claims::claim_row;
 use crate::{Code, Error, Result};
@@ -56,14 +60,34 @@ impl Plan {
         self.items.iter().any(|i| i.override_.is_some())
     }
 
-    /// One line per item: its target, revision, and any override.
+    /// One line per item: its target, revision, outcome, the first line
+    /// of its note, and any override. Control characters are escaped, so
+    /// a crafted file cannot rewrite the listing on a terminal.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         self.items
             .iter()
-            .map(|i| match &i.override_ {
-                Some(o) => format!("{} {} @ {} (override: {o})", i.op, i.target, i.revision),
-                None => format!("{} {} @ {}", i.op, i.target, i.revision),
+            .map(|i| {
+                let body = i.event.body();
+                let mut line = format!("{} {} @ {}", i.op, i.target, i.revision);
+                if let Some(outcome) = body.get("outcome").and_then(Value::as_str) {
+                    line.push_str(": ");
+                    line.push_str(outcome);
+                }
+                if let Some(note) = body.get("note").and_then(Value::as_str) {
+                    let first = note.lines().next().unwrap_or("");
+                    let shown: String = first.chars().take(80).collect();
+                    let more = if note.lines().nth(1).is_some() || first.chars().count() > 80 {
+                        "…"
+                    } else {
+                        ""
+                    };
+                    let _ = write!(line, " (note: {shown}{more})");
+                }
+                if let Some(o) = &i.override_ {
+                    let _ = write!(line, " (override: {o})");
+                }
+                printable(&line)
             })
             .collect()
     }
@@ -145,7 +169,27 @@ fn pending_item(
 /// `E8101` the target changed since `chain_head`; `E8102` a
 /// `draft.promote` or `run.approve` item; `E6201` unknown ref; `Error::Io`.
 pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
-    let bytes = crate::read_file(file)?;
+    // 1000 items of a few KiB each fit in a MiB; anything larger is not an
+    // action file the view wrote.
+    const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+    let bytes = {
+        use std::io::Read as _;
+        let f = std::fs::File::open(file).map_err(|e| Error::io(file, e))?;
+        let mut bytes = Vec::new();
+        f.take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| Error::io(file, e))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(Error::code(
+                Code::E8103,
+                format!(
+                    "{} is longer than {MAX_FILE_BYTES} bytes, the most an action file holds",
+                    file.display()
+                ),
+            ));
+        }
+        bytes
+    };
     let parsed = ActionFile::from_bytes(&bytes)?;
     let chain_head = parsed.chain_head.as_str().to_owned();
     let mut tx = core.index.begin()?;
@@ -207,7 +251,15 @@ pub fn plan(core: &mut Core, file: &Path) -> Result<Plan> {
 /// `E8101`, `E6201`, `E8103` for an item whose target is not a ref; the
 /// lock's and the append's.
 pub fn commit(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventId>> {
-    core.source.source = SourceKind::StaticView;
+    // The label is restored on every exit: a refused apply must not leave
+    // the Core writing later events as `static-view`.
+    let previous = std::mem::replace(&mut core.source.source, SourceKind::StaticView);
+    let result = commit_as_static_view(core, cap, plan);
+    core.source.source = previous;
+    result
+}
+
+fn commit_as_static_view(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventId>> {
     let events: Vec<KnownEvent> = plan.items.iter().map(|i| i.event.clone()).collect();
     let mut locked = core.lock(cap)?;
     for (i, item) in plan.items.iter().enumerate() {
@@ -230,6 +282,24 @@ pub fn commit(core: &mut Core, cap: &OwnerCap, plan: &Plan) -> Result<Vec<EventI
     }
     let committed = locked.commit(&owner(cap), &events)?;
     locked.release()?;
-    core.source.source = SourceKind::Cli;
     Ok(committed.own().to_vec())
+}
+
+/// `text` with every control character, and every character that
+/// reorders or breaks a line (the bidi controls U+202A to U+202E and
+/// U+2066 to U+2069, the separators U+2028 and U+2029), escaped in the
+/// `\u{1b}` form, for a terminal: an untrusted string must not move the
+/// cursor, clear lines, or show its characters in another order.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    let reorders = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}');
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() || reorders(c) {
+                c.escape_default().collect::<Vec<char>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }

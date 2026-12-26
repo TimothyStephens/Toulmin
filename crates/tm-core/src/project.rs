@@ -443,10 +443,43 @@ impl Project {
         self.index_dir().join("parse-cache")
     }
 
-    /// The absolute path of a repository-relative path.
+    /// The absolute path of a repository-relative path, for naming it.
     #[must_use]
     pub fn abs(&self, rel: &str) -> PathBuf {
         self.repo_root.join(rel)
+    }
+
+    /// [`Project::abs`] for a read of the path's bytes: the path, with
+    /// every link resolved, must still be inside the repository, so a
+    /// registered file replaced by a link to the outside is `E3001` at
+    /// every later read and not only at registration. A path that does
+    /// not exist is returned as is (the caller reports it missing).
+    ///
+    /// # Errors
+    /// `E3001` when the resolved path is outside the repository. A path
+    /// that cannot be resolved (absent, a parent that is a file, no
+    /// permission) is returned as is: the read that follows reports it.
+    pub fn abs_inside(&self, rel: &str) -> Result<PathBuf> {
+        let joined = self.repo_root.join(rel);
+        match std::fs::canonicalize(&joined) {
+            Ok(full) if !full.starts_with(&self.repo_root) => Err(Error::code(
+                Code::E3001,
+                format!(
+                    "{rel} resolves to {}, outside the repository {}",
+                    full.display(),
+                    self.repo_root.display()
+                ),
+            )),
+            _ => Ok(joined),
+        }
+    }
+
+    /// [`Project::abs_inside`] as an option: `None` for a path that
+    /// resolves outside the repository, for a caller that has another
+    /// source for the bytes (the kept copy).
+    #[must_use]
+    pub fn abs_if_inside(&self, rel: &str) -> Option<PathBuf> {
+        self.abs_inside(rel).ok()
     }
 
     /// The repository-relative, `/`-separated form of a path inside the

@@ -208,7 +208,7 @@ pub(crate) fn write_small_json(path: &Path, value: &serde_json::Value) -> Result
 
 /// Create `path` exclusively; a plain file already there is removed and
 /// the creation tried once more, a symbolic link is `E2103`.
-fn create_fresh(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn create_fresh(path: &Path) -> Result<std::fs::File> {
     let create = || {
         std::fs::OpenOptions::new()
             .write(true)

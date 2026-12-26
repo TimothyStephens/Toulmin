@@ -27,6 +27,7 @@ pub struct Hashed {
 ///
 /// # Errors
 /// `E3005` already hashed (without `--again`); `E3201` not registered;
+/// `E3001` the registered path resolves outside the repository;
 /// `E3007` unknown file; `E3203` when the file is not on disk; `E3004`,
 /// `E3006` for the list; the lock's and the append's.
 pub fn hash(
@@ -52,7 +53,7 @@ pub fn hash(
         Some(l) => Some(read_version(locked.core, l)?),
         None => None,
     };
-    let abs = locked.core.project.abs(&identity.path);
+    let abs = locked.core.project.abs_inside(&identity.path)?;
     if !abs.exists() {
         return Err(Error::code(
             Code::E3203,

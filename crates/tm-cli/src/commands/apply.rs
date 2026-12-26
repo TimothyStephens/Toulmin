@@ -32,7 +32,7 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
     if !confirmed(&format!(
         "apply {} item(s) exported at {} against chain head {}?",
         lines.len(),
-        plan.exported_at,
+        apply::printable(&plan.exported_at),
         plan.chain_head
     )) {
         return owner_done(

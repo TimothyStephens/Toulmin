@@ -19,7 +19,20 @@ summary from their returned results and from the reproductions run here.
 | Test audit (informed) | `tm-cli` and `tm-core` tests | 17 assertions that cannot fail, 13 flakiness items, one real bug, 14 of 16 `--json` shapes never asserted field by field, five specified test additions. |
 | Record/fsfacts hunt (informed) | `tm-record`, `tm-fsfacts`, `tm-index`, `tm-core` drivers | 2 HIGH with reproductions, 3 MEDIUM, 5 LOW/NIT. |
 | Bloat and performance (informed) | `tm-core`, `tm-cli` | 14 duplication items (~180 removable lines in one), 8 dead items, a ranked top ten. |
-| Security hunt (informed) | view, apply, paths, untrusted tables | Interrupted by the session end; resumed, report pending. |
+| Security hunt (informed) | view, apply, paths, untrusted tables | 16 findings: 1 high (a registered file swapped for a link out of the repository is followed on every later read), 6 medium, 9 low or nit; the sanitizer, the templates, `actions.js`, every SQL interpolation, the JSON caps, the PDF loops and the lock protocol under 50 parallel commit rounds held. |
+| File lifecycle (naive, round 1b) | design 5.6, 6.1 to 6.3, 11.19, the `file.*` and `status` rows, user docs sections 2, 5, 8, help texts | 50 scenarios; 21 passed as written. Of the 29 failures, 4 were setups killed by another agent's cleanup, 10 were setups that needed `tm report add` and claims 1 to 6 (outside the texts given), 13 were a measurement error (fingerprints counted in `file show` JSON); re-run by hand, every rule held: a same-size in-place edit, a size-changing edit, a mtime-preserving rewrite under `trust_ctime false` and `hash --again` each record a new version `changed outside a run`; a re-sorted kept table is `metadata_only`, an unkept one `content_changed`; a recompressed `.gz` of the same content is `metadata_only`. One prediction was wrong on a fact the docs leave out: `hashing.inline_threshold` defaults to 64 MiB, so a 2 MiB file is hashed inline. |
+
+## Security findings (informed hunt; reproductions in `.dev/probe/out/security-hunt.md` while it exists)
+
+1. **High.** A registered path replaced by a symbolic link is followed out of the repository on every later read: `tm file hash`, `keep` and `tm file rows` recorded, stored and served `/etc/hostname` as `F1@v1`. The boundary ran at registration only. **Fixed**: every read resolves the path and refuses one outside the repository (`E3001`).
+2. **Medium.** A FIFO at `main/lock` hung every writer, `tm lock status` and `tm lock break`; a link named `lock` was read as a holder. **Fixed**: the lock is opened without following a link and without blocking, must be a regular file, and is read with a cap.
+3. **Medium.** `tm init --attach` accepted a record inside the repository, which could then be registered as its own input. **Fixed** (`E2002`, as `--record`).
+4. **Medium.** `tm apply` printed `exported_at` raw; `ESC[3A ESC[J` in it erased the item listing the owner confirms. **Fixed**: `exported_at` must be a time (`E8103`); every listing line and the prompt escape control characters.
+5. **Medium.** The action file was uncapped: a 70 MB note became one 73 MB event, 20 000 items one batch, and every replay paid. **Fixed**: 1000 items, 4000-character notes, an 8 MiB file.
+6. **Medium, for the owner.** Nested blockquotes make the view's Markdown step quadratic (10 000 `>` took 65 s). Not changed: a cap on nesting or on sentence length is a design choice.
+7. **Medium.** The report span scanner was quadratic in unclosed `[` per line (40 000 took 27 s on every `tm status`). **Fixed**: linear.
+8. **Low-medium.** Decimal digits were parsed into a big integer before the width check (300 000 digits took 47 s). **Fixed**: a 6,400-digit cap on the text.
+9. **Low.** Exports and audits wrote through symlinks inside `audit/`; the apply listing omitted the outcome and the note; fixed temporary names followed planted links; the lock was read whole; a non-UTF-8 `--record` left a half-initialized project; a refused attach could leave the project file; a malformed lock printed `held by :0`. **Fixed** (all). A symlink inside a registered directory is hashed as item 28 says (noted for the owner).
 
 ## Findings that are bugs (ordered by severity)
 

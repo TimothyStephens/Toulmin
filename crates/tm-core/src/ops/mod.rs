@@ -259,7 +259,7 @@ impl Core {
     /// 75).
     ///
     /// # Errors
-    /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record;
+    /// `E2201`, `E2102`, `E2103`, `E2008`, `Error::Io` from the Record;
     /// `Error::Index` from the index catch-up; `E1002` from read-in.
     pub fn lock<'a>(&'a mut self, cap: &'a OwnerCap) -> Result<Locked<'a>> {
         let opts = self.settings.lock_options();
@@ -906,10 +906,15 @@ pub enum Bytes {
 /// available"): the file on disk when its fingerprint matches (hashed
 /// now), else the kept object, else `None`.
 ///
+/// A path that resolves outside the repository is not read (its bytes
+/// are not the version's); the kept copy serves, if any.
+///
 /// # Errors
 /// `Error::Io` when the file on disk does not read.
 pub fn pinned_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Result<Option<Bytes>> {
-    let path = env.project.abs(&identity.path);
+    let Some(path) = env.project.abs_if_inside(&identity.path) else {
+        return Ok(kept_bytes(env, row));
+    };
     if path.is_file() {
         let hashed = tm_fsfacts::hash::hash_file(&path, &env.settings.hash_settings())?;
         if hashed.fingerprint == row.fingerprint {
@@ -1001,7 +1006,12 @@ pub fn bytes_missing(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Err
 /// [`pinned_bytes`], and never kept, item 74).
 #[must_use]
 pub fn bytes_missing_text(env: Env<'_>, identity: &Identity, row: &VersionRow) -> String {
-    let abs = env.project.abs(&identity.path);
+    let abs = match env.project.abs_inside(&identity.path) {
+        Ok(abs) => abs,
+        Err(e) => {
+            return format!("{} is not read: {e}", identity.path);
+        }
+    };
     let disk = if abs.is_dir() {
         format!(
             "{} is a directory, which is never read as one file",

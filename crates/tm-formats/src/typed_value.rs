@@ -225,6 +225,11 @@ fn e1004(at: &str, msg: impl Into<String>) -> Error {
 }
 
 // ---------------------------------------------------------------- numbers
+/// The most digits a written `int` or `dec` is parsed from: 11.6's bound
+/// (an adjusted exponent of at most 6144, so 6,145 digits) with room for a
+/// fraction, checked on the text before the big-integer parse, which is
+/// super-linear in the digit count.
+pub const MAX_DIGITS: usize = 6_400;
 
 /// Parse an `int` `v`: `-?(0|[1-9][0-9]*)`, no minus zero.
 #[must_use]
@@ -233,7 +238,7 @@ pub fn parse_int_text(s: &str) -> Option<BigInt> {
         Some(d) => (true, d),
         None => (false, s),
     };
-    if !plain_digits(digits) || (neg && digits == "0") {
+    if !plain_digits(digits) || (neg && digits == "0") || digits.len() > MAX_DIGITS {
         return None;
     }
     digits
@@ -263,7 +268,7 @@ pub fn parse_dec_text(s: &str) -> Option<BigDecimal> {
         }
         None => (body, ""),
     };
-    if !plain_digits(int) {
+    if !plain_digits(int) || int.len() + frac.len() > MAX_DIGITS {
         return None;
     }
     let all: String = [int, frac].concat();
@@ -1204,5 +1209,17 @@ mod tests {
         let hundred = TypedValue::Dec(BigDecimal::new(BigInt::from(1), -2));
         assert_eq!(hundred, TypedValue::Dec(dec("100")));
         assert_ne!(hundred, TypedValue::Dec(dec("100.0")));
+    }
+
+    /// A written number past `MAX_DIGITS` is refused on its text, before
+    /// the big-integer parse (which is super-linear in the digit count).
+    #[test]
+    fn digits_past_the_cap_are_refused_on_the_text() {
+        let long = "9".repeat(MAX_DIGITS + 1);
+        assert!(parse_int_text(&long).is_none());
+        assert!(parse_dec_text(&format!("{long}.5")).is_none());
+        assert!(parse_dec_written(&format!("{long}e3"), 38).is_none());
+        let at_cap = "9".repeat(MAX_DIGITS);
+        assert!(parse_int_text(&at_cap).is_some());
     }
 }

@@ -117,7 +117,8 @@ fn require_git_repository(repo_root: &Path) -> Result<()> {
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository; `E2001` record
-/// exists; `E2002` path inside repository; `E2003` filesystem unsuitable;
+/// exists; `E2002` path inside repository; `E3003` a repository or record
+/// path that is not UTF-8; `E2003` filesystem unsuitable;
 /// `E2011` the repository already has a project file; `E2010` a malformed
 /// one; `E2006` binding conflicts or config directory unwritable;
 /// `Error::Io`.
@@ -160,6 +161,8 @@ pub fn init(
                 ),
             ));
         }
+        require_utf8(&repo_root)?;
+        require_utf8(&record_abs)?;
         let rename_probe = check_record_filesystem(&record_abs, probe_child)?;
         let project_id = format!("p-{}", &random_hex()[..16]);
         let owner_id = format!("o-{}", &random_hex()[..16]);
@@ -221,7 +224,8 @@ pub fn init(
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository (checked first, before
-/// anything is written); `E2007` no `record.json`; `E2010` the record's
+/// anything is written); `E2002` the record inside the repository; `E3003`
+/// a repository or record path that is not UTF-8; `E2007` no `record.json`; `E2010` the record's
 /// project ID is not of `tm init`'s form, so it would name no binding
 /// (checked before anything is written); `E2004` the repository's project
 /// file names another project; `E2006` a binding for the project names
@@ -235,6 +239,18 @@ pub fn attach(
     let repo_root = canonical_path(repo_root)?;
     require_git_repository(&repo_root)?;
     let record_abs = canonical_path(record_path)?;
+    if record_abs.starts_with(&repo_root) {
+        return Err(Error::code(
+            Code::E2002,
+            format!(
+                "the record path {} is inside the repository {}",
+                record_abs.display(),
+                repo_root.display()
+            ),
+        ));
+    }
+    require_utf8(&repo_root)?;
+    require_utf8(&record_abs)?;
     let record = Record::open(&record_abs)?;
     let project_id = record.header().project_id.clone();
     if !crate::project::is_project_id(&project_id) {
@@ -290,10 +306,12 @@ pub fn attach(
             repos: vec![repo_root.clone()],
         },
     };
+    // The binding first: a refused binding write then leaves no project
+    // file behind.
+    binding.write(&dirs)?;
     if let Some(p) = project_file {
         p.write(&repo_root)?;
     }
-    binding.write(&dirs)?;
     drop(record);
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
@@ -311,6 +329,20 @@ pub fn attach(
             rename_probe: None,
         },
     ))
+}
+
+/// The binding and the project file carry paths as UTF-8 text (11.3), so
+/// a repository or record path that is not UTF-8 is refused before
+/// anything is written (`E3003`), instead of being written lossily.
+fn require_utf8(path: &Path) -> Result<()> {
+    if path.to_str().is_some() {
+        Ok(())
+    } else {
+        Err(Error::code(
+            Code::E3003,
+            format!("{} is not a UTF-8 path", path.display()),
+        ))
+    }
 }
 
 #[cfg(test)]

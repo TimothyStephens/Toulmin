@@ -121,8 +121,13 @@ fn locate(
     file: &FileRow,
     row: &VersionRow,
 ) -> (VersionFacts, Option<Bytes>, Option<EventId>) {
-    let path = env.project.abs(&file.identity.path);
-    let on_disk = path.is_file() || path.is_dir();
+    // A path that resolves outside the repository is not on disk for a
+    // check: its bytes are never read (the kept copy serves, if any).
+    let (path, inside) = match env.project.abs_inside(&file.identity.path) {
+        Ok(p) => (p, true),
+        Err(_) => (env.project.abs(&file.identity.path), false),
+    };
+    let on_disk = inside && (path.is_file() || path.is_dir());
     let disk = if on_disk {
         super::file_register::candidate(env, &path)
             .ok()
@@ -622,6 +627,6 @@ pub fn recheck(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Result<R
 /// # Errors
 /// `Error::Io` when the file does not read.
 pub fn report_fingerprint(core: &Core, rel: &str) -> Result<EventId> {
-    let path = core.project.abs(rel);
+    let path = core.project.abs_inside(rel)?;
     Ok(tm_fsfacts::hash::hash_file(&path, &core.settings.hash_settings())?.fingerprint)
 }

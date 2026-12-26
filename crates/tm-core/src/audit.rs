@@ -413,8 +413,8 @@ fn write_report(core: &Core, args: &Args, report: &Value) -> Result<(EventId, Pa
     let html_path = dir.join(format!("{stem}.html"));
     let mut text = canonical::canonical(report)?;
     text.push('\n');
-    std::fs::write(&json_path, text).map_err(|e| Error::io(&json_path, e))?;
-    std::fs::write(&html_path, html(report, &report_hash)).map_err(|e| Error::io(&html_path, e))?;
+    crate::write_fresh(&json_path, text.as_bytes())?;
+    crate::write_fresh(&html_path, html(report, &report_hash).as_bytes())?;
     Ok((report_hash, json_path, html_path))
 }
 
@@ -514,7 +514,7 @@ fn rehash_files(
         {
             continue;
         }
-        let abs = locked.core.project.abs(&f.identity.path);
+        let abs = locked.core.project.abs_inside(&f.identity.path)?;
         let dependents: Vec<String> = {
             let mut tx = locked.core.tx()?;
             let r = tx.query_rows(

@@ -134,27 +134,46 @@ fn parse_holder(raw: &[u8]) -> LockHolder {
         .unwrap_or_else(LockHolder::malformed)
 }
 
+/// The most bytes a lock file is read for: a holder record is under 200.
+const LOCK_READ_CAP: u64 = 64 * 1024;
+
 fn read_lock_raw(main: &Path) -> Result<Option<Vec<u8>>> {
     refresh_dir(main);
-    let path = main.join("lock");
-    match std::fs::read(&path) {
-        Ok(raw) => Ok(Some(raw)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // The name may still exist as a dangling symbolic link: the
-            // exclusive create fails on it and this read finds nothing, so
-            // without this check the lock loop would spin on it forever.
-            match std::fs::symlink_metadata(&path) {
-                Ok(md) if md.file_type().is_symlink() => Err(Error::io(
-                    path,
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "main/lock is a dangling symbolic link",
-                    ),
-                )),
-                // Gone, or a regular lock another waiter created since the
-                // read: the caller reads again.
-                _ => Ok(None),
+    read_regular(&main.join("lock"))
+}
+
+/// Read the small file at `path` without following a link at its name
+/// (`O_NOFOLLOW`) or blocking on a FIFO put there (`O_NONBLOCK`), at most
+/// `LOCK_READ_CAP` bytes: `Ok(None)` when there is no file; a link or a
+/// file that is not regular is an `InvalidData` error naming it.
+fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let flags = i32::try_from(flags.bits())
+        .map_err(|_| Error::io(path, std::io::Error::other("open flags")))?;
+    let invalid = |what: &str| {
+        Error::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned()),
+        )
+    };
+    match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+        Ok(file) => {
+            let md = file.metadata().map_err(|e| Error::io(path, e))?;
+            if !md.file_type().is_file() {
+                return Err(invalid("is not a regular file"));
             }
+            let mut raw = Vec::new();
+            file.take(LOCK_READ_CAP)
+                .read_to_end(&mut raw)
+                .map_err(|e| Error::io(path, e))?;
+            Ok(Some(raw))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // O_NOFOLLOW met a link (dangling or not).
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            Err(invalid("is a symbolic link"))
         }
         Err(e) => Err(Error::io(path, e)),
     }
@@ -546,7 +565,10 @@ impl Record {
                     // holder write) is removed, not renamed over the
                     // displaced holder's record, which `finish_lock` reads.
                     let recorded_stale = holder.epoch == 0
-                        && std::fs::read(&stale).is_ok_and(|raw| parse_holder(&raw).epoch != 0);
+                        && read_regular(&stale)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|raw| parse_holder(&raw).epoch != 0);
                     let broken = if recorded_stale {
                         std::fs::remove_file(&path)
                     } else {
@@ -641,10 +663,10 @@ impl Record {
         // displaced holder, whichever waiter won the rename (3.1): read it
         // before it goes.
         let stale = main.join(STALE_LOCK);
-        let displaced = match std::fs::read(&stale) {
-            Ok(raw) => Some(parse_holder(&raw)).filter(|h| h.epoch != 0),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(cleanup(Error::io(&stale, e))),
+        let displaced = match read_regular(&stale) {
+            Ok(Some(raw)) => Some(parse_holder(&raw)).filter(|h| h.epoch != 0),
+            Ok(None) => None,
+            Err(e) => return Err(cleanup(e)),
         };
         if taken_over.is_none() {
             taken_over.clone_from(&displaced);

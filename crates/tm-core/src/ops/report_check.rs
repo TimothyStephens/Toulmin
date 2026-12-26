@@ -46,9 +46,10 @@ impl SpanRow {
 /// Scan one registered report's file now.
 ///
 /// # Errors
-/// `Error::Io` when the file does not read.
+/// `E3001` when the path resolves outside the repository; `Error::Io` when
+/// the file does not read.
 pub fn spans_of_report(core: &Core, rel: &str) -> Result<Vec<tm_claims::Span>> {
-    let text = crate::read_text(&core.project.abs(rel))?;
+    let text = crate::read_text(&core.project.abs_inside(rel)?)?;
     Ok(scan(&text))
 }
 
@@ -85,7 +86,8 @@ fn rows_of(report: ReportHandle, spans: &[tm_claims::Span]) -> Vec<SpanRow> {
 /// rescan skips it.
 ///
 /// # Errors
-/// `Error::Index`; `Error::Io` for a report file that exists but does not
+/// `Error::Index`; `E3001` for a report path that resolves outside the
+/// repository; `Error::Io` for a report file that exists but does not
 /// read.
 pub fn preflight(core: &mut Core, also: Option<&str>) -> Result<()> {
     let list = {
@@ -107,7 +109,8 @@ pub fn preflight(core: &mut Core, also: Option<&str>) -> Result<()> {
 /// whose file is missing keeps no rows. Returns every span.
 ///
 /// # Errors
-/// `Error::Index`; `Error::Io` for a report file that exists but does not
+/// `Error::Index`; `E3001` for a report path that resolves outside the
+/// repository; `Error::Io` for a report file that exists but does not
 /// read.
 pub fn rescan(core: &mut Core) -> Result<Vec<SpanRow>> {
     let list = {
@@ -118,7 +121,7 @@ pub fn rescan(core: &mut Core) -> Result<Vec<SpanRow>> {
     };
     let mut all = Vec::new();
     for r in list {
-        let path = core.project.abs(&r.path);
+        let path = core.project.abs_inside(&r.path)?;
         if !path.is_file() {
             continue;
         }

@@ -362,7 +362,7 @@ pub fn seal(main: &Path, n: u64) -> Result<()> {
     let tmp = main.join(format!("{}.jsonl.zst.tmp", segment_name(n)));
     let bytes = std::fs::read(&plain).map_err(|e| Error::io(&plain, e))?;
     {
-        let file = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+        let file = crate::create_fresh(&tmp)?;
         let mut enc =
             zstd::stream::write::Encoder::new(file, SEAL_LEVEL).map_err(|e| Error::io(&tmp, e))?;
         enc.include_checksum(true).map_err(|e| Error::io(&tmp, e))?;

@@ -6202,3 +6202,121 @@ fn sha256_hex(path: &Path) -> String {
         .unwrap()
         .to_owned()
 }
+
+/// The repository boundary holds at every read, not only at registration:
+/// a registered file swapped for a link to a file outside the repository
+/// is `E3001` for `tm file hash` and for the status scan.
+#[test]
+fn a_registered_file_replaced_by_a_link_out_of_the_repository_is_e3001() {
+    let p = Project::initialized();
+    std::fs::write(p.repo.join("victim.tsv"), "k\tn\na\t1\n").unwrap();
+    p.ok(&[
+        "file",
+        "register",
+        "victim.tsv",
+        "--title",
+        "v",
+        "--description",
+        "d",
+    ]);
+    let outside = p.tmp.path().join("outside.tsv");
+    std::fs::write(&outside, "k\tn\nb\t2\n").unwrap();
+    std::fs::remove_file(p.repo.join("victim.tsv")).unwrap();
+    std::os::unix::fs::symlink(&outside, p.repo.join("victim.tsv")).unwrap();
+    let (exit, v) = p.refused(&["file", "hash", "F1", "--again"]);
+    assert_eq!((exit, v["code"].as_str()), (1, Some("E3001")), "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("outside the repository"),
+        "{v}"
+    );
+    let (exit, v) = p.refused(&["status"]);
+    assert_eq!((exit, v["code"].as_str()), (1, Some("E3001")), "{v}");
+    let versions = p.json(&["file", "versions", "F1"]);
+    assert_eq!(
+        versions["versions"].as_array().map(Vec::len),
+        Some(1),
+        "no version of the outside bytes was recorded: {versions}"
+    );
+}
+
+/// `tm init --attach` refuses a record inside the repository (`E2002`), as
+/// `--record` does.
+#[test]
+fn attach_to_a_record_inside_the_repository_is_e2002() {
+    let p = Project::initialized();
+    let q = Project::empty();
+    std::fs::rename(p.tmp.path().join("record"), q.repo.join("rec")).unwrap();
+    let (exit, v) = q.refused(&["init", "--attach", "rec"]);
+    assert_eq!((exit, v["code"].as_str()), (1, Some("E2002")), "{v}");
+    assert!(!q.repo.join(".toulmin").exists(), "nothing was written");
+}
+
+/// A FIFO at `main/lock` is refused at once instead of blocking every
+/// reader of the lock; an empty lock file is named as holding no holder.
+#[test]
+fn a_fifo_or_an_empty_file_at_the_lock_name_is_reported_not_waited_on() {
+    let p = Project::initialized();
+    let lock = p.tmp.path().join("record").join("main").join("lock");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&lock)
+        .status()
+        .is_ok_and(|s| s.success());
+    if made {
+        // Polled with a deadline: without the fix the open blocks on the
+        // FIFO for ever, and the test must fail, not hang.
+        let mut child = p
+            .tm_std()
+            .args(["lock", "status"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("tm lock status blocked on the FIFO at main/lock");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        assert_eq!(status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("not a regular file"), "{stderr}");
+        std::fs::remove_file(&lock).unwrap();
+    } else {
+        eprintln!("skipped the FIFO half: mkfifo is not available");
+    }
+    std::fs::write(&lock, b"").unwrap();
+    let text = p.ok(&["lock", "status"]);
+    assert!(text.contains("names no holder"), "{text}");
+    std::fs::remove_file(&lock).unwrap();
+}
+
+/// An action file whose `exported_at` is not a time is `E8103` before
+/// anything else is checked (a crafted value carried terminal control
+/// sequences that rewrote the listing the owner confirms).
+#[test]
+fn an_action_file_whose_exported_at_is_not_a_time_is_e8103() {
+    let p = Project::initialized();
+    let file = p.repo.join("act.json");
+    std::fs::write(
+        &file,
+        concat!(
+            "{\"actions\":1,\"exported_at\":\"2026-12-26T00:00:00Z\\u001b[3A\",",
+            "\"chain_head\":\"sha256:",
+            "0000000000000000000000000000000000000000000000000000000000000000\",",
+            "\"items\":[]}"
+        ),
+    )
+    .unwrap();
+    let (exit, v) = p.refused(&["apply", file.to_str().unwrap()]);
+    assert_eq!((exit, v["code"].as_str()), (1, Some("E8103")), "{v}");
+    assert_eq!(v["field"].as_str(), Some("/exported_at"), "{v}");
+}
