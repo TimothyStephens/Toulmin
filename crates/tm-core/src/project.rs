@@ -37,11 +37,13 @@ impl Dirs {
     /// From the environment: `XDG_CONFIG_HOME` or `HOME/.config` for the
     /// config directory; `XDG_CACHE_HOME/toulmin` when set, else
     /// `$TMPDIR/toulmin-$UID`, else `/tmp/toulmin-$UID` (3.4; `tm doctor`
-    /// judges locality).
+    /// judges locality). Choosing the cache root creates it as the user's
+    /// own 0700 directory and passes over a candidate that is another
+    /// user's ([`crate::index::locate::cache_root`]).
     #[must_use]
     pub fn from_env() -> Dirs {
-        let config = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            Some(x) => PathBuf::from(x).join("toulmin"),
+        let config = match absolute_dir(std::env::var_os("XDG_CONFIG_HOME")) {
+            Some(x) => x.join("toulmin"),
             None => home().join(".config").join("toulmin"),
         };
         Dirs {
@@ -83,7 +85,8 @@ fn home() -> PathBuf {
         .map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
-fn uid() -> u32 {
+/// This process's user ID, as the owner of `/proc/self`.
+pub(crate) fn uid() -> u32 {
     use std::os::unix::fs::MetadataExt as _;
     std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
 }
@@ -94,6 +97,31 @@ fn hostname() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "localhost".to_owned())
+}
+
+/// True when `id` has item 73's project ID form: `p-` and 16 lowercase
+/// hex digits, the form `tm init` draws. The ID names files
+/// (`<config>/projects/<id>.json`, `<cache root>/<id>/`), and the
+/// project file sits in the repository, so any other text is refused
+/// before it reaches a path: an absolute or `..` ID would point the
+/// binding outside `<config>/projects/`.
+#[must_use]
+pub fn is_project_id(id: &str) -> bool {
+    id.len() == 18
+        && id.starts_with("p-")
+        && id[2..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn not_a_project_id(id: &str, file: &Path) -> Error {
+    Error::code(
+        Code::E2010,
+        format!(
+            "{} names project ID {id:?}, which is not `p-` and 16 lowercase hex digits",
+            file.display()
+        ),
+    )
 }
 
 /// `.toulmin/project.json`: `{"project":1,"project_id"}`.
@@ -113,7 +141,8 @@ impl ProjectFile {
     /// Read it; `Ok(None)` when absent.
     ///
     /// # Errors
-    /// `E2010` when it is present but malformed; `Error::Io`.
+    /// `E2010` when it is present but malformed, its project ID included
+    /// ([`is_project_id`]); `Error::Io`.
     pub fn read(repo_root: &Path) -> Result<Option<ProjectFile>> {
         let path = Self::path(repo_root);
         let Some(v) = read_small(&path)? else {
@@ -125,9 +154,10 @@ impl ProjectFile {
             .filter(|s| !s.is_empty())
             .filter(|_| v.get("project").and_then(Value::as_u64) == Some(1));
         match id {
-            Some(id) => Ok(Some(ProjectFile {
+            Some(id) if is_project_id(id) => Ok(Some(ProjectFile {
                 project_id: id.to_owned(),
             })),
+            Some(id) => Err(not_a_project_id(id, &path)),
             None => Err(Error::code(
                 Code::E2010,
                 format!("{} is not a project file", path.display()),
@@ -161,8 +191,18 @@ impl Binding {
     /// Read the binding for `project_id`; `Ok(None)` when absent.
     ///
     /// # Errors
-    /// `E2010` when it is present but malformed; `Error::Io`.
+    /// `E2010` when `project_id`, or the binding's own, is not a project
+    /// ID ([`is_project_id`]), or the binding is present but malformed;
+    /// `Error::Io`.
     pub fn read(dirs: &Dirs, project_id: &str) -> Result<Option<Binding>> {
+        if !is_project_id(project_id) {
+            return Err(Error::code(
+                Code::E2010,
+                format!(
+                    "project ID {project_id:?} is not `p-` and 16 lowercase hex digits, so it names no binding"
+                ),
+            ));
+        }
         let path = dirs.binding_path(project_id);
         let Some(v) = read_small(&path)? else {
             return Ok(None);
@@ -175,6 +215,9 @@ impl Binding {
             .get("project_id")
             .and_then(Value::as_str)
             .ok_or_else(bad)?;
+        if !is_project_id(id) {
+            return Err(not_a_project_id(id, &path));
+        }
         let record = v.get("record").and_then(Value::as_str).ok_or_else(bad)?;
         let repos = v
             .get("repos")
@@ -233,6 +276,13 @@ fn read_small(path: &Path) -> Result<Option<Value>> {
     }
 }
 
+/// An environment variable's directory when it is set and absolute: the
+/// base directory specification says a relative `XDG_*` path is invalid
+/// and to be ignored, and `TMPDIR` is read the same way.
+pub(crate) fn absolute_dir(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
 fn write_small(path: &Path, value: &Value) -> Result<()> {
     use std::io::Write as _;
     if let Some(parent) = path.parent() {
@@ -240,12 +290,30 @@ fn write_small(path: &Path, value: &Value) -> Result<()> {
     }
     let mut text = canonical::canonical(value)?;
     text.push('\n');
-    let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-    f.write_all(text.as_bytes())
+    // A fresh name and an exclusive create: a symbolic link planted at a
+    // fixed temporary name would otherwise have its target truncated and
+    // replaced. The rename replaces a link at `path` rather than following
+    // it.
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", tm_fsfacts::racy::random_hex()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
         .map_err(|e| Error::io(&tmp, e))?;
-    f.sync_all().map_err(|e| Error::io(&tmp, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    let written = (|| {
+        f.write_all(text.as_bytes())
+            .map_err(|e| Error::io(&tmp, e))?;
+        f.sync_all().map_err(|e| Error::io(&tmp, e))?;
+        std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Absolute, symlink-free form of a path that exists.
@@ -440,6 +508,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_relative_or_empty_directory_variable_is_ignored() {
+        let dir = |s: &str| absolute_dir(Some(std::ffi::OsString::from(s)));
+        assert_eq!(dir("/abs/path"), Some(PathBuf::from("/abs/path")));
+        assert_eq!(dir("relative/path"), None);
+        assert_eq!(dir(""), None);
+        assert_eq!(absolute_dir(None), None);
+    }
+
+    /// A symbolic link at the file's path is replaced, not followed, and
+    /// no temporary file is left behind.
+    #[test]
+    fn write_small_replaces_a_link_and_leaves_no_temporary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tmp.path().join("victim");
+        std::fs::write(&victim, "keep me").unwrap();
+        let target = tmp.path().join("sub").join("project.json");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        write_small(&target, &json!({"a": 1})).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(!std::fs::symlink_metadata(&target).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"a\":1}\n");
+        let left: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["project.json"], "{left:?}");
+    }
+
+    #[test]
     fn project_and_binding_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = Dirs::under(tmp.path());
@@ -447,20 +545,27 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         assert!(ProjectFile::read(&repo).unwrap().is_none());
         ProjectFile {
-            project_id: "p-1".into(),
+            project_id: "p-0123456789abcdef".into(),
         }
         .write(&repo)
         .unwrap();
-        assert_eq!(ProjectFile::read(&repo).unwrap().unwrap().project_id, "p-1");
+        assert_eq!(
+            ProjectFile::read(&repo).unwrap().unwrap().project_id,
+            "p-0123456789abcdef"
+        );
         assert_eq!(find_repo_root(&repo.join("a/b")), Some(repo.clone()));
         let b = Binding {
-            project_id: "p-1".into(),
+            project_id: "p-0123456789abcdef".into(),
             record: tmp.path().join("rec"),
             repos: vec![repo.clone()],
         };
         b.write(&dirs).unwrap();
-        assert_eq!(Binding::read(&dirs, "p-1").unwrap(), Some(b));
-        assert!(Binding::read(&dirs, "p-2").unwrap().is_none());
+        assert_eq!(Binding::read(&dirs, "p-0123456789abcdef").unwrap(), Some(b));
+        assert!(
+            Binding::read(&dirs, "p-00000000000000aa")
+                .unwrap()
+                .is_none()
+        );
         // The record is missing: E2007 from the Record.
         let e = Project::open(&repo, dirs.clone()).unwrap_err();
         assert_eq!(e.catalog_code(), Some(Code::E2007));
@@ -468,7 +573,7 @@ mod tests {
         let other = tmp.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
         ProjectFile {
-            project_id: "p-1".into(),
+            project_id: "p-0123456789abcdef".into(),
         }
         .write(&other)
         .unwrap();
@@ -489,8 +594,97 @@ mod tests {
         let e = Project::open(&broken, dirs.clone()).unwrap_err();
         assert_eq!(e.catalog_code(), Some(Code::E2010));
         // A binding present but malformed: E2010.
-        std::fs::write(dirs.binding_path("p-3"), "{\"binding\":1}\n").unwrap();
-        let e = Binding::read(&dirs, "p-3").unwrap_err();
+        std::fs::write(dirs.binding_path("p-00000000000000bb"), "{\"binding\":1}\n").unwrap();
+        let e = Binding::read(&dirs, "p-00000000000000bb").unwrap_err();
         assert_eq!(e.catalog_code(), Some(Code::E2010));
+    }
+
+    /// Opening a project makes the cache root the user's own 0700
+    /// directory: a root that is not a directory is refused with `E2003`,
+    /// and an open root of this user's is tightened to 0700.
+    #[test]
+    fn opening_a_project_refuses_an_unusable_cache_root_and_tightens_an_open_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = crate::testutil::Fixture::init();
+        let cache = f.tmp.path().join("cache");
+        let real = f.tmp.path().join("real-cache");
+        std::fs::rename(&cache, &real).unwrap();
+        std::fs::write(&cache, b"not a directory").unwrap();
+        let open = || {
+            crate::Core::open(
+                &f.repo,
+                Dirs::under(f.tmp.path()),
+                tm_formats::envelope::SourceKind::Cli,
+            )
+        };
+        let e = open()
+            .err()
+            .unwrap_or_else(|| panic!("a file as the cache root opened"));
+        assert!(
+            e.catalog_code() == Some(Code::E2003) && e.to_string().contains("not a directory"),
+            "{e}"
+        );
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::rename(&real, &cache).unwrap();
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+        open().unwrap_or_else(|e| panic!("{e}"));
+        let mode = std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    /// A project ID not of item 73's form is refused with `E2010` before
+    /// it names a file: in the project file (an absolute path or `..`
+    /// would point the binding outside `<config>/projects/`), as the
+    /// argument to `Binding::read`, and inside a binding.
+    #[test]
+    fn a_project_id_not_of_the_init_form_is_e2010_before_it_names_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".toulmin")).unwrap();
+        for id in [
+            "/tmp/elsewhere",
+            "../../x",
+            "p-1",
+            "p-0123456789ABCDEF",
+            "p-0123456789abcdef0",
+        ] {
+            assert!(!is_project_id(id), "{id:?}");
+            ProjectFile {
+                project_id: id.to_owned(),
+            }
+            .write(&repo)
+            .unwrap();
+            for e in [
+                ProjectFile::read(&repo).unwrap_err(),
+                Project::open(&repo, dirs.clone()).unwrap_err(),
+            ] {
+                assert!(
+                    e.catalog_code() == Some(Code::E2010)
+                        && e.to_string().contains("16 lowercase hex digits"),
+                    "{id:?}: {e}"
+                );
+            }
+            let e = Binding::read(&dirs, id).unwrap_err();
+            assert!(
+                e.catalog_code() == Some(Code::E2010) && e.to_string().contains("names no binding"),
+                "{id:?}: {e}"
+            );
+        }
+        let good = "p-0123456789abcdef";
+        assert!(is_project_id(good));
+        std::fs::create_dir_all(dirs.config.join("projects")).unwrap();
+        let mut text = canonical::canonical(
+            &json!({"binding": 1, "project_id": "../x", "record": "/r", "repos": []}),
+        )
+        .unwrap();
+        text.push('\n');
+        std::fs::write(dirs.binding_path(good), text).unwrap();
+        let e = Binding::read(&dirs, good).unwrap_err();
+        assert!(
+            e.catalog_code() == Some(Code::E2010)
+                && e.to_string().contains("16 lowercase hex digits"),
+            "{e}"
+        );
     }
 }

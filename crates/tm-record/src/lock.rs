@@ -139,7 +139,23 @@ fn read_lock_raw(main: &Path) -> Result<Option<Vec<u8>>> {
     let path = main.join("lock");
     match std::fs::read(&path) {
         Ok(raw) => Ok(Some(raw)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The name may still exist as a dangling symbolic link: the
+            // exclusive create fails on it and this read finds nothing, so
+            // without this check the lock loop would spin on it forever.
+            match std::fs::symlink_metadata(&path) {
+                Ok(md) if md.file_type().is_symlink() => Err(Error::io(
+                    path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "main/lock is a dangling symbolic link",
+                    ),
+                )),
+                // Gone, or a regular lock another waiter created since the
+                // read: the caller reads again.
+                _ => Ok(None),
+            }
+        }
         Err(e) => Err(Error::io(path, e)),
     }
 }
@@ -340,13 +356,13 @@ fn truncate_torn_tail(main: &Path, head: &Head) -> Result<Option<TornTail>> {
     // A sealing that completed before its batch's HEAD rename (3.1): the
     // plain segment after a packed-only HEAD.segment is uncommitted.
     if packed && !plain {
-        let orphan = plain_path(main, head.segment + 1);
+        let orphan = plain_path(main, head.segment.saturating_add(1));
         match std::fs::metadata(&orphan) {
             Ok(md) => {
                 std::fs::remove_file(&orphan).map_err(|e| Error::io(&orphan, e))?;
                 fsync_dir(main)?;
                 torn_tail = Some(TornTail {
-                    segment: head.segment + 1,
+                    segment: head.segment.saturating_add(1),
                     offset: 0,
                     bytes: md.len(),
                 });
@@ -425,7 +441,11 @@ impl Record {
                 // by renaming it aside: exactly one waiter wins the rename.
                 if read_lock_raw(&main)?.as_deref() == Some(raw.as_slice()) {
                     match std::fs::rename(&path, main.join(STALE_LOCK)) {
-                        Ok(()) => taken_over = Some(holder),
+                        // 3.1: a holder is displaced only when the file
+                        // parses as one; an empty or torn file (a writer
+                        // killed between creating and writing it) names no
+                        // holder, so no `lock.taken_over` is recorded.
+                        Ok(()) => taken_over = (holder.epoch != 0).then_some(holder),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(Error::io(&path, e)),
                     }
@@ -492,7 +512,26 @@ impl Record {
             e
         };
         let found = Head::read(&main).map_err(cleanup)?;
-        let epoch = found.epoch + 1;
+        // The stale file a takeover renamed aside, if any, holds the
+        // displaced holder, whichever waiter won the rename (3.1): read it
+        // before it goes.
+        let stale = main.join(STALE_LOCK);
+        let displaced = match std::fs::read(&stale) {
+            Ok(raw) => Some(parse_holder(&raw)).filter(|h| h.epoch != 0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(cleanup(Error::io(&stale, e))),
+        };
+        if taken_over.is_none() {
+            taken_over.clone_from(&displaced);
+        }
+        // Above HEAD's epoch and above the displaced holder's: a holder
+        // taken over before it committed never raised HEAD's, and a
+        // batch it still writes must not share this epoch.
+        let epoch = found
+            .epoch
+            .max(taken_over.as_ref().map_or(0, |h| h.epoch))
+            .max(displaced.as_ref().map_or(0, |h| h.epoch))
+            + 1;
         let now = now_at();
         let holder = LockHolder {
             host: host_name(opts),
@@ -503,27 +542,17 @@ impl Record {
         };
         write_in_place(&file, &holder).map_err(|e| cleanup(Error::io(&path, e)))?;
         fsync_dir(&main).map_err(cleanup)?;
-        // The stale file a takeover renamed aside, if any, holds the
-        // displaced holder, whichever waiter won the rename (3.1): read it
-        // before it goes.
-        let stale = main.join(STALE_LOCK);
-        match std::fs::read(&stale) {
-            Ok(raw) => {
-                if taken_over.is_none() {
-                    let displaced = parse_holder(&raw);
-                    if displaced.epoch != 0 {
-                        taken_over = Some(displaced);
-                    }
-                }
-                std::fs::remove_file(&stale).map_err(|e| cleanup(Error::io(&stale, e)))?;
-                fsync_dir(&main).map_err(cleanup)?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(cleanup(Error::io(&stale, e))),
-        }
         // Lock-time HEAD write (11.21): the incremented epoch, the rest unchanged.
         let head = Head { epoch, ..found };
         head.write_checked(&main, Some(epoch)).map_err(cleanup)?;
+        // The stale file goes only once HEAD carries the higher epoch: had
+        // the HEAD write failed, the next taker would still read the
+        // displaced holder's epoch from it.
+        match std::fs::remove_file(&stale) {
+            Ok(()) => fsync_dir(&main).map_err(cleanup)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(cleanup(Error::io(&stale, e))),
+        }
         let torn_tail = truncate_torn_tail(&main, &head).map_err(cleanup)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {

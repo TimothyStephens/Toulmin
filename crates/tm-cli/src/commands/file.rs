@@ -34,6 +34,17 @@ fn checksum_json(c: Option<&Compared>) -> Value {
 
 #[allow(clippy::too_many_lines, reason = "one arm per verb of the object")]
 pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
+    // Usage errors exit 2 before the project is opened, so a bad flag is
+    // not reported as a missing project (exit 1).
+    if let FileCmd::Rows {
+        cited,
+        start,
+        limit,
+        ..
+    } = &cmd
+    {
+        super::range_flags_with_keys("file rows", cited, *start, *limit);
+    }
     let mut core = open()?;
     match cmd {
         FileCmd::Register {
@@ -151,16 +162,13 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
             start,
             limit,
             columns,
-        } => {
-            super::range_flags_with_keys("file rows", &cited, start, limit);
-            query(files::rows_from_spelling(
-                &mut core,
-                &cited,
-                start,
-                limit,
-                columns.as_deref(),
-            )?)
-        }
+        } => query(files::rows_from_spelling(
+            &mut core,
+            &cited,
+            start,
+            limit,
+            columns.as_deref(),
+        )?),
         FileCmd::Lineage { handle, depth } => {
             query(files::files_lineage(&mut core, &handle, depth)?)
         }
@@ -235,11 +243,11 @@ pub fn run(cap: &OwnerCap, cmd: FileCmd) -> Run {
             )
         }
         FileCmd::Panels { handle, names } => {
-            let ev = file_panels::set(&mut core, cap, &handle, &names)?;
+            let (version, ev) = file_panels::set(&mut core, cap, &handle, &names)?;
             owner_done(
                 &core,
-                json!({"version": handle, "panels": names, "event": ev.as_str()}),
-                format!("panels {} set on {handle}", names.join(", ")),
+                json!({"version": version.to_string(), "panels": names, "event": ev.as_str()}),
+                format!("panels {} set on {version}", names.join(", ")),
             )
         }
     }

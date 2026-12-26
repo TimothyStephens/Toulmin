@@ -59,9 +59,9 @@ dependencies = [
 
 [[package]]
 name = "ammonia"
-version = "4.2.5"
+version = "4.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b34ca49e407c06daac53f0c4debe8ff5df9cc2a4e9369d164a5d86ef8c219319"
+checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -1646,6 +1646,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "seq-macro",
+ "snap",
  "twox-hash",
  "zstd 0.14.4",
 ]
@@ -2095,6 +2096,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2298,7 +2305,6 @@ dependencies = [
  "insta",
  "proptest",
  "serde_json",
- "sha2",
  "tempfile",
  "tm-duckdb",
  "tm-files",
@@ -2312,7 +2318,6 @@ dependencies = [
  "serde_json",
  "tm-formats",
  "tm-index",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -2337,7 +2342,6 @@ dependencies = [
  "askama",
  "pulldown-cmark",
  "serde_json",
- "sha2",
  "tempfile",
  "tm-checker",
  "tm-claims",
@@ -2369,7 +2373,6 @@ dependencies = [
  "md-5",
  "parquet",
  "serde_json",
- "sha2",
  "tempfile",
  "tm-duckdb",
  "tm-formats",
@@ -2404,6 +2407,7 @@ name = "tm-index"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "tempfile",
 ]
 
 [[package]]

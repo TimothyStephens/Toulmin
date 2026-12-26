@@ -3,7 +3,7 @@
 //! Unicode whitespace replaced by one space, trimmed. A span with inline
 //! code is not checkable.
 
-use unicode_normalization::UnicodeNormalization;
+use tm_formats::sort_order::nfc;
 
 use crate::spans::Span;
 
@@ -21,10 +21,10 @@ pub enum Drift {
 /// The 11.22 normalization for drift.
 #[must_use]
 pub fn normalize(s: &str) -> String {
-    let nfc: String = s.nfc().collect();
-    let mut out = String::with_capacity(nfc.len());
+    let text = nfc(s);
+    let mut out = String::with_capacity(text.len());
     let mut in_space = false;
-    for c in nfc.chars() {
+    for c in text.chars() {
         if c.is_whitespace() {
             in_space = true;
         } else {

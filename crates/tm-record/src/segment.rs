@@ -3,7 +3,7 @@
 //! and verification share.
 
 use std::fmt::Write as _;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -34,6 +34,30 @@ pub fn plain_path(main: &Path, n: u64) -> PathBuf {
 #[must_use]
 pub fn packed_path(main: &Path, n: u64) -> PathBuf {
     main.join(format!("{}.jsonl.zst", segment_name(n)))
+}
+
+/// The highest segment number with a plain or packed file in `main`, 0
+/// when there is none.
+///
+/// # Errors
+/// `Error::Io` when `main` cannot be listed.
+pub fn highest_present(main: &Path) -> Result<u64> {
+    let mut highest = 0;
+    for entry in std::fs::read_dir(main).map_err(|e| Error::io(main, e))? {
+        let entry = entry.map_err(|e| Error::io(main, e))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix("seg-") else {
+            continue;
+        };
+        let digits = rest
+            .strip_suffix(".jsonl.zst")
+            .or_else(|| rest.strip_suffix(".jsonl"));
+        if let Some(n) = digits.and_then(|d| d.parse::<u64>().ok()) {
+            highest = highest.max(n);
+        }
+    }
+    Ok(highest)
 }
 
 /// The header line of a batch.
@@ -381,16 +405,6 @@ pub fn resume_seal(main: &Path, n: u64) -> Result<()> {
     } else {
         seal(main, n)
     }
-}
-
-/// Decode a reader fully (used by tests and the object store).
-///
-/// # Errors
-/// `std::io::Error` from zstd.
-pub fn decode_all(mut r: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    r.read_to_end(&mut buf)?;
-    zstd::decode_all(&buf[..])
 }
 
 #[cfg(test)]

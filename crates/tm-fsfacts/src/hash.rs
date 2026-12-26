@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,8 @@ pub type Fingerprint = EventId;
 pub struct HashSettings {
     /// `hashing.threads`: files hashed at once (1 to 256).
     pub threads: usize,
-    /// `hashing.bandwidth_mib`: MiB per second per thread, 0 for no cap.
+    /// `hashing.bandwidth_mib`: MiB per second for the whole run, shared
+    /// by every thread of [`hash_files`], 0 for no cap.
     pub bandwidth_mib: u64,
 }
 
@@ -62,33 +64,60 @@ fn finish(h: Sha256) -> Fingerprint {
     EventId::parse(&s).unwrap_or_else(|| unreachable!("a hex digest is an ID"))
 }
 
-/// Hash a reader to its end, throttled to `bandwidth_mib` when non-zero.
-///
-/// # Errors
-/// Read errors, as `Error::Io` at `path` (the caller's name for the reader).
-pub fn hash_reader(
+/// The read buffer of one worker, reused across its files.
+const BUF_BYTES: usize = 1 << 20;
+
+/// The bandwidth cap of one hashing run: the bytes every thread has hashed
+/// since the run began, against one clock, so the cap holds for the run
+/// as a whole and not per thread.
+struct Throttle {
+    start: Instant,
+    bytes: AtomicU64,
+    bytes_per_second: f64,
+}
+
+impl Throttle {
+    #[allow(clippy::cast_precision_loss, reason = "a rate, not an exact count")]
+    fn new(bandwidth_mib: u64) -> Option<Throttle> {
+        (bandwidth_mib > 0).then(|| Throttle {
+            start: Instant::now(),
+            bytes: AtomicU64::new(0),
+            bytes_per_second: bandwidth_mib as f64 * 1_048_576.0,
+        })
+    }
+
+    /// Count `n` more bytes and sleep until the run's total fits under
+    /// the cap.
+    #[allow(clippy::cast_precision_loss, reason = "a rate, not an exact count")]
+    fn pace(&self, n: u64) {
+        let total = self.bytes.fetch_add(n, Ordering::Relaxed) + n;
+        let allowed = Duration::from_secs_f64(total as f64 / self.bytes_per_second);
+        thread::sleep(allowed.saturating_sub(self.start.elapsed()));
+    }
+}
+
+fn hash_reader_with(
     mut r: impl Read,
     path: &Path,
-    settings: &HashSettings,
+    throttle: Option<&Throttle>,
+    buf: &mut [u8],
 ) -> Result<Hashed, Error> {
     let start = Instant::now();
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
     let mut bytes = 0u64;
     loop {
-        let n = r.read(&mut buf).map_err(|e| Error::io(path, e))?;
+        let n = match r.read(buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Error::io(path, e)),
+        };
         if n == 0 {
             break;
         }
         h.update(&buf[..n]);
         bytes += n as u64;
-        if settings.bandwidth_mib > 0 {
-            // Sleep until the bytes so far fit under the cap.
-            #[allow(clippy::cast_precision_loss, reason = "a rate, not an exact count")]
-            let allowed = Duration::from_secs_f64(
-                bytes as f64 / (settings.bandwidth_mib as f64 * 1_048_576.0),
-            );
-            thread::sleep(allowed.saturating_sub(start.elapsed()));
+        if let Some(t) = throttle {
+            t.pace(n as u64);
         }
     }
     Ok(Hashed {
@@ -98,53 +127,86 @@ pub fn hash_reader(
     })
 }
 
+/// Hash a reader to its end, throttled to `bandwidth_mib` when non-zero.
+/// A read interrupted by a signal is retried.
+///
+/// # Errors
+/// Read errors, as `Error::Io` at `path` (the caller's name for the reader).
+pub fn hash_reader(r: impl Read, path: &Path, settings: &HashSettings) -> Result<Hashed, Error> {
+    let throttle = Throttle::new(settings.bandwidth_mib);
+    hash_reader_with(r, path, throttle.as_ref(), &mut vec![0u8; BUF_BYTES])
+}
+
+fn hash_file_with(
+    path: &Path,
+    throttle: Option<&Throttle>,
+    buf: &mut [u8],
+) -> Result<Hashed, Error> {
+    // A FIFO would block the open until a writer comes, and a device or a
+    // socket has no bytes to hash: refused before the open. A FIFO put in
+    // place between this stat and the open would still block; that needs
+    // a writer racing a scan of its own project, which this does not guard.
+    let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
+    if !md.is_file() {
+        return Err(Error::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"),
+        ));
+    }
+    let file = File::open(path).map_err(|e| Error::io(path, e))?;
+    hash_reader_with(file, path, throttle, buf)
+}
+
 /// Hash one file.
 ///
 /// # Errors
-/// `Error::Io` when the file cannot be opened or read.
+/// `Error::Io` when the file cannot be opened or read, or is not a regular
+/// file (`InvalidInput`: a FIFO, a device, a socket).
 pub fn hash_file(path: &Path, settings: &HashSettings) -> Result<Hashed, Error> {
-    let file = File::open(path).map_err(|e| Error::io(path, e))?;
-    hash_reader(file, path, settings)
+    let throttle = Throttle::new(settings.bandwidth_mib);
+    hash_file_with(path, throttle.as_ref(), &mut vec![0u8; BUF_BYTES])
 }
 
-/// Hash several files with up to `settings.threads` threads; results are in
-/// the input's order.
+/// Hash several files with up to `settings.threads` threads, under one
+/// bandwidth cap for the whole run; results are in the input's order.
 #[must_use]
 pub fn hash_files(paths: &[PathBuf], settings: &HashSettings) -> Vec<Result<Hashed, Error>> {
     let threads = settings.threads.clamp(1, 256).min(paths.len().max(1));
+    let throttle = Throttle::new(settings.bandwidth_mib);
     if threads == 1 {
-        return paths.iter().map(|p| hash_file(p, settings)).collect();
+        let mut buf = vec![0u8; BUF_BYTES];
+        return paths
+            .iter()
+            .map(|p| hash_file_with(p, throttle.as_ref(), &mut buf))
+            .collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<Option<Result<Hashed, Error>>> = (0..paths.len()).map(|_| None).collect();
-    let slots = std::sync::Mutex::new(&mut results);
-    thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= paths.len() {
-                        break;
+    // Each worker returns what it hashed, by index; a worker's panic is
+    // raised again here, as `thread::scope` would raise it.
+    let mut done: Vec<(usize, Result<Hashed, Error>)> = thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = Vec::new();
+                    let mut buf = vec![0u8; BUF_BYTES];
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= paths.len() {
+                            break;
+                        }
+                        mine.push((i, hash_file_with(&paths[i], throttle.as_ref(), &mut buf)));
                     }
-                    let r = hash_file(&paths[i], settings);
-                    if let Ok(mut guard) = slots.lock() {
-                        guard[i] = Some(r);
-                    }
-                }
-            });
-        }
-    });
-    results
-        .into_iter()
-        .map(|r| {
-            r.unwrap_or_else(|| {
-                Err(Error::io(
-                    "",
-                    std::io::Error::other("hashing thread panicked"),
-                ))
+                    mine
+                })
             })
-        })
-        .collect()
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 #[cfg(test)]
@@ -181,5 +243,53 @@ mod tests {
             "{:?}",
             slow.elapsed
         );
+    }
+
+    /// The cap is for the run: two threads hashing 1.5 MiB each at 16
+    /// MiB/s take at least the 187 ms that 3 MiB take, not half of it.
+    #[test]
+    fn the_bandwidth_cap_is_shared_by_the_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (0..2u8)
+            .map(|i| {
+                let p = dir.path().join(format!("{i}.bin"));
+                std::fs::write(&p, vec![i; 3 << 19]).unwrap();
+                p
+            })
+            .collect();
+        let capped = HashSettings {
+            threads: 2,
+            bandwidth_mib: 16,
+        };
+        let started = Instant::now();
+        let out = hash_files(&paths, &capped);
+        let elapsed = started.elapsed();
+        assert!(out.iter().all(Result::is_ok), "{out:?}");
+        assert!(elapsed >= Duration::from_millis(180), "{elapsed:?}");
+    }
+
+    /// A read interrupted by a signal is retried, not reported.
+    #[test]
+    fn an_interrupted_read_is_retried() {
+        struct Flaky<'a> {
+            data: &'a [u8],
+            interrupted: bool,
+        }
+        impl Read for Flaky<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                self.data.read(buf)
+            }
+        }
+        let r = Flaky {
+            data: b"abc",
+            interrupted: false,
+        };
+        let h = hash_reader(r, Path::new("mem"), &HashSettings::default()).unwrap();
+        assert_eq!(h.fingerprint, fingerprint_of(b"abc"));
+        assert_eq!(h.bytes, 3);
     }
 }

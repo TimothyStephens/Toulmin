@@ -70,9 +70,6 @@ def check_case(case_dir):
             loaded[name] = tables.in_key_order(tables.read_table(data, specs[name]))
 
         parsed = ops.validate_shape(steps)
-        for name in steps["tables"]:
-            if name not in specs:
-                raise CheckError("E6002", f"no parse spec for table {name!r}", ops.pointer("tables", name))
         schema = ops.validate_against_specs(steps, parsed, specs)
         parsed_assertion = assertion.validate_shape(assertion_doc)
         assertion.validate_against_schema(parsed_assertion, schema.types, schema.key)

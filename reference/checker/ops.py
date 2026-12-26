@@ -133,14 +133,19 @@ def validate_shape(steps):
     by op index: {i: node}."""
     if not isinstance(steps, dict):
         raise wrong_type("", "steps is an object")
-    if "steps" not in steps:
-        raise absent("/steps")
+    # 11.8's top-level order: the required members, then an undefined one
+    # (the first in 11.1's member order), then the values in member order.
+    for key in ("steps", "tables", "from", "ops"):
+        if key not in steps:
+            raise absent("/" + key)
+    undefined = [k for k in steps if k not in ("steps", "tables", "from", "ops")]
+    if undefined:
+        k = min(undefined, key=lambda name: name.encode("utf-16-be"))
+        raise CheckError("E6002", f"{k!r} is not a member of steps", pointer(k))
     if not _is_int(steps["steps"]):
         raise wrong_type("/steps", "steps is an integer")
     if steps["steps"] != STEPS_VERSION:
         raise not_a_choice("/steps", steps["steps"], [str(STEPS_VERSION)])
-    if "tables" not in steps:
-        raise absent("/tables")
     tables = steps["tables"]
     if not isinstance(tables, dict):
         raise wrong_type("/tables", "tables is an object")
@@ -149,19 +154,12 @@ def validate_shape(steps):
     for name, handle in tables.items():
         if not isinstance(handle, str) or not HANDLE_RE.fullmatch(handle):
             raise wrong_type(pointer("tables", name), "a version handle is required")
-    if "from" not in steps:
-        raise absent("/from")
     if not isinstance(steps["from"], str):
         raise wrong_type("/from", "from is a string")
     if steps["from"] not in tables:
         raise CheckError("E6002", f"from names no entry of tables", "/from")
-    if "ops" not in steps:
-        raise absent("/ops")
     if not isinstance(steps["ops"], list):
         raise wrong_type("/ops", "ops is a list")
-    for k in steps:
-        if k not in ("steps", "tables", "from", "ops"):
-            raise CheckError("E6002", f"{k!r} is not a member of steps", pointer(k))
     parsed = {}
     ordered = False
     for i, op in enumerate(steps["ops"]):
@@ -287,9 +285,12 @@ class Schema:
 def validate_against_specs(steps, parsed, specs):
     """Check the steps against the cited specs (11.8). `specs` maps a table
     name to its parse spec. Returns the final Schema."""
+    # 11.8: a `tables` entry with no parse spec is E6002 at `/tables/<name>`,
+    # checked before any op, whether or not an op uses it.
     for name in steps["tables"]:
-        if name in specs:
-            check_spec(specs[name])
+        if name not in specs:
+            raise CheckError("E6002", f"no parse spec for table {name!r}", pointer("tables", name))
+        check_spec(specs[name])
     schema = Schema(spec_columns(specs[steps["from"]]), specs[steps["from"]]["key"])
     for i, op in enumerate(steps["ops"]):
         schema = _check_op(i, op, parsed.get(i), schema, specs)
@@ -357,6 +358,11 @@ def _check_op(i, op, expr, schema, specs):
                 raise CheckError("E6002", f"column {a['as']!r} is already present", af + "/as")
             names.add(a["as"])
             columns.append((a["as"], t))
+        # A `by` column may carry one of the names group adds (a second
+        # group by the first one's member_count): 11.8 refuses the step.
+        for extra in GROUP_EXTRA:
+            if extra in names:
+                raise CheckError("E6002", f"column {extra!r} is already present", f)
         columns += [("member_count", "int"), ("member_keys_hash", "str")]
         return Schema(columns, op["by"])
     if name == "join":

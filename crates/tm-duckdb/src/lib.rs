@@ -89,7 +89,6 @@ impl From<arrow::error::ArrowError> for Error {
 pub struct Engine {
     conn: Connection,
     settings: EngineSettings,
-    registered: Vec<ArrowBatchRegistration>,
 }
 
 /// The build flavour of this binary.
@@ -124,17 +123,14 @@ pub fn open(settings: EngineSettings) -> Result<Engine, Error> {
         settings.temp_directory.replace('\'', "''")
     ))?;
     conn.register_table_function::<ArrowVTab>("arrow")?;
-    Ok(Engine {
-        conn,
-        settings,
-        registered: Vec::new(),
-    })
+    Ok(Engine { conn, settings })
 }
 
 impl Engine {
     /// Register an Arrow batch as table `name`. The batch is copied into a
     /// `DuckDB` table of that name, so later queries do not depend on the
-    /// Arrow buffers staying alive.
+    /// Arrow buffers staying alive; the batch is released when this
+    /// returns.
     ///
     /// # Errors
     /// `Error::Duckdb`.
@@ -145,7 +141,6 @@ impl Engine {
             quote_ident(name)
         );
         self.conn.execute(&sql, [&reg])?;
-        self.registered.push(reg);
         Ok(())
     }
 
@@ -160,23 +155,21 @@ impl Engine {
         let limit = Duration::from_secs(self.settings.call_seconds.max(1));
         let handle = self.conn.interrupt_handle();
         let fired = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
+        // The timer sleeps on the channel: dropping the sender when the
+        // query returns wakes it at once, so a short query pays no poll
+        // interval.
+        let (done, wake) = std::sync::mpsc::channel::<()>();
         let timer = {
-            let (fired, stop) = (Arc::clone(&fired), Arc::clone(&stop));
+            let fired = Arc::clone(&fired);
             std::thread::spawn(move || {
-                let start = std::time::Instant::now();
-                while !stop.load(Ordering::SeqCst) {
-                    if start.elapsed() >= limit {
-                        fired.store(true, Ordering::SeqCst);
-                        handle.interrupt();
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+                if wake.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    fired.store(true, Ordering::SeqCst);
+                    handle.interrupt();
                 }
             })
         };
         let result = self.run(sql);
-        stop.store(true, Ordering::SeqCst);
+        drop(done);
         let _ = timer.join();
         match result {
             Err(Error::Duckdb(_)) if fired.load(Ordering::SeqCst) => Err(Error::Timeout(limit)),
@@ -186,7 +179,9 @@ impl Engine {
 
     fn run(&self, sql: &str) -> Result<RecordBatch, Error> {
         let mut stmt = self.conn.prepare(sql)?;
-        let batches: Vec<RecordBatch> = stmt.query_arrow([])?.collect();
+        // `stream_arrow` reports a fetch error (an interrupt mid-result)
+        // as an item; `query_arrow` would panic on one.
+        let batches: Vec<RecordBatch> = stmt.stream_arrow([])?.collect::<Result<_, _>>()?;
         let schema = stmt.schema();
         if batches.is_empty() {
             return Ok(RecordBatch::new_empty(schema));
@@ -223,7 +218,9 @@ impl Engine {
     }
 
     /// The settings as `DuckDB` reports them, for the NFR Budgets snapshot:
-    /// `(threads, memory_limit, temp_directory, autoinstall, autoload)`.
+    /// `(name, value)` pairs for `autoinstall_known_extensions`,
+    /// `autoload_known_extensions`, `memory_limit`, `temp_directory` and
+    /// `threads`, in that (name) order.
     ///
     /// # Errors
     /// `Error::Duckdb`.
@@ -339,5 +336,29 @@ mod tests {
         let r = engine.query("SELECT count(*) FROM range(100000000000)");
         assert!(matches!(r, Err(Error::Timeout(_))), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    /// A query that finishes at once does not wait for a timer poll: the
+    /// timer's cost over the bare statement is well under the five
+    /// milliseconds a ten-millisecond poll added on average.
+    #[test]
+    fn a_short_query_does_not_pay_a_poll_interval() {
+        let engine = open(settings()).unwrap();
+        let n = 200u32;
+        let bare = std::time::Instant::now();
+        for _ in 0..n {
+            engine.run("SELECT 1").unwrap();
+        }
+        let bare = bare.elapsed();
+        let timed = std::time::Instant::now();
+        for _ in 0..n {
+            engine.query("SELECT 1").unwrap();
+        }
+        let timed = timed.elapsed();
+        let overhead = timed.saturating_sub(bare) / n;
+        assert!(
+            overhead < Duration::from_millis(3),
+            "timer overhead {overhead:?} per query (bare {bare:?}, timed {timed:?})"
+        );
     }
 }

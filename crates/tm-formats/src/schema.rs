@@ -116,8 +116,9 @@ pub(crate) fn nonempty_string<'a>(
     Ok(s)
 }
 
-/// A member that must be one of `allowed`; anything else (including a
-/// non-string) is `c.missing`, the "choice not among its listed values" rule.
+/// A member that must be one of `allowed`. A string not among them is
+/// `c.missing`, the "choice not among its listed values" rule; an absent
+/// member or a non-string is `c.wrong_type`.
 pub(crate) fn choice<'a>(
     m: &'a Map<String, Value>,
     key: &str,
@@ -163,11 +164,11 @@ pub(crate) fn integer(
     c: Codes,
 ) -> Result<u64, Error> {
     match m.get(key).and_then(Value::as_u64) {
-        Some(n) if n >= min => Ok(n),
+        Some(n) if n >= min && n <= crate::canonical::INT_LIMIT => Ok(n),
         _ => Err(Error::at(
             c.wrong_type,
             ptr(at, key),
-            format!("`{key}` must be an integer of at least {min}"),
+            format!("`{key}` must be an integer of at least {min} and at most 2^53-1"),
         )),
     }
 }

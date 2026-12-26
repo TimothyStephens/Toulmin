@@ -207,6 +207,20 @@ impl Project {
         c
     }
 
+    /// [`Project::tm`] as a `std::process::Command`, for a test that pipes
+    /// the child's standard streams itself.
+    fn tm_std(&self) -> std::process::Command {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_tm"));
+        c.current_dir(&self.repo)
+            .env("HOME", self.tmp.path().join("home"))
+            .env("XDG_CONFIG_HOME", self.tmp.path().join("config"))
+            .env("XDG_CACHE_HOME", self.tmp.path().join("cache"))
+            .env_remove("AGENTBOX_SESSION")
+            .env_remove("AGENTBOX_AGENT")
+            .env_remove("CLAUDECODE");
+        c
+    }
+
     /// Run and require success; the standard output. A failure prints the
     /// command, its exit code, its standard error, and the start of its
     /// standard output, so a host run reads without the source.
@@ -488,6 +502,102 @@ fn init_attach_binds_a_second_checkout_to_the_record() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// Full review row 79: a usage error is exit 2 even where no project
+/// opens: `--start`/`--limit` with a keyed handle is refused before the
+/// project is looked for, not reported as E2004 (exit 1).
+#[test]
+fn a_range_flag_with_a_keyed_handle_is_usage_before_the_project_opens() {
+    let p = Project::empty();
+    for verb in [["file", "rows"], ["table", "preview"]] {
+        let out = p
+            .tm()
+            .args(verb)
+            .args(["F1@v1#gene=TP53", "--limit", "3"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{verb:?}: {stderr}");
+        assert!(stderr.contains("neither applies"), "{verb:?}: {stderr}");
+    }
+}
+
+/// `E2002` (the record path inside the repository): the refused `tm init`
+/// leaves no record directory behind, however deep the path it was asked
+/// to create.
+#[test]
+fn init_record_inside_the_repository_is_e2002_and_leaves_no_directory() {
+    let p = Project::empty();
+    let inside = p.repo.join("records").join("deep").join("rec");
+    for path in [inside.to_str().unwrap(), "records/deep/rec", "records"] {
+        let (exit, v) = p.refused(&["init", "--record", path]);
+        assert_eq!(
+            (exit, v["code"].as_str()),
+            (1, Some("E2002")),
+            "{path}: {v}"
+        );
+        assert!(
+            !p.repo.join("records").exists(),
+            "{path}: the directories the refused init created are removed again"
+        );
+    }
+    assert!(!p.repo.join(".toulmin").exists());
+}
+
+/// `tm ... | head`: the reader closes the pipe before the output is
+/// written; `tm` neither panics nor reports it, and its exit code is the
+/// command's own.
+#[test]
+fn a_closed_standard_output_is_not_a_panic() {
+    let p = Project::initialized();
+    let mut child = p
+        .tm_std()
+        .args(["settings", "show", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("panicked") && !stderr.contains("Broken pipe"),
+        "stderr: {stderr}"
+    );
+}
+
+/// `--checksums` needs the hash the registration computes: with
+/// `--defer-hash` it is a usage fault (exit 2), not a list silently
+/// ignored.
+#[test]
+fn checksums_with_defer_hash_is_a_usage_fault() {
+    let p = Project::initialized();
+    let list = p.tmp.path().join("sums.txt");
+    std::fs::write(&list, "d41d8cd98f00b204e9800998ecf8427e  de.tsv\n").unwrap();
+    let out = p
+        .tm()
+        .args([
+            "file",
+            "register",
+            "de.tsv",
+            "--title",
+            "t",
+            "--description",
+            "d",
+            "--defer-hash",
+            "--checksums",
+            list.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--defer-hash") && stderr.contains("--checksums"),
+        "{stderr}"
+    );
+}
+
 /// M14 (p8-prep review; section 9's `project.init` permission, "the
 /// project root is a git repository"): `tm init --attach` in a directory
 /// without `.git` is `E2009`, as `tm init --record` is, and writes neither
@@ -665,13 +775,12 @@ fn status_reads_in_scans_and_lists_flags() {
     assert_eq!(only.as_array().unwrap().len(), 1, "{only}");
     assert_eq!(only[0]["subject"], "C2", "{only}");
     let by_subject = p.json(&["status", "--flags", "--subject", "C2"]);
+    let by_subject = by_subject.as_array().unwrap();
+    // C2 has at least the "assertion fails" flag above, so an empty list
+    // would mean the filter dropped it.
     assert!(
-        by_subject
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|f| f["subject"] == "C2"),
-        "{by_subject}"
+        !by_subject.is_empty() && by_subject.iter().all(|f| f["subject"] == "C2"),
+        "{by_subject:?}"
     );
 }
 
@@ -1443,17 +1552,23 @@ fn head_position(p: &Project) -> Value {
 
 /// Write and register `big.tsv`, a table above 1 MiB no claim cites yet.
 fn register_big_table(p: &Project) -> String {
+    register_big_table_named(p, "big.tsv")
+}
+
+/// [`register_big_table`] under `name`, for a second table above the
+/// threshold.
+fn register_big_table_named(p: &Project, name: &str) -> String {
     let mut big = String::from("gene_id\tvalue\n");
     let mut i = 0u64;
     while big.len() <= 1_100_000 {
         let _ = writeln!(big, "G{i:08}\t{}", i % 97);
         i += 1;
     }
-    std::fs::write(p.repo.join("big.tsv"), big).unwrap();
+    std::fs::write(p.repo.join(name), big).unwrap();
     let r = p.json(&[
         "file",
         "register",
-        "big.tsv",
+        name,
         "--title",
         "A table above one MiB",
         "--description",
@@ -1595,6 +1710,253 @@ fn a_declined_or_unanswerable_size_confirmation_refuses_the_add_with_e3204_and_y
     assert_eq!(kept_objects(&p), objects + 1);
     let v6 = version_entry(&p, "F6", "F6@v1");
     assert_eq!(v6["kept"], "bytes", "{v6}");
+}
+
+/// `tm <args> --json` with `stdin` on standard input: the exit code and
+/// the parsed standard output.
+fn json_with_stdin(p: &Project, args: &[&str], stdin: &str) -> (i32, Value) {
+    let out = p
+        .tm()
+        .args(args)
+        .arg("--json")
+        .write_stdin(stdin)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "looked for JSON from tm {args:?} with stdin {stdin:?}; got {e}: {}\nstderr: {}",
+            excerpt(&text),
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        )
+    });
+    (out.status.code().unwrap_or(-1), v)
+}
+
+/// Full review row 27 (owner ruling of 2026-12-23): a registered report
+/// that does not read (a byte that is not UTF-8) refuses `tm claim add`
+/// before anything is recorded, where the add used to record the claim and
+/// then fail its rescan, so a retry wrote a second claim. With the report
+/// readable again the add goes through, as C11.
+#[test]
+fn an_unreadable_report_refuses_claim_add_before_anything_is_recorded() {
+    let p = Project::fixture();
+    let report = p.repo.join("report.md");
+    let good = std::fs::read(&report).unwrap();
+    let mut bad = good.clone();
+    bad.extend_from_slice(b"\nA line with a stray byte: \xff\n");
+    std::fs::write(&report, &bad).unwrap();
+    let before = head_position(&p);
+    let args = [
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Six samples were sequenced",
+        "--cited",
+        "F2@v1",
+        "--kind",
+        "qualitative",
+    ];
+    let out = p.tm().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("report.md"),
+        "the refusal names the report; got {stderr}"
+    );
+    assert_eq!(head_position(&p), before, "nothing was appended");
+    assert_eq!(p.json(&["claim", "list"]).as_array().unwrap().len(), 10);
+    std::fs::write(&report, &good).unwrap();
+    let added = p.json(&args);
+    assert_eq!(
+        added["ref"], "C11",
+        "the refused add allocated no ref; got {added}"
+    );
+}
+
+/// A claim citing two versions above `keep.warn_mib`: the one question
+/// names both, so does the `E3204` of a decline (with each
+/// `--fingerprint-only` way on), and the `y` keeps both (full review of
+/// 2026-12-22, "Possible issues": the size prompt named one version and
+/// the yes kept every one).
+#[test]
+fn a_size_confirmation_names_every_version_above_the_threshold() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    assert_eq!(register_big_table_named(&p, "big2.tsv"), "F7@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let add = |stdin: &str| -> (i32, Value) {
+        let out = p
+            .tm()
+            .args([
+                "claim",
+                "add",
+                "--report",
+                "report.md",
+                "--sentence",
+                "Both big tables were measured",
+                "--cited",
+                "F6@v1",
+                "--cited",
+                "F7@v1",
+                "--kind",
+                "qualitative",
+                "--json",
+            ])
+            .write_stdin(stdin)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let v: Value = serde_json::from_str(text.trim()).unwrap_or_else(|e| {
+            panic!(
+                "looked for JSON; got {e}: {text}\nstderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (out.status.code().unwrap_or(-1), v)
+    };
+    let (exit, obj) = add("n\n");
+    assert_eq!((exit, obj["code"].as_str()), (1, Some("E3204")), "{obj}");
+    let message = obj["message"].as_str().unwrap();
+    for needle in [
+        "F6@v1 (",
+        "F7@v1 (",
+        "tm file keep F6@v1 --fingerprint-only",
+        "tm file keep F7@v1 --fingerprint-only",
+    ] {
+        assert!(
+            message.contains(needle),
+            "looked for {needle:?} in {message}"
+        );
+    }
+    let (exit, added) = add("y\n");
+    assert_eq!(exit, 0, "{added}");
+    let kept: Vec<&str> = added["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, ["F6@v1", "F7@v1"], "{added}");
+}
+
+/// Full review row 17: `tm file keep` above `keep.warn_mib` asks; an
+/// empty standard input or `n` keeps nothing and says so (exit 0, `tm
+/// file keep`'s own decline has no code), `y` keeps the bytes.
+#[test]
+fn file_keep_above_warn_mib_asks_and_only_y_keeps() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let objects = kept_objects(&p);
+    for stdin in ["", "n\n"] {
+        let (exit, v) = json_with_stdin(&p, &["file", "keep", "F6@v1"], stdin);
+        assert_eq!((exit, &v["kept"]), (0, &json!(false)), "{stdin:?}: {v}");
+        assert_eq!(kept_objects(&p), objects, "{stdin:?}: nothing copied");
+    }
+    let (exit, v) = json_with_stdin(&p, &["file", "keep", "F6@v1"], "y\n");
+    assert_eq!((exit, &v["kept"]), (0, &json!(true)), "{v}");
+    assert_eq!(kept_objects(&p), objects + 1);
+    assert_eq!(version_entry(&p, "F6", "F6@v1")["kept"], "bytes");
+}
+
+/// Full review row 17: `tm claim update-text` keeping a cited version
+/// above `keep.warn_mib` asks as `claim add` does: no answer or `n` is
+/// E3204 with nothing appended or copied, `y` records the revision and
+/// keeps the version. The add kept nothing because the file differed
+/// (R4); the file is then put back.
+#[test]
+fn claim_update_text_above_warn_mib_asks_and_only_y_keeps() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    let big = p.repo.join("big.tsv");
+    let registered = std::fs::read_to_string(&big).unwrap();
+    std::fs::write(
+        &big,
+        registered.replacen("G00000000\t0\n", "G00000000\t1\n", 1),
+    )
+    .unwrap();
+    let added = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The big table was measured",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(added["ref"], "C11", "{added}");
+    assert_eq!(added["kept"], json!([]), "R4: nothing kept; got {added}");
+    std::fs::write(&big, &registered).unwrap();
+    let mut report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    report.push_str("\n[The big table was measured again]{.claim ref=C11}.\n");
+    std::fs::write(p.repo.join("report.md"), report).unwrap();
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let before = head_position(&p);
+    let objects = kept_objects(&p);
+    for stdin in ["", "n\n"] {
+        let (exit, v) = json_with_stdin(&p, &["claim", "update-text", "C11"], stdin);
+        assert_eq!(
+            (exit, v["code"].as_str()),
+            (1, Some("E3204")),
+            "{stdin:?}: {v}"
+        );
+        assert_eq!(head_position(&p), before, "{stdin:?}: nothing appended");
+        assert_eq!(kept_objects(&p), objects, "{stdin:?}: nothing copied");
+    }
+    let (exit, v) = json_with_stdin(&p, &["claim", "update-text", "C11"], "y\n");
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["sentence"], "The big table was measured again", "{v}");
+    assert_eq!(v["kept"][0]["version"], "F6@v1", "{v}");
+    assert_eq!(kept_objects(&p), objects + 1);
+}
+
+/// Full review row 17: `tm claim supersede` citing a version above
+/// `keep.warn_mib` asks as `claim add` does: no answer or `n` is E3204
+/// with nothing appended and the old claim untouched, `y` supersedes it
+/// and keeps the version.
+#[test]
+fn claim_supersede_above_warn_mib_asks_and_only_y_keeps() {
+    let p = Project::fixture();
+    assert_eq!(register_big_table(&p), "F6@v1");
+    p.ok(&["settings", "set", "keep.warn_mib", "1"]);
+    let before = head_position(&p);
+    let objects = kept_objects(&p);
+    let args = [
+        "claim",
+        "supersede",
+        "C7",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Six samples were sequenced, per the big table",
+        "--cited",
+        "F6@v1",
+        "--kind",
+        "qualitative",
+    ];
+    for stdin in ["", "n\n"] {
+        let (exit, v) = json_with_stdin(&p, &args, stdin);
+        assert_eq!(
+            (exit, v["code"].as_str()),
+            (1, Some("E3204")),
+            "{stdin:?}: {v}"
+        );
+        assert_eq!(head_position(&p), before, "{stdin:?}: nothing appended");
+        assert_eq!(kept_objects(&p), objects, "{stdin:?}: nothing copied");
+    }
+    assert_ne!(p.json(&["claim", "show", "C7"])["state"], "superseded");
+    let (exit, v) = json_with_stdin(&p, &args, "y\n");
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["ref"], "C11", "the refusals allocated no ref; got {v}");
+    assert_eq!(v["kept"][0]["version"], "F6@v1", "{v}");
+    assert_eq!(kept_objects(&p), objects + 1);
+    assert_eq!(p.json(&["claim", "show", "C7"])["state"], "superseded");
 }
 
 /// Review m3 (2026-12-16): 7.3's "Missing, not kept" column, reached by
@@ -4821,6 +5183,94 @@ fn doctor_reports_the_directories_and_the_engine() {
     assert!(text.contains("record directory"), "{text}");
 }
 
+/// An index the doctor cannot open (here: a directory where `index.sqlite`
+/// should be, so SQLite cannot open it) still gets the full report, where
+/// `tm doctor` printed the open's bare error, while a command that needs
+/// the index still fails (full review of 2026-12-22, "Possible issues":
+/// doctor opens the index before probing). The cache root is a fresh
+/// writable directory, since `cache_root` falls back to `/tmp` when
+/// `XDG_CACHE_HOME` is unwritable.
+#[test]
+fn doctor_prints_its_report_when_the_index_cannot_be_opened() {
+    let p = Project::initialized();
+    let fresh = p.tmp.path().join("cache-fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let first = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let v: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let index_dir = std::path::PathBuf::from(v["dirs"][1]["path"].as_str().unwrap());
+    let index = index_dir.join("index.sqlite");
+    assert!(
+        index.is_file(),
+        "the first doctor opened the index at {}",
+        index.display()
+    );
+    std::fs::remove_file(&index).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(index_dir.join(format!("index.sqlite{suffix}")));
+    }
+    std::fs::create_dir(&index).unwrap();
+    let listing = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["claim", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        !listing.status.success(),
+        "a command that needs the index fails on it; got {}",
+        String::from_utf8_lossy(&listing.stdout)
+    );
+    let run = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&run.stdout).unwrap_or_else(|e| {
+        panic!(
+            "looked for the full report as JSON on stdout; got {e}: {}\nstderr: {}",
+            excerpt(&String::from_utf8_lossy(&run.stdout)),
+            String::from_utf8_lossy(&run.stderr)
+        )
+    });
+    assert_eq!(v["dirs"][1]["role"], "index", "{v}");
+    assert_eq!(v["dirs"][1]["path"].as_str(), index_dir.to_str(), "{v}");
+    assert!(
+        v["duckdb"]["version"].is_string(),
+        "the rest of the report is there; {v}"
+    );
+    // The unopenable index is the report's refusal: exit 1, E2003, naming it.
+    assert_eq!(run.status.code(), Some(1), "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["refusal"]["code"], "E2003", "{v}");
+    assert!(
+        v["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be opened"),
+        "{v}"
+    );
+    assert!(v["index_open_error"].is_string(), "{v}");
+    let text = p
+        .tm()
+        .env("XDG_CACHE_HOME", &fresh)
+        .args(["doctor"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("index: cannot be opened"), "{text}");
+}
+
 /// Section 9's doctor row (review m6): a record directory that fails a
 /// check 2.3 says the doctor refuses (here: not writable) is `E2003`,
 /// exit 1, after the full report; `--json` carries the refusal. A process
@@ -5272,19 +5722,53 @@ fn a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it() {
     let commands: [&[&str]; 2] = [&["settings", "set", "view.rows_per_page", "3"], &["audit"]];
     for args in commands {
         std::fs::write(&lock_path, holder_line(0)).unwrap();
+        // The holder beats until `tm` says it is waiting (read from its
+        // standard error as it comes), then lets go: no fixed number of
+        // beats, so a slow start does not fail the test.
+        let mut child = p
+            .tm_std()
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stderr_text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let reader = {
+            use std::io::BufRead as _;
+            let waiting = waiting.clone();
+            let stderr_text = stderr_text.clone();
+            let err = child.stderr.take().unwrap();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(err).lines() {
+                    let line = line.unwrap();
+                    if line.contains("waiting for the lock") {
+                        waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let mut all = stderr_text.lock().unwrap();
+                    all.push_str(&line);
+                    all.push('\n');
+                }
+            })
+        };
         let beating = {
             let lock_path = lock_path.clone();
+            let waiting = waiting.clone();
             std::thread::spawn(move || {
-                for tick in 1..=8 {
+                for tick in 1..=120 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
+                    if waiting.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                     std::fs::write(&lock_path, holder_line(tick)).unwrap();
                 }
                 std::fs::remove_file(&lock_path).unwrap();
             })
         };
-        let out = p.tm().args(args).output().unwrap();
+        let out = child.wait_with_output().unwrap();
         beating.join().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        reader.join().unwrap();
+        let stderr = stderr_text.lock().unwrap().clone();
         assert!(
             out.status.success(),
             "looked for tm {} to go on once the lock file was gone; got exit {:?} with stderr: {stderr}",

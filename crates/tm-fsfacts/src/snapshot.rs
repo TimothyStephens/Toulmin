@@ -48,6 +48,14 @@ impl Snapshot {
             // through the descriptor, which makes a network client fetch
             // fresh attributes.
             Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL) => {
+                // Only a regular file is opened: opening a FIFO blocks until
+                // a writer comes, and a device has its own semantics; their
+                // facts come from the plain stat (a FIFO put in place between
+                // the stat and the open is not guarded against).
+                let md = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
+                if !md.is_file() {
+                    return Ok(Snapshot::from_metadata(&md));
+                }
                 let file = File::open(path).map_err(|e| Error::io(path, e))?;
                 let md = file.metadata().map_err(|e| Error::io(path, e))?;
                 Ok(Snapshot::from_metadata(&md))
@@ -129,6 +137,43 @@ mod tests {
         assert_eq!(Snapshot::from_json(&bad), None);
         bad["ino"] = json!("0421");
         assert_eq!(Snapshot::from_json(&bad), None);
+    }
+
+    /// Each malformed member refuses the object: a member missing or
+    /// extra, nanoseconds of a whole second or more, a time that is not
+    /// the `at` form or not a real date, a size that is not an integer.
+    #[test]
+    fn from_json_refuses_each_malformed_member() {
+        let good = Snapshot {
+            size: 5,
+            mtime: Time::new(1_762_696_931, 1),
+            ctime: Time::new(1_762_696_931, 2),
+            ino: 7,
+        }
+        .to_json();
+        assert!(Snapshot::from_json(&good).is_some());
+        let with = |k: &str, v: Value| {
+            let mut m = good.clone();
+            m[k] = v;
+            Snapshot::from_json(&m)
+        };
+        assert_eq!(with("mtime_ns", json!(1_000_000_000)), None);
+        assert_eq!(with("mtime_ns", json!(-1)), None);
+        assert_eq!(with("ctime_ns", json!("5")), None);
+        assert_eq!(with("mtime", json!("2025-13-09T14:02:11Z")), None);
+        assert_eq!(with("mtime", json!("2025-02-30T14:02:11Z")), None);
+        assert_eq!(with("ctime", json!("2025-11-09T14:02:11")), None);
+        assert_eq!(with("ctime", json!("2025-11-09 14:02:11Z")), None);
+        assert_eq!(with("size", json!("5")), None);
+        assert_eq!(with("size", json!(-5)), None);
+        assert_eq!(with("size", json!(1.5)), None);
+        let mut extra = good.clone();
+        extra["extra"] = json!(1);
+        assert_eq!(Snapshot::from_json(&extra), None);
+        let mut missing = good.clone();
+        missing.as_object_mut().unwrap().remove("ino");
+        assert_eq!(Snapshot::from_json(&missing), None);
+        assert_eq!(Snapshot::from_json(&json!([])), None);
     }
 
     #[test]

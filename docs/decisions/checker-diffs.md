@@ -180,6 +180,7 @@ None of these showed in the 30,000 cases run so far: each needs an input the gen
 - Proposed: every `tables` entry names a table with a spec, `E6002` at `/tables/<name>` otherwise, checked before the ops. Rust changes.
 - **Ruling (2026-11-20).** Every `tables` entry names a table with a spec, `E6002` at `/tables/<name>`, checked before the ops: a declared input nothing uses is a mistake the author should hear about. Rust changes. 11.8 lists it.
 - Applied 2026-11-20: `Steps::check` looks every `tables` entry up before the ops. Unit test `rulings_of_2026_11_20_against_the_specs`.
+- **Python, 2026-12-25.** The reference had the check only in `refcheck.py`, so `validate.py` skipped it and raised a `KeyError` when `from` named a table with no spec (the full review's "validate.py lacks the missing-spec check"). Moved into `ops.validate_against_specs`, where every entry point gets it; case `conformance/formats/steps/invalid/tables_entry_without_spec.json`.
 
 ### D15. A header lacking a spec column: Rust `E3103` at `/columns/<i>/name`, Python at `/columns/<i>`
 
@@ -292,3 +293,108 @@ From `reviews/2026-11-24-p7-context.md`, findings A and B: two differences that 
   | `0.Z01e4302` (4,301 fraction zeros, then `1`) | 0 | valid | valid | valid |
 
   The reference as of cfce625, before 527bfc1, gives Rust's result on all seven (rerun from `git archive`): the 2026-11-26 fix introduced the crash. The last two pass because the mantissa's digits are never converted with `int()`; `Decimal` reads them. Under the ruling, Python converts the stripped exponent digits instead, as `canonical_json._parse_int` guards the same limit: the sign is read from the text, and `int()` is given the exponent with its sign and leading zeros removed, which the 18-digit check in front has already bounded.
+
+## Full review of b64633c (2026-12-22), owner rulings of 2026-12-23
+
+Each split below was found by the full review (`reviews/2026-12-22-full-review.md`, row numbers given) on input no conformance case reached; the fixes were first made, then reverted under the `reference/` no-edit rule, then ruled by the owner as listed (docs/decisions.md, "2026-12-23 full review: owner rulings on the open rows").
+
+### D23. A `group` by a column named `member_count` or `member_keys_hash`: Python accepts it, Rust `E6002` at `/ops/<i>` (row 8)
+
+- Sentence: 11.8, a step that would add a column whose name is already present is `E6002`.
+- **Ruling (2026-12-23).** Rust is right. Applied: `ops.py` refuses the `by` name at the step; case `conformance/formats/steps/invalid/group_by_member_count.json`.
+
+### D24. An expression past 512 tokens or 64 levels of nesting: Rust `E6006`, Python accepts or exceeds its recursion limit (row 13)
+
+- Sentence: none before the ruling; 11.18.1 now states both limits and that the token count is checked before the parse.
+- **Ruling (2026-12-23).** The limits go into 11.18.1. Applied: `exprs.py` makes both refusals at the same points as `tm-formats`; the four `conformance/formats/expr/` cases (`nesting_64_levels`, `err_nesting_65_levels`, `err_unary_65_levels`, `err_513_tokens`) pin them.
+
+### D25. A form feed between tokens: Rust skips it, Python `E6006` (row 37)
+
+- Sentence: 11.18.1 said only "Whitespace between tokens is ignored".
+- **Ruling (2026-12-23).** Whitespace is a space, tab, CR or LF. Applied in Rust (`tm-formats`' lexer); Python unchanged. Case `conformance/formats/expr/err_form_feed.json`.
+
+### D26. Two faults at the top level of a steps document: Rust reports the undefined member, Python the bad value (row 48)
+
+- Case: `{"steps":2,…,"x":1}`: Rust `E6002` at `/x`, Python `E6002` at `/steps`.
+- Sentence: none before the ruling (D17 fixed the order inside an op only); 11.8 now gives the top-level order: required members, the first undefined member in 11.1's order, then the values.
+- **Ruling (2026-12-23).** Rust's order. Applied: `ops.py`'s `validate_shape` checks presence, then undefined members, then values; case `conformance/formats/steps/invalid/top_level_undefined_before_bad_version.json`.
+
+### D27. A non-ASCII digit in an expression: Python crashes, Rust `E6006` (row 49)
+
+- Case: `a > ²`: Python's `str.isdigit()` accepted `²`, `NUMBER_RE` did not match it, and `tokenize` raised `AttributeError`.
+- Sentence: 11.18.1's grammar (`DIGIT` is `0`-`9`), and since the ruling on D25 "a non-ASCII digit … is a syntax error".
+- **Ruling (2026-12-23).** Rust is right. Applied: `tokenize` starts a number on `0`-`9` only. Case `conformance/formats/expr/err_superscript_digit.json`.
+
+### D28. A non-string `kind` or `op` in an assertion: Python `E6002`, Rust `E6004` (row 68)
+
+- Sentence: 11.9's codes follow 11.8: `E6004` for a wrong JSON type.
+- **Ruling (2026-12-23).** Rust is right. Applied: `validate_shape` checks the type before the choice; cases `conformance/formats/assertions/schema/kind_not_a_string.json` and `op_not_a_string.json`.
+
+### D29. A field with text after its closing quote: Python reads `"1"5` as `15`, DuckDB refuses it (row 73)
+
+- Case: a CSV cell `"1"5`. Python's `csv.reader` runs with `strict=False` and reads `15`. DuckDB 1.2.0 (a scratch venv, in the review) refuses it; the bundled engine is DuckDB 2.0.0, which has not been run on it: its Python wheel stops with an illegal instruction in the sandbox.
+- **Ruling (2026-12-23).** Python follows DuckDB once the bundled 2.0 engine is confirmed to refuse it. To confirm, on the host:
+  `python3 -m venv /tmp/d2 && /tmp/d2/bin/pip install duckdb==2.0.0 && printf 'k,v\n"1"5,x\n' > /tmp/q.csv && /tmp/d2/bin/python -c "import duckdb; print(duckdb.sql(\"SELECT * FROM read_csv('/tmp/q.csv', header=true, delim=',', quote='\\\"', escape='\\\"', all_varchar=true, auto_detect=false, ignore_errors=false, null_padding=false, allow_quoted_nulls=false, columns={'k': 'VARCHAR', 'v': 'VARCHAR'})\").fetchall())"`
+  (the options `tm-files`' `read_csv_source` passes). An error confirms; then `tables.py` reads with `strict=True` and a `csv.Error` is `E3102` naming the line, as first written in 795848e.
+- **Confirmed (2026-12-24)** with the bundled engine itself, not the wheel: the wheel stops with an illegal instruction on the host as well, so the cell was run through `tm-checker`'s `refcheck` example, which links the bundled DuckDB 2.0.0 (crate 1.20000.1) through `read_csv_source`: verdict `error`, `E3102`. Applied: `read_table` reads with `strict=True`, a `csv.Error` is `E3102` naming the line. Case: `crates/tm-checker/tests/cases/quote_then_text` (`expected.json` is the Python output; `big_int.rs` runs it in Rust, CI's checker loop in Python).
+
+### D30. Two absent parse-spec members: which one Python reports changes from run to run (row 85)
+
+- Sentence: determinism; `tm-formats` reports the first absent member in 11.7's order and the first unknown one in canonical order.
+- **Ruling (2026-12-23).** Rust's order. Applied: `SPEC_KEYS` is a tuple in 11.7's order, and unknown members (top level and per column) are reported in canonical (UTF-16) order.
+- **Extended (2026-12-25).** The same order for the values: 11.7 now says a spec is checked member by member in its listing order (presence, unknown members, then each value; a column's members in the order `name`, `type`, `missing`, `scale`; `key`, then `nan`, `inf`, `encoding`). Python checked `encoding`, `nan`, and `inf` before `columns` and `key`, so a spec with two faults reported another one than Rust did; no case reached it because the generator writes valid specs. Python reorders, under the sentence; case `conformance/formats/parse_spec/two_faults_columns_before_encoding.json`. `validate.py` now runs the `parse_spec` cases too, which it did not before, so the 22 existing cases are cross-checked for the first time.
+
+### D31. A `dec` cell such as `1e999999999`: Python raises `InvalidOperation` or `MemoryError`, Rust `E3102` (row 86)
+
+- Sentence: 11.7 (a `dec` cell is `Decimal128(38, s)`, item 47).
+- **Ruling (2026-12-23).** Rust is right. Applied: `parse_cell` bounds the positional width (38 digits before or after the point; zero at any exponent) before writing the value out.
+
+### D32. `"spec": true` in a parse spec: Python accepts it (`True == 1`), Rust `E3105` (row 87)
+
+- **Ruling (2026-12-23).** Rust is right. Applied: `check_spec` refuses a `bool` `spec`.
+
+### D33. A header written decomposed: Rust matches the NFC column, Python `E3103` (row 88)
+
+- Case: `crates/tm-checker/tests/cases/header_decomposed_name` (header `cafe` + U+0301, spec column `café`). Python before the ruling: verdict `error`, `E3103` at `/columns/1/name`.
+- Sentence: none before the ruling; 11.7 now says the header's names are read in NFC.
+- **Ruling (2026-12-23).** Rust's reading. Applied: `read_table` normalizes the header's names to NFC; the case's `expected.json` is the Python output (verdict `holds`), and `big_int.rs` runs it in Rust.
+
+### D34. A spec column the header names twice: both read the first, open
+
+- Case: a CSV header `id,n,n` under a spec with columns `id` and `n`. Python reads `n` at its first position (`header.index`); Rust did the same through `DuckDB`'s name lookup until 2026-12-24 and now does so by position (docs/decisions.md, "2026-12-24 reader items"). Neither refuses.
+- Sentence: item 47, "the first line is the header ... and the spec's columns are read by name"; nothing on a name that appears twice.
+- Recommendation: `E3103` at `/columns/<i>/name`, "column 'n' appears twice in the header", on both sides, since the owner cannot have meant one of two columns; a `conformance/checker/cases` case would pin it. Waits on a ruling (the `reference/` and `conformance/checker/` no-edit rule).
+- **Ruling (2026-12-25).** Refused on both sides, `E3103` at `/columns/<i>/name`; 11.7 says so (a header that "has more than once" a spec column). The alternative, writing "the first occurrence is read" into 11.7 and changing nothing, was rejected: a claim could then validate against the wrong column silently. Applied: `tm-formats`' `check_header` (every `tm-files` parse goes through it); Python `tables.py`, written from the sentence by an agent that did not see the Rust change; cases `conformance/formats/parse_spec/header_duplicate_column.json` and a checker case (header `id,n,n`).
+
+### D35. An `observed.position` that is not an integer of at least 1: Rust `E5001`, Python compares it, open
+
+- Case: none in `assertions/eval/`; an `observed` record with `"position": 1.5`, `"3"`, `0`, `-1` or `true`. Rust read `as_u64()` and took `None`, so the rank quietly failed as if the row were absent; since 2026-12-25 it is `E5001` ("observed does not match the assertion kind"). Python (`assertion.py`, `evaluate`) wraps it in `Value("int", pos)` and compares.
+- Sentence: 11.18.3, "`position` is the row's 1-based position in the final order or `null`"; a stored `claim.checked` body already validates it as `IntFrom1`, so only an eval case or a hand-written record reaches this.
+- Recommendation: `E5001` on both sides, with an eval case. Needs a ruling, since it changes `reference/`.
+- **Ruling (2026-12-25).** No change to the reference. No product path carries such a value: both implementations compute `position` themselves (`null` or at least 1), and a stored `claim.checked` body is validated as `IntFrom1`; only a hand-written eval case can reach `evaluate_located`, which is a test entry point. Rust's `E5001` stays as input validation of that entry point. Closed.
+
+
+## Review of the 2026-12-25 rulings (2026-12-25)
+
+Found by the reviewer of the D34/D30/D14 changes while walking `ParseSpec::from_json` against `check_spec`; none is reached by a case or by the generator, and each waits on a ruling (the `reference/` no-edit rule).
+
+### D36. Two `tables` entries with no spec: Rust reports the first in canonical order, Python the first written
+
+- Rust's `Steps.tables` is a `BTreeMap`; Python walks the object as written. 11.8 names the code and field but not which of two absent specs is reported.
+- Python also checks each entry's spec as it walks, so a bad spec on one entry and no spec on a later one report the bad spec; in Rust the specs are validated before the steps are checked (they arrive as `ParseSpec` values). Harness-level: a product spec is always validated at `table.spec`.
+
+### D37. A `missing` list with a non-string item: Rust `E3105` at `/columns/<i>/missing/<j>`, Python at `/columns/<i>/missing`
+
+- 11.7 says `missing` "is the list of tokens"; `field` "points at the offending member" does not say whether the list or its item is the member.
+
+### D38. An `encoding` that is not a string: Rust `E3105`, Python `E3104`
+
+- 11.7: "`utf-8` is the only encoding accepted in V1; another value is refused with `E3104`". Python reads "another value" as any value; Rust types the member first (`E3105`), as it does every other member.
+
+### D39. A zero-byte file under `header: true`: Rust `E3103` at `/columns/0/name`, Python `E3103` with `field` null
+
+- Rust's header pass splits the empty first line into one empty field and then finds the first column absent; Python says "file has no header".
+
+### D40. The NFC fold of the header lives in `tm-files` (`header_names`), not in `check_header`; Python's `check_header` folds
+
+- Equal in the product (every parse goes through `header_names`); a `parse_spec` conformance case with a decomposed `header` list would pass Python and fail the Rust harness, which calls `check_header` directly. No such case exists.

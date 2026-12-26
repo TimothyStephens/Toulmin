@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use tm_files::version::KeepReason;
 use tm_files::{Identity, State, Version};
 use tm_formats::events::KnownEvent;
-use tm_formats::id::{EventId, VersionHandle};
+use tm_formats::id::{EventId, FileHandle, VersionHandle};
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::{
-    Bytes, Core, Locked, VersionRow, file_by_handle_or_path, latest_version, locate_bytes, owner,
-    pinned_bytes, read_version, version_by_handle,
+    Bytes, Core, FileRow, Locked, VersionRow, file_by_handle, file_by_handle_or_path,
+    latest_version, locate_bytes, owner, pinned_bytes, read_version, version_by_handle,
 };
 use crate::{Code, Error, Result, stat_cache};
 
@@ -158,8 +158,9 @@ fn copy_and_mark(
 ///
 /// # Errors
 /// `E3201` invalid transition (not registered, already kept, a directory
-/// version); `E3202` above `keep.budget_mib`; `E3203` bytes missing; the
-/// lock's and the append's.
+/// version), checked before the lock and again on the row read under it;
+/// `E3202` above `keep.budget_mib`; `E3203` bytes missing; the lock's and
+/// the append's.
 pub fn keep(
     core: &mut Core,
     cap: &OwnerCap,
@@ -167,14 +168,40 @@ pub fn keep(
     fingerprint_only: bool,
     confirm_large: bool,
 ) -> Result<Keep> {
-    let (identity, row) = resolve_version(core, version)?;
+    let (identity, row) = resolve_version(core, version, "keep this file")?;
     let v = read_version(core, &row)?;
-    // The transition and the size rules are checked before any bytes move.
-    let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
+    // The transition and the size rules are checked before any bytes move
+    // (and the transition again on the row read under the lock, below).
+    keep_transition(&identity, &row, &v, fingerprint_only)?;
     if let Some(needs) = size_rules(core, row.handle, v.size, fingerprint_only, confirm_large, 0)? {
         return Ok(needs);
     }
     let mut locked = core.lock(cap)?;
+    // The row again under the lock, whose index catch-up brought in what
+    // other commands recorded since the read above: a keep of this version
+    // there is E3201 here, not a second copy or a downgrade of its state
+    // (full review of 2026-12-22, "Possible issues").
+    let row = {
+        let mut tx = locked.core.tx()?;
+        let fresh = version_by_handle(&mut tx, &row.handle)?;
+        tx.rollback()?;
+        fresh.ok_or_else(|| {
+            Error::code(
+                Code::E3201,
+                format!(
+                    "cannot keep this file: {} is no longer a version",
+                    row.handle
+                ),
+            )
+        })?
+    };
+    let identity = identity_under_lock(&mut locked, row.handle.file)?.identity;
+    let v = read_version(locked.core, &row)?;
+    let state = keep_transition(&identity, &row, &v, fingerprint_only)?;
+    // The budget again, over the kept bytes as they are now; the size
+    // question was asked before the lock and is not asked twice
+    // (`confirm_large` true gives no `NeedsConfirmation`).
+    size_rules(locked.core, row.handle, v.size, fingerprint_only, true, 0)?;
     let path = if fingerprint_only {
         None
     } else {
@@ -221,10 +248,9 @@ pub enum KeepPlan {
     /// A cited version is above `keep.warn_mib` and the owner has not
     /// confirmed: nothing is written; the CLI asks and calls again.
     NeedsConfirmation {
-        /// The version.
-        version: VersionHandle,
-        /// Its size in bytes.
-        size: u64,
+        /// Every cited version above the threshold, in `cited` order, each
+        /// with its size in bytes: the one confirmation covers them all.
+        versions: Vec<(VersionHandle, u64)>,
         /// The threshold in MiB.
         warn_mib: u64,
     },
@@ -266,6 +292,8 @@ pub fn plan_cited_keeps(
 ) -> Result<KeepPlan> {
     let mut planned = Vec::new();
     let mut pending = 0u64;
+    let mut large: Vec<(VersionHandle, u64)> = Vec::new();
+    let mut threshold = 0u64;
     for handle in cited {
         let (file, row) = {
             let mut tx = core.tx()?;
@@ -288,14 +316,13 @@ pub fn plan_cited_keeps(
             continue;
         };
         let state = keep_transition(&file.identity, &pinned, &v, false)?;
+        // Every version above the threshold is collected, so the one
+        // question the CLI asks names all the yes will keep.
         if let Some(Keep::NeedsConfirmation { size, warn_mib }) =
             size_rules(core, pinned.handle, v.size, false, confirm_large, pending)?
         {
-            return Ok(KeepPlan::NeedsConfirmation {
-                version: pinned.handle,
-                size,
-                warn_mib,
-            });
+            large.push((pinned.handle, size));
+            threshold = warn_mib;
         }
         pending = pending.saturating_add(v.size);
         planned.push(PlannedKeep {
@@ -303,6 +330,12 @@ pub fn plan_cited_keeps(
             version: v,
             state,
             path,
+        });
+    }
+    if !large.is_empty() {
+        return Ok(KeepPlan::NeedsConfirmation {
+            versions: large,
+            warn_mib: threshold,
         });
     }
     Ok(KeepPlan::Ready(planned))
@@ -344,7 +377,17 @@ pub fn keep_planned(
     Ok(out)
 }
 
-fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::VersionRow)> {
+/// A version handle, or a file handle or path meaning its latest version.
+/// `what` completes the refusal for a file with no version ("cannot
+/// {what}: … has no version yet").
+///
+/// # Errors
+/// `E3007` unknown file or version; `E3201` no version yet.
+pub(super) fn resolve_version(
+    core: &mut Core,
+    text: &str,
+    what: &str,
+) -> Result<(Identity, super::VersionRow)> {
     if let Some(h) = VersionHandle::parse(text) {
         let row = file_by_handle_or_path(core, &h.file.to_string())?;
         let mut tx = core.tx()?;
@@ -360,7 +403,7 @@ fn resolve_version(core: &mut Core, text: &str) -> Result<(Identity, super::Vers
     let v = v.ok_or_else(|| {
         Error::code(
             Code::E3201,
-            format!("cannot keep this file: {text} has no version yet"),
+            format!("cannot {what}: {text} has no version yet"),
         )
     })?;
     Ok((row.identity, v))
@@ -377,11 +420,25 @@ pub fn removable(
     handle_or_path: &str,
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
-    let (identity, ev) = row.identity.mark_removable()?;
+    row.identity.mark_removable()?;
     let mut locked = core.lock(cap)?;
+    let row = identity_under_lock(&mut locked, row.identity.file)?;
+    let (identity, ev) = row.identity.mark_removable()?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
+}
+
+/// The file's row read again under the lock, whose index catch-up brought
+/// in what other commands recorded since this one's read: the transition
+/// is decided on this row, so two commands marking one file both passing
+/// their pre-lock check cannot both record (`E3007` when the file is
+/// gone).
+fn identity_under_lock(locked: &mut Locked<'_>, file: FileHandle) -> Result<FileRow> {
+    let mut tx = locked.core.tx()?;
+    let row = file_by_handle(&mut tx, file)?;
+    tx.rollback()?;
+    row.ok_or_else(|| Error::code(Code::E3007, format!("no file {file}")))
 }
 
 /// `tm file restore HANDLE` (gate A reaches only its `E3201` refusal, since
@@ -395,8 +452,10 @@ pub fn restore(
     handle_or_path: &str,
 ) -> Result<(Identity, EventId)> {
     let row = file_by_handle_or_path(core, handle_or_path)?;
-    let (identity, ev) = row.identity.restore()?;
+    row.identity.restore()?;
     let mut locked = core.lock(cap)?;
+    let row = identity_under_lock(&mut locked, row.identity.file)?;
+    let (identity, ev) = row.identity.restore()?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok((identity, committed.own()[0].clone()))
@@ -429,8 +488,21 @@ pub fn rename(
         }
         tx.rollback()?;
     }
-    let (identity, ev) = row.identity.rename(&to_rel)?;
+    row.identity.rename(&to_rel)?;
     let mut locked = core.lock(cap)?;
+    let row = identity_under_lock(&mut locked, row.identity.file)?;
+    {
+        let mut tx = locked.core.tx()?;
+        let taken = super::file_by_path(&mut tx, &to_rel)?.is_some();
+        tx.rollback()?;
+        if taken {
+            return Err(Error::code(
+                Code::E3201,
+                format!("cannot rename this file: {to_rel} is already registered"),
+            ));
+        }
+    }
+    let (identity, ev) = row.identity.rename(&to_rel)?;
     let committed = locked.commit(&owner(cap), &[ev])?;
     let mut tx = locked.core.tx()?;
     if let Some(old) = stat_cache::get(&mut tx, &row.identity.path)? {

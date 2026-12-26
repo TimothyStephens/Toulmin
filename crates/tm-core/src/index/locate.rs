@@ -2,39 +2,44 @@
 //!
 //! `$XDG_CACHE_HOME/toulmin/<project-id>/<hostname>/index.sqlite` when the
 //! variable is set and names a local, writable filesystem (as `tm doctor`
-//! judges it, item 30a), otherwise `$TMPDIR/toulmin-$UID/<project-id>/`,
-//! then `/tmp/toulmin-$UID/<project-id>/`. The same directory holds the
+//! judges it, item 30a), otherwise
+//! `$TMPDIR/toulmin-$UID/<project-id>/<hostname>/`, then
+//! `/tmp/toulmin-$UID/<project-id>/<hostname>/`. The same directory holds the
 //! stat cache (a table of the database) and the parse cache
-//! (`parse-cache/`). A network filesystem is refused for all three.
+//! (`parse-cache/`). A network filesystem is refused for all three. Each
+//! candidate root is made the user's own 0700 directory first, and one
+//! that is another user's directory, or a link another user owns, is
+//! passed over ([`tm_fsfacts::probes::private_directory`]).
 
 use std::path::{Path, PathBuf};
 
 use tm_fsfacts::probes;
 
 /// The cache root the environment gives (3.4's order), before the
-/// `<project-id>/<hostname>/` part.
+/// `<project-id>/<hostname>/` part. The last candidate is returned even
+/// when it is not usable; opening a project then refuses it with `E2003`
+/// ([`crate::ops::Core::open`]).
 #[must_use]
 pub fn cache_root(uid: u32) -> PathBuf {
-    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        let root = PathBuf::from(x).join("toulmin");
-        if is_local(&root) {
+    if let Some(x) = crate::project::absolute_dir(std::env::var_os("XDG_CACHE_HOME")) {
+        let root = x.join("toulmin");
+        if is_local(&root, uid) {
             return root;
         }
     }
-    let base = std::env::var_os("TMPDIR")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    let base = crate::project::absolute_dir(std::env::var_os("TMPDIR"))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     let under_tmp = base.join(format!("toulmin-{uid}"));
-    if is_local(&under_tmp) {
+    if is_local(&under_tmp, uid) {
         return under_tmp;
     }
     PathBuf::from("/tmp").join(format!("toulmin-{uid}"))
 }
 
-/// True when `dir` (created if absent) is on a local filesystem and
-/// writable.
-fn is_local(dir: &Path) -> bool {
-    if std::fs::create_dir_all(dir).is_err() {
+/// True when `dir` (created 0700 if absent) is `uid`'s own directory, on a
+/// local filesystem, and writable.
+fn is_local(dir: &Path, uid: u32) -> bool {
+    if !matches!(probes::private_directory(dir, uid), Ok(None)) {
         return false;
     }
     probes::is_local_writable_directory(dir).unwrap_or(false)

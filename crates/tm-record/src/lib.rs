@@ -9,8 +9,9 @@
 #![allow(clippy::result_large_err, reason = "errors are the cold path")]
 
 pub mod append;
-/// Item 40's generator, behind the `gen-chain` feature the crate's own
-/// tests and example enable; not part of the library's API.
+/// Item 40's generator, behind the `gen-chain` feature that this crate's
+/// tests and example and `tm-core`'s dev-dependency enable; not part of
+/// the library's API, and in no build of the binary.
 #[cfg(feature = "gen-chain")]
 pub mod gen_chain;
 pub mod head;
@@ -110,6 +111,9 @@ pub struct Record {
     header: RecordHeader,
     segment_limit: u64,
     read_only: bool,
+    /// The last packed segment `read_at` decoded. A packed segment is
+    /// written once, when it is sealed, so its bytes never change.
+    packed: std::sync::Mutex<Option<(u64, std::sync::Arc<[u8]>)>>,
 }
 
 impl Record {
@@ -200,10 +204,20 @@ pub(crate) fn write_small_json(path: &Path, value: &serde_json::Value) -> Result
     Ok(())
 }
 
-/// Read a small JSON file written by [`write_small_json`].
-pub(crate) fn read_small_json(path: &Path) -> Result<serde_json::Value> {
+/// Read a small JSON file written by [`write_small_json`]; `name` is how a
+/// message names it (`main/HEAD`, `record.json`).
+///
+/// # Errors
+/// `E2103` when the file is not canonical JSON (record corruption, 3.1);
+/// `Error::Io`, a missing file included, which the caller maps.
+pub(crate) fn read_small_json(path: &Path, name: &str) -> Result<serde_json::Value> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-    Ok(tm_formats::canonical::parse_bytes(&bytes)?)
+    tm_formats::canonical::parse_bytes(&bytes).map_err(|e| {
+        Error::code(
+            Code::E2103,
+            format!("{name} ({}) is not canonical JSON: {e}", path.display()),
+        )
+    })
 }
 
 /// `fsync` a directory.

@@ -119,7 +119,7 @@ impl Citation {
                             return Err(Error::at(
                                 Code::E6004,
                                 vat,
-                                format!("a key value cannot be {:?}", tv.tag()),
+                                format!("a key value cannot be {}", tv.tag().as_str()),
                             ));
                         }
                         tuple.push(tv);

@@ -61,17 +61,31 @@ impl ParseCache {
             .parent()
             .ok_or_else(|| Error::io(&path, std::io::Error::other("no parent")))?;
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        // A fresh name and an exclusive create: two processes storing the
+        // same pair (the CLI and a tool server) would otherwise write one
+        // temporary file, and a failed store would leave it behind.
         let tmp = parent.join(format!(
-            ".{}.tmp",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or("cache")
+            ".{}.{}.tmp",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("cache"),
+            tm_fsfacts::racy::random_hex()
         ));
-        let file = File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-        let pq = |e| Error::parquet(&tmp, e);
-        let mut writer = ArrowWriter::try_new(file, batch.schema(), None).map_err(pq)?;
-        writer.write(batch).map_err(pq)?;
-        let file = writer.into_inner().map_err(pq)?;
-        file.sync_all().map_err(|e| Error::io(&tmp, e))?;
-        std::fs::rename(&tmp, &path).map_err(|e| Error::io(&path, e))?;
+        let written = (|| {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| Error::io(&tmp, e))?;
+            let pq = |e| Error::parquet(&tmp, e);
+            let mut writer = ArrowWriter::try_new(file, batch.schema(), None).map_err(pq)?;
+            writer.write(batch).map_err(pq)?;
+            let file = writer.into_inner().map_err(pq)?;
+            file.sync_all().map_err(|e| Error::io(&tmp, e))?;
+            std::fs::rename(&tmp, &path).map_err(|e| Error::io(&path, e))
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
         Ok(path)
     }
 

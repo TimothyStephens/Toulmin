@@ -7,7 +7,7 @@
 use serde_json::Value;
 use tm_formats::id::EventId;
 use tm_fsfacts::snapshot::Snapshot;
-use tm_index::{IndexTx, Param};
+use tm_index::{IndexTx, Param, Row};
 
 use crate::Result;
 
@@ -33,7 +33,12 @@ pub fn get(tx: &mut IndexTx<'_>, path: &str) -> Result<Option<Entry>> {
         "SELECT path, snapshot, fingerprint, confirmed_at FROM stat_cache WHERE path = ?",
         &[Param::from(path)],
     )?;
-    Ok(rows.first().map(|r| Entry {
+    Ok(rows.first().map(entry))
+}
+
+/// A `path, snapshot, fingerprint, confirmed_at` row as an [`Entry`].
+fn entry(r: &Row) -> Entry {
+    Entry {
         path: r.text(0).unwrap_or_default().to_owned(),
         snapshot: r
             .text(1)
@@ -41,7 +46,7 @@ pub fn get(tx: &mut IndexTx<'_>, path: &str) -> Result<Option<Entry>> {
             .and_then(|v| Snapshot::from_json(&v)),
         fingerprint: r.text(2).and_then(EventId::parse),
         confirmed_at: r.text(3).map(str::to_owned),
-    }))
+    }
 }
 
 /// Every row.
@@ -53,18 +58,7 @@ pub fn all(tx: &mut IndexTx<'_>) -> Result<Vec<Entry>> {
         "SELECT path, snapshot, fingerprint, confirmed_at FROM stat_cache ORDER BY path",
         &[],
     )?;
-    Ok(rows
-        .iter()
-        .map(|r| Entry {
-            path: r.text(0).unwrap_or_default().to_owned(),
-            snapshot: r
-                .text(1)
-                .and_then(|t| serde_json::from_str::<Value>(t).ok())
-                .and_then(|v| Snapshot::from_json(&v)),
-            fingerprint: r.text(2).and_then(EventId::parse),
-            confirmed_at: r.text(3).map(str::to_owned),
-        })
-        .collect())
+    Ok(rows.iter().map(entry).collect())
 }
 
 /// Write a row: the snapshot found (or `None` for an absent path) and the

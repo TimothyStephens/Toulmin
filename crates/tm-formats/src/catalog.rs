@@ -93,7 +93,11 @@ pub const CATALOG: &[(&str, char, &str)] = &[
     ("E6102", 'B', "host path given"),
     ("E6103", 'B', "limit exceeded"),
     ("E6201", 'A', "unknown ref"),
-    ("E6202", 'A', "claim retracted or superseded"),
+    (
+        "E6202",
+        'A',
+        "claim retracted, superseded, or revised since the command read it",
+    ),
     ("E6301", 'A', "span not found"),
     ("E6401", 'C', "no newer version"),
     ("E6501", 'B', "dependency missing"),

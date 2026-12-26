@@ -12,7 +12,6 @@ arrow.workspace = true
 askama.workspace = true
 pulldown-cmark = { workspace = true, features = ["html"] }
 serde_json.workspace = true
-sha2.workspace = true
 tm-checker.workspace = true
 tm-claims.workspace = true
 tm-duckdb.workspace = true

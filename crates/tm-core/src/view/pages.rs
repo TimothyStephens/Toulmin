@@ -560,8 +560,9 @@ pub type InExport<'a> = &'a dyn Fn(&str) -> bool;
 
 // ---------------------------------------------------------------- helpers
 
-fn render(t: &impl Template) -> Result<String> {
-    t.render().map_err(|e| Error::Render(e.to_string()))
+fn render(page: &str, t: &impl Template) -> Result<String> {
+    t.render()
+        .map_err(|e| Error::Render(format!("the {page} page: {e}")))
 }
 
 fn text(v: &Value) -> String {
@@ -1055,7 +1056,7 @@ pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Resul
             .unwrap_or_default(),
         audit: audit_view(&audit_json, "", in_export),
     };
-    let body = render(&page)?;
+    let body = render("index", &page)?;
     Ok(Page {
         html: document("Toulmin review", "index.html", &body, &calls, None),
         path: "index.html".to_owned(),
@@ -1073,7 +1074,12 @@ pub fn index(core: &mut Core, export: &Export, in_export: InExport<'_>) -> Resul
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Result<Page> {
+pub fn report(
+    core: &mut Core,
+    report: ReportHandle,
+    report_path: &str,
+    all_flags: &[Flag],
+) -> Result<Page> {
     let path = format!("reports/{report}.html");
     let prefix = "../";
     let mut calls = Vec::new();
@@ -1083,11 +1089,11 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
         params: json!({"report": report.to_string()}),
         result: Ok(spans_json.clone()),
     });
-    let filter = ClaimFilter {
-        report: Some(report),
-        ..ClaimFilter::default()
-    };
-    let claims_json = claims::claims_list_json(core, &filter)?;
+    // Every claim, not only this report's: a span may cite a claim added
+    // with another report, and shows its verdict and link all the same
+    // (11.20; owner ruling of 2026-12-23 on full review row 24).
+    let filter = ClaimFilter::default();
+    let claims_json = claims::claims_list_json_with_flags(core, &filter, all_flags)?;
     calls.push(Call {
         query: "claims.list",
         params: claim_filter_json(&filter),
@@ -1157,7 +1163,7 @@ pub fn report(core: &mut Core, report: ReportHandle, report_path: &str) -> Resul
         path: report_path.to_owned(),
         spans,
     };
-    let body = render(&page)?;
+    let body = render("report", &page)?;
     Ok(Page {
         html: document(&format!("Report {report}"), &path, &body, &calls, None),
         path,
@@ -1293,6 +1299,15 @@ fn steps_section(
     let no_steps = if kind == "qualitative" {
         "A qualitative claim has no system check beyond evidence exists (7.2); the verdict above is the whole of it."
             .to_owned()
+    } else if evidence["verdict"].as_str() == Some("error") {
+        // The run stopped before its first table (a spec changed under
+        // the claim, the engine failing to open): say so, with the code,
+        // since the recorded verdict above may still read holds.
+        format!(
+            "No step table could be shown: the check run now stopped with {} ({}) before its first table.",
+            text(&evidence["error"]["code"]),
+            text(&evidence["error"]["message"])
+        )
     } else {
         "No step table could be shown.".to_owned()
     };
@@ -1307,12 +1322,17 @@ fn steps_section(
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Page> {
+pub fn claim(
+    core: &mut Core,
+    claim_ref: ClaimRef,
+    export: &Export,
+    all_flags: &[Flag],
+) -> Result<Page> {
     let path = format!("claims/{claim_ref}.html");
     let prefix = "../";
     let mut calls = Vec::new();
     let limit = core.settings.rows_per_page();
-    let show = claims::claims_show(core, claim_ref, Some(limit))?;
+    let show = claims::claims_show_with_flags(core, claim_ref, Some(limit), all_flags)?;
     calls.push(Call {
         query: "claims.show",
         params: json!({"ref": claim_ref.to_string(), "limit": limit}),
@@ -1518,7 +1538,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
             })
             .collect(),
     };
-    let body = render(&page)?;
+    let body = render("claim", &page)?;
     let review = export.review_block(&claim_ref.to_string(), &revision);
     Ok(Page {
         html: document(
@@ -1541,7 +1561,7 @@ pub fn claim(core: &mut Core, claim_ref: ClaimRef, export: &Export) -> Result<Pa
     clippy::too_many_lines,
     reason = "one page section after another, in 11.20's order"
 )]
-pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
+pub fn file(core: &mut Core, file: FileHandle, all_flags: &[Flag]) -> Result<Page> {
     let path = format!("files/{file}.html");
     let prefix = "../";
     let mut calls = Vec::new();
@@ -1559,7 +1579,7 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
             cited: VersionHandle::parse(&handle),
             ..ClaimFilter::default()
         };
-        let claims_json = claims::claims_list_json(core, &filter)?;
+        let claims_json = claims::claims_list_json_with_flags(core, &filter, all_flags)?;
         calls.push(Call {
             query: "claims.list",
             params: claim_filter_json(&filter),
@@ -1621,43 +1641,40 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
             value: format!("{} claims", text(&show["cited_count"])),
         },
     ];
-    let spec = show["parse_spec"]
-        .as_object()
-        .filter(|_| !show["parse_spec"].is_null())
-        .map(|p| {
-            let s = &p["spec"];
-            SpecView {
-                format: text(&s["format"]),
-                delimiter: opt_text(&s["delimiter"]),
-                header: text_or(&s["header"], "none"),
-                key: s["key"]
-                    .as_array()
-                    .map(|a| a.iter().map(text).collect::<Vec<_>>().join(", "))
-                    .unwrap_or_default(),
-                nan: text(&s["nan"]),
-                inf: text(&s["inf"]),
-                columns: s["columns"]
-                    .as_array()
-                    .unwrap_or(&empty)
-                    .iter()
-                    .map(|c| ColumnView {
-                        name: text(&c["name"]),
-                        ty: text(&c["type"]),
-                        scale: text(&c["scale"]),
-                        missing: c["missing"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .map(|t| format!("{:?}", text(t)))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            })
-                            .unwrap_or_default(),
-                    })
-                    .collect(),
-                fingerprint: text(&p["fingerprint"]),
-            }
-        });
+    let spec = show["parse_spec"].as_object().map(|p| {
+        let s = &p["spec"];
+        SpecView {
+            format: text(&s["format"]),
+            delimiter: opt_text(&s["delimiter"]),
+            header: text_or(&s["header"], "none"),
+            key: s["key"]
+                .as_array()
+                .map(|a| a.iter().map(text).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default(),
+            nan: text(&s["nan"]),
+            inf: text(&s["inf"]),
+            columns: s["columns"]
+                .as_array()
+                .unwrap_or(&empty)
+                .iter()
+                .map(|c| ColumnView {
+                    name: text(&c["name"]),
+                    ty: text(&c["type"]),
+                    scale: text(&c["scale"]),
+                    missing: c["missing"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|t| format!("{:?}", text(t)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            fingerprint: text(&p["fingerprint"]),
+        }
+    });
     let page = FilePage {
         file: file.to_string(),
         path: text(&show["path"]),
@@ -1672,7 +1689,7 @@ pub fn file(core: &mut Core, file: FileHandle) -> Result<Page> {
         versions,
         spec,
     };
-    let body = render(&page)?;
+    let body = render("file", &page)?;
     Ok(Page {
         html: document(&format!("File {file}"), &path, &body, &calls, None),
         path,
@@ -1712,7 +1729,7 @@ pub fn flags_page(core: &mut Core) -> Result<Page> {
             })
             .collect(),
     };
-    let body = render(&page)?;
+    let body = render("flags", &page)?;
     Ok(Page {
         html: document("Flags and labels", "flags.html", &body, &calls, None),
         path: "flags.html".to_owned(),
@@ -1734,10 +1751,38 @@ pub fn audit_page(core: &mut Core, in_export: InExport<'_>) -> Result<Page> {
     let page = AuditPage {
         audit: audit_view(&audit_json, "", in_export),
     };
-    let body = render(&page)?;
+    let body = render("audit", &page)?;
     Ok(Page {
         html: document("Last completed audit", "audit.html", &body, &calls, None),
         path: "audit.html".to_owned(),
         calls,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// A recomputed check that stopped before its first table says so on
+    /// the page, with its code and message, instead of the bare "No step
+    /// table could be shown."
+    #[test]
+    fn a_check_that_stops_before_its_first_table_names_its_error() {
+        let evidence = json!({
+            "verdict": "error",
+            "steps": [],
+            "error": {"code": "E6004", "message": "column padj is now str"}
+        });
+        let (steps, _, recomputed, no_steps) =
+            super::steps_section(&evidence, "quantitative", false);
+        assert_eq!(steps, Vec::<super::StepView>::new());
+        assert!(recomputed.is_some());
+        assert!(
+            no_steps.contains("E6004") && no_steps.contains("column padj is now str"),
+            "{no_steps}"
+        );
+        let fine = json!({"verdict": "holds", "steps": []});
+        let (_, _, _, no_steps) = super::steps_section(&fine, "quantitative", false);
+        assert_eq!(no_steps, "No step table could be shown.");
+    }
 }

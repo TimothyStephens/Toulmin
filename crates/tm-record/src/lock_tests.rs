@@ -406,6 +406,37 @@ fn two_processes_contend_local() {
     two_processes_contend(dir.path());
 }
 
+/// A lock file a killed writer left empty is broken after the takeover
+/// timeout like any stale lock, but names no holder, so the acquisition
+/// records no takeover and the next batch commits (3.1).
+#[test]
+fn an_empty_stale_lock_is_broken_without_a_takeover_record() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let record = new_record(dir.path());
+    std::fs::write(dir.path().join("main").join("lock"), b"").expect("empty lock");
+    let lock = record
+        .lock(&opts(200, Some(2000)), |_, _| {})
+        .expect("takeover");
+    assert!(
+        lock.taken_over().is_none() && lock.taken_over_body().is_none(),
+        "an empty lock file names no displaced holder"
+    );
+    record
+        .append_locked(&lock, &batch(&lock, 1))
+        .expect("append after breaking the empty lock");
+    lock.release().expect("release");
+    let types: Vec<String> = record
+        .events()
+        .expect("scan")
+        .map(|e| e.expect("event").type_name().to_owned())
+        .collect();
+    assert_eq!(
+        types,
+        vec!["settings.changed".to_owned()],
+        "no lock.taken_over"
+    );
+}
+
 #[test]
 fn paused_holder_is_fenced_out_local() {
     let dir = tempfile::tempdir().expect("tmp");
@@ -430,4 +461,53 @@ fn two_processes_contend_nfs() {
 #[ignore = "needs TM_NFS_DIR on the CI NFS loopback mount"]
 fn paused_holder_is_fenced_out_nfs() {
     paused_holder_is_fenced_out(&nfs_dir().join("fenced"));
+}
+
+/// A `main/lock` that is a symbolic link to nothing: the exclusive create
+/// fails on it and a read finds nothing, so the lock reports it instead
+/// of spinning.
+#[test]
+fn a_dangling_lock_symlink_is_an_error_not_a_spin() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = dir.path().join("main");
+    std::os::unix::fs::symlink("nowhere", main.join("lock")).unwrap();
+    let started = Instant::now();
+    let r = record.lock(&opts(300, Some(5000)), |_, _| {});
+    assert!(
+        matches!(r, Err(crate::Error::Io { .. })),
+        "wanted an I/O error on the link; got {r:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A holder killed after writing its lock file but before its lock-time
+/// HEAD write leaves HEAD's epoch below its own; the taker's epoch is
+/// above both, so a batch the displaced holder still writes cannot share
+/// it (full review of 2026-12-22, "Possible issues": epoch reused when a
+/// paused holder is taken over).
+#[test]
+fn a_takeover_epoch_passes_the_displaced_holders_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = dir.path().join("main");
+    let displaced = crate::LockHolder {
+        host: "elsewhere".to_owned(),
+        pid: 4242,
+        started: "2026-12-24T00:00:00Z".to_owned(),
+        heartbeat: "2026-12-24T00:00:00Z".to_owned(),
+        epoch: 7,
+    };
+    let mut text = tm_formats::canonical::canonical(&displaced.to_json()).expect("canonical");
+    text.push('\n');
+    std::fs::write(main.join("lock"), text).expect("stale lock file");
+    let taker = record
+        .break_lock(&opts(300, None), |_, _| {})
+        .expect("takeover of a holder HEAD never saw");
+    assert_eq!(taker.taken_over().map(|h| h.epoch), Some(7));
+    assert_eq!(taker.epoch(), 8, "above HEAD's 0 and the displaced 7");
 }

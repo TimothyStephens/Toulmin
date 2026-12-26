@@ -134,19 +134,27 @@ pub fn register(core: &mut Core, cap: &OwnerCap, args: &Args<'_>) -> Result<Regi
             format!("{} does not exist", abs.display()),
         ));
     }
+    let already = || {
+        Error::code(
+            Code::E3201,
+            format!("cannot register this file: {rel} is already registered"),
+        )
+    };
     {
         let mut tx = core.tx()?;
         if file_by_path(&mut tx, &rel)?.is_some() {
-            return Err(Error::code(
-                Code::E3201,
-                format!("cannot register this file: {rel} is already registered"),
-            ));
+            return Err(already());
         }
         tx.rollback()?;
     }
     let mut locked = core.lock(cap)?;
+    // Again under the lock: another `tm file register` of the same path
+    // may have committed while this one waited for it.
     let handle = {
         let mut tx = locked.core.tx()?;
+        if file_by_path(&mut tx, &rel)?.is_some() {
+            return Err(already());
+        }
         let h = next_file_handle(&mut tx)?;
         tx.rollback()?;
         h

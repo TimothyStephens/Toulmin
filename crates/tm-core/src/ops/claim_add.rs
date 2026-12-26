@@ -79,25 +79,47 @@ pub enum Outcome {
     /// a question that cannot be asked is [`size_confirmation_refused`]
     /// (section 9's `claim.add` row).
     NeedsConfirmation {
-        /// The version.
-        version: VersionHandle,
-        /// Its size in bytes.
-        size: u64,
+        /// Every cited version above the threshold, in `cited` order, each
+        /// with its size in bytes; the one confirmation keeps them all.
+        versions: Vec<(VersionHandle, u64)>,
         /// The threshold in MiB.
         warn_mib: u64,
     },
 }
 
-/// The `E3204` of a size confirmation at a claim's first keep of `version`
-/// that was declined or could not be asked (section 9's `claim.add` row;
-/// owner ruling D1, 2026-12-15): nothing was recorded, and the message
-/// names the ways on.
+/// `versions` as a confirmation question or refusal names them: `F1@v1
+/// (N bytes)`, comma-separated.
 #[must_use]
-pub fn size_confirmation_refused(version: VersionHandle, size: u64, warn_mib: u64) -> Error {
+pub fn versions_text(versions: &[(VersionHandle, u64)]) -> String {
+    versions
+        .iter()
+        .map(|(v, size)| format!("{v} ({size} bytes)"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `E3204` of a size confirmation at a claim's first keep of
+/// `versions` that was declined or could not be asked (section 9's
+/// `claim.add` row; owner ruling D1, 2026-12-15): nothing was recorded,
+/// and the message names every version the yes would have kept and the
+/// ways on.
+#[must_use]
+pub fn size_confirmation_refused(versions: &[(VersionHandle, u64)], warn_mib: u64) -> Error {
+    let only = versions
+        .iter()
+        .map(|(v, _)| format!("`tm file keep {v} --fingerprint-only`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (which, each) = if versions.len() == 1 {
+        ("it", "the version")
+    } else {
+        ("them", "each version")
+    };
     Error::code(
         Code::E3204,
         format!(
-            "keeping {version} ({size} bytes, above keep.warn_mib of {warn_mib} MiB) with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not), keep the version as its fingerprint only first (`tm file keep {version} --fingerprint-only`), or raise the threshold (`tm settings set keep.warn_mib N`)"
+            "keeping {}, above keep.warn_mib of {warn_mib} MiB, with the claim was not confirmed, so nothing was recorded: answer y (a `y` line on standard input confirms, terminal or not) to keep {which}, keep {each} as its fingerprint only first ({only}), or raise the threshold (`tm settings set keep.warn_mib N`)",
+            versions_text(versions)
         ),
     )
 }
@@ -270,35 +292,48 @@ pub fn build_content(core: &mut Core, args: &Args) -> Result<Content> {
     })
 }
 
-/// `tm claim add`'s refusals that need no lock, in section 9's order:
-/// citability, the `cells` keys at add time (`E6003`; `E3203` when the
-/// cited version's pinned bytes are unavailable, so no table can validate
-/// them), the steps and assertion against the cited specs (the first 11.8
-/// or 11.9 error), and a `page` citation on a file without a page tree
-/// (`E3302`).
+/// `tm claim add`'s refusals that need no lock (section 9's checks), first
+/// failure first: citability; then each citation in the order given, a
+/// `cells` citation's keys at add time (`E6003`; `E3203` when the cited
+/// version's pinned bytes are unavailable, so no table can validate them)
+/// and a `page` citation on a file without a page tree (`E3302`); then the
+/// steps and assertion against the cited specs (the first 11.8 or 11.9
+/// error).
 ///
 /// # Errors
 /// `E6001`, `E6002`, `E6003`, `E3203`, `E6004`, `E6005`, `E6006`, `E3302`.
 pub fn validate(core: &mut Core, content: &Content) -> Result<()> {
     require_citable(core, content)?;
     // E6003: a cells citation's key absent from the pinned version now.
+    // Each cited version's table is located, hashed and loaded once,
+    // however many citations name it.
+    let mut keys_present: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for c in &content.citations {
         match c {
             Citation::Cells { version, keys, .. } => {
-                let (file, row) = {
-                    let mut tx = core.tx()?;
-                    let r = super::citable(&mut tx, version)?;
-                    tx.rollback()?;
-                    r
-                };
-                // The keys are validated against the pinned table, which
-                // exists only while the pinned bytes do (item 48): E3203
-                // otherwise, whatever the parse cache holds.
-                let (batch, spec, _) = super::pinned_table(core, &file.identity, &row)?;
-                let present: Vec<String> = tm_files::parse::key_tuples(&batch, &spec)?
-                    .iter()
-                    .map(|t| tm_files::parse::key_tuple_json(t, &(0..t.len()).collect::<Vec<_>>()))
-                    .collect();
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    keys_present.entry(version.to_string())
+                {
+                    let (file, row) = {
+                        let mut tx = core.tx()?;
+                        let r = super::citable(&mut tx, version)?;
+                        tx.rollback()?;
+                        r
+                    };
+                    // The keys are validated against the pinned table, which
+                    // exists only while the pinned bytes do (item 48): E3203
+                    // otherwise, whatever the parse cache holds.
+                    let (batch, spec, _) = super::pinned_table(core, &file.identity, &row)?;
+                    let present: Vec<String> = tm_files::parse::key_tuples(&batch, &spec)?
+                        .iter()
+                        .map(|t| {
+                            tm_files::parse::key_tuple_json(t, &(0..t.len()).collect::<Vec<_>>())
+                        })
+                        .collect();
+                    slot.insert(present);
+                }
+                let present = &keys_present[&version.to_string()];
                 for k in keys {
                     let text =
                         tm_files::parse::key_tuple_json(k, &(0..k.len()).collect::<Vec<_>>());
@@ -426,15 +461,9 @@ pub fn plan_keeps(
     Ok(
         match plan_cited_keeps(core, &content.cited, keep_confirmed)? {
             KeepPlan::Ready(planned) => Ok(planned),
-            KeepPlan::NeedsConfirmation {
-                version,
-                size,
-                warn_mib,
-            } => Err(Outcome::NeedsConfirmation {
-                version,
-                size,
-                warn_mib,
-            }),
+            KeepPlan::NeedsConfirmation { versions, warn_mib } => {
+                Err(Outcome::NeedsConfirmation { versions, warn_mib })
+            }
         },
     )
 }
@@ -465,6 +494,9 @@ pub fn add_locked(
     keeps: Vec<PlannedKeep>,
     extra: impl FnOnce(ClaimRef) -> Result<Vec<KnownEvent>>,
 ) -> Result<Added> {
+    // Every report must scan before anything is checked, kept or recorded
+    // (full review row 27): the rescan after the commit reads them all.
+    super::report_check::preflight(locked.core, None)?;
     let claim_ref = allocate(locked)?;
     if let Some(e) = expected
         && e != claim_ref
@@ -500,6 +532,7 @@ pub fn add_locked(
     events.extend(extra(claim_ref)?);
     let committed = locked.commit(&actor, &events)?;
     let own = committed.own();
+    let done = recorded(claim_ref, &own[0]);
     let kept = kept_now
         .iter()
         .enumerate()
@@ -509,11 +542,12 @@ pub fn add_locked(
             event: own[2 + i].clone(),
         })
         .collect();
-    let spans = rescan(locked.core)?
+    let spans = rescan(locked.core)
+        .map_err(|e| e.after_commit(&done))?
         .iter()
         .filter(|s| s.claim_ref == claim_ref)
         .count();
-    let flags = flags_of_claim(locked.core, claim_ref)?;
+    let flags = flags_of_claim(locked.core, claim_ref).map_err(|e| e.after_commit(&done))?;
     Ok(Added {
         claim_ref,
         event: own[0].clone(),
@@ -530,7 +564,8 @@ pub fn add_locked(
 ///
 /// # Errors
 /// Section 9's `claim.add` codes (`E3202` and the keep's `E3203` among
-/// them); the lock's and the append's.
+/// them); `Error::Io` for a registered report that does not read, found before anything is recorded; the lock's and the append's. An error after the commit
+/// names the claim recorded ([`crate::Error::after_commit`]).
 pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Outcome> {
     let report = report_by_handle_or_path(core, &args.report)?;
     let content = build_content(core, args)?;
@@ -551,6 +586,15 @@ pub fn add(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Outcome> {
         keeps,
         |_| Ok(Vec::new()),
     )?;
-    locked.release()?;
+    locked
+        .release()
+        .map_err(|e| e.after_commit(&recorded(added.claim_ref, &added.event)))?;
     Ok(Outcome::Added(Box::new(added)))
+}
+
+/// What a claim add or supersede recorded, for [`crate::Error::after_commit`]
+/// on an error that follows its commit.
+#[must_use]
+pub fn recorded(claim_ref: ClaimRef, event: &EventId) -> String {
+    format!("{claim_ref} was recorded (event {event})")
 }

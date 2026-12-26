@@ -27,10 +27,13 @@ fn main() {
         }
     }
     let record = record.expect("--record DIR is required");
+    // Kept to the end of main, then removed with its index.
+    let scratch;
     let index = if let Some(p) = index {
         p
     } else {
-        tempfile_dir().join("index.sqlite")
+        scratch = tempfile::tempdir().expect("create the temporary directory");
+        scratch.path().join("index.sqlite")
     };
     let record = tm_record::Record::open(&record).expect("open the record");
     let mut idx = tm_core::index::open(&index).expect("open the index");
@@ -45,13 +48,4 @@ fn main() {
         index.display()
     );
     println!("index-rebuild: {}", rebuilt.phases.summary());
-}
-
-fn tempfile_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "tm-index-rebuild-{}",
-        tm_fsfacts::racy::random_hex()
-    ));
-    std::fs::create_dir_all(&dir).expect("create the temporary directory");
-    dir
 }

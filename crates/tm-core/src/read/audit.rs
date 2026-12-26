@@ -16,7 +16,7 @@ use crate::ops::Core;
 pub fn audit_last(core: &mut Core) -> Result<Value> {
     let mut tx = core.tx()?;
     let rows = tx.query_rows(
-        "SELECT event_id, at, since, report_hash, counts FROM audits ORDER BY at DESC, rowid DESC LIMIT 1",
+        "SELECT event_id, at, since, report_hash, counts FROM audits ORDER BY rowid DESC LIMIT 1",
         &[],
     )?;
     tx.rollback()?;

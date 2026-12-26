@@ -3,13 +3,16 @@
 //! through the `parquet` Arrow reader; each cell then becomes a typed value
 //! under the spec and the columns become Arrow arrays of item 47's types.
 //! `E3101` for a duplicate key, `E3102` for a cell that does not read as
-//! its column's type, `E3103` for a spec column the file lacks. A table
+//! its column's type, `E3103` for a spec column the file lacks or whose
+//! header names it twice. A table
 //! that does not parse under the spec is told from a read that faulted
 //! (item 47): the first is `E3102`, the second propagates as the engine's,
 //! the Parquet reader's, or Arrow's error, classified by [`ReadKind`].
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::BufRead as _;
+use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,7 +29,7 @@ use tm_formats::typed_value::{
     parse_dec_written, to_arrow,
 };
 
-use crate::{Code, Error, Result, read_file};
+use crate::{Code, Error, Result};
 
 /// A parsed table with the spec it was parsed under.
 #[derive(Debug, Clone)]
@@ -239,18 +242,32 @@ fn split_fields(line: &str, delim: char) -> Vec<String> {
     fields
 }
 
+/// The most bytes a header line may have: past this a file with no line
+/// break (a binary, a one-line file) is refused instead of read whole.
+const MAX_HEADER_BYTES: u64 = 1 << 20;
+
 /// The file's header names (the first line split on the delimiter), or the
 /// spec's column names in order when the file has no header.
 fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
     if spec.header != Some(true) {
         return Ok(spec.columns.iter().map(|c| c.name.clone()).collect());
     }
-    let bytes = read_file(path)?;
-    let end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .unwrap_or(bytes.len());
-    let line = std::str::from_utf8(&bytes[..end])
+    let file = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut bytes = Vec::new();
+    std::io::BufReader::new(file.take(MAX_HEADER_BYTES + 1))
+        .read_until(b'\n', &mut bytes)
+        .map_err(|e| Error::io(path, e))?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.len() as u64 > MAX_HEADER_BYTES {
+        return Err(e3102(
+            0,
+            "header",
+            format!("the header line is longer than {MAX_HEADER_BYTES} bytes"),
+        ));
+    }
+    let line = std::str::from_utf8(&bytes)
         .map_err(|_| e3102(0, "header", "the header is not UTF-8"))?
         .trim_end_matches('\r');
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
@@ -260,15 +277,43 @@ fn header_names(path: &Path, spec: &ParseSpec) -> Result<Vec<String>> {
         .collect())
 }
 
-fn read_csv_source(path: &Path, spec: &ParseSpec, names: &[String]) -> String {
-    let columns: Vec<String> = names
-        .iter()
-        .map(|n| format!("{}: 'VARCHAR'", sql_str(n)))
-        .collect();
+/// `path` as `DuckDB` reads it literally: its reader globs every path
+/// (`*`, `?` and `[` are patterns even when a file of that name exists, so
+/// `a?b.csv` would read `axb.csv` too), and a bracket class is the one
+/// escape it has. A path holding a backslash is passed as it is: the
+/// reader opens such a path literally, and every escape of it fails
+/// (probed against the bundled engine, 2026-12-24).
+fn glob_literal(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if text.contains('\\') {
+        return text.into_owned();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '*' | '?' | '[' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The `read_csv` call for `path`: `columns` names the file's fields
+/// `c0`, `c1`, … by position, so a header with repeated, case-colliding or
+/// empty names (which `DuckDB` would refuse as a binder error) reads, and
+/// the caller selects the spec's columns by their header positions;
+/// `compression='none'` reads the bytes as the header pass did.
+fn read_csv_source(path: &Path, spec: &ParseSpec, width: usize) -> String {
+    let columns: Vec<String> = (0..width).map(|i| format!("'c{i}': 'VARCHAR'")).collect();
     format!(
         "read_csv({}, header={}, delim={}, quote='\"', escape='\"', all_varchar=true, auto_detect=false, \
-         ignore_errors=false, null_padding=false, columns={{{}}})",
-        sql_str(&path.to_string_lossy()),
+         ignore_errors=false, null_padding=false, allow_quoted_nulls=false, compression='none', \
+         columns={{{}}})",
+        sql_str(&glob_literal(path)),
         spec.header.unwrap_or(false),
         sql_str(&spec.delimiter.unwrap_or(',').to_string()),
         columns.join(", ")
@@ -277,19 +322,32 @@ fn read_csv_source(path: &Path, spec: &ParseSpec, names: &[String]) -> String {
 
 /// Every spec column of a text table as rows of cells.
 fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result<Vec<Vec<Cell>>> {
+    // Item 47 reads the file's bytes as the table; a compressed file's
+    // bytes are not one. See docs/decisions.md, "2026-12-24 reader items".
+    if crate::version::is_compressed_name(path) {
+        return Err(e3102_table(
+            path,
+            "a compressed file is not read as a table; register the decompressed file",
+        ));
+    }
     let names = header_names(path, spec)?;
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     spec.check_header(&refs)?;
     let engine = tm_duckdb::open(settings.clone())?;
+    // Each spec column at its position in the header; `check_header` has
+    // refused a header that names one twice (11.7).
     let selected: Vec<String> = spec
         .columns
         .iter()
-        .map(|c| tm_duckdb::quote_ident(&c.name))
+        .map(|c| {
+            let at = names.iter().position(|n| *n == c.name).unwrap_or_default();
+            format!("c{at}")
+        })
         .collect();
     let sql = format!(
         "SELECT {} FROM {}",
         selected.join(", "),
-        read_csv_source(path, spec, &names)
+        read_csv_source(path, spec, names.len())
     );
     // A table DuckDB cannot read is E3102; a fault inside the read (an
     // I/O error, out of memory, an interrupt, an internal error) is the
@@ -310,8 +368,14 @@ fn text_cells(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Resul
                 .collect(),
         );
     }
+    // In a one-column file DuckDB reads an empty line as a NULL row (its
+    // null string is empty: `StringValueResult::EmptyLine`), where 11.7
+    // skips a blank line; with quoted nulls off, a NULL there can only be
+    // such a line. An empty field of a wider file stays the empty text.
+    let one_column = names.len() == 1;
     let rows = batch.num_rows();
     Ok((0..rows)
+        .filter(|&r| !(one_column && columns.first().is_some_and(|c| c[r].is_none())))
         .map(|r| {
             columns
                 .iter()
@@ -430,17 +494,23 @@ fn parquet_cells(path: &Path, spec: &ParseSpec) -> Result<Vec<Vec<Cell>>> {
     let owned: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
     spec.check_header(&refs)?;
-    let arrays: Vec<&ArrayRef> = spec
+    let arrays: Vec<ArrayRef> = spec
         .columns
         .iter()
         .map(|c| {
-            batch.column_by_name(&c.name).ok_or_else(|| {
+            let array = batch.column_by_name(&c.name).ok_or_else(|| {
                 Error::at(
                     Code::E3103,
                     "/columns",
                     format!("column {:?} is not in the file", c.name),
                 )
-            })
+            })?;
+            // A dictionary-encoded column (pandas' categoricals, Arrow
+            // writers' string dictionaries) is its values' type (item 47).
+            match array.data_type() {
+                DataType::Dictionary(_, values) => Ok(arrow::compute::cast(array, values)?),
+                _ => Ok(Arc::clone(array)),
+            }
         })
         .collect::<Result<_>>()?;
     let mut rows = Vec::with_capacity(batch.num_rows());
@@ -481,38 +551,52 @@ fn fraction_len(text: &str) -> usize {
     text.split_once('.').map_or(0, |(_, f)| f.len())
 }
 
+/// A NaN or an infinity as the spec's `nan` or `inf` says: missing, or the
+/// value itself.
+fn special_as(sp: TypedValue, spec: &ParseSpec) -> TypedValue {
+    let policy = if matches!(sp, TypedValue::Nan) {
+        spec.nan
+    } else {
+        spec.inf
+    };
+    match policy {
+        tm_formats::parse_spec::SpecialAs::Missing => TypedValue::Missing,
+        tm_formats::parse_spec::SpecialAs::Value => sp,
+    }
+}
+
 fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Result<TypedValue> {
     let t = column.ty;
     let text = match cell {
         Cell::Value(TypedValue::Missing) => return Ok(TypedValue::Missing),
+        // A typed Parquet cell: accept it when it fits the column's type.
         Cell::Value(v) => {
-            // A typed Parquet cell: accept it when it fits the column's type.
-            let ok = matches!(
-                (t, v),
+            return match (t, v) {
                 (SpecType::Int, TypedValue::Int(_))
-                    | (SpecType::Str, TypedValue::Str(_))
-                    | (SpecType::Bool, TypedValue::Bool(_))
-                    | (SpecType::Date, TypedValue::Date(_))
-                    | (SpecType::DateTime, TypedValue::DateTime(_))
-                    | (
-                        SpecType::Dec | SpecType::Float64,
-                        TypedValue::Int(_) | TypedValue::Dec(_)
-                    )
-                    | (SpecType::Float64, TypedValue::Nan | TypedValue::Inf(_))
-            );
-            if !ok {
-                return Err(e3102(
+                | (SpecType::Str, TypedValue::Str(_))
+                | (SpecType::Bool, TypedValue::Bool(_))
+                | (SpecType::Date, TypedValue::Date(_))
+                | (SpecType::DateTime, TypedValue::DateTime(_))
+                | (SpecType::Dec | SpecType::Float64, TypedValue::Dec(_)) => Ok(v.clone()),
+                (SpecType::Dec | SpecType::Float64, TypedValue::Int(n)) => {
+                    Ok(TypedValue::Dec(BigDecimal::from(n.clone())))
+                }
+                // Writers store integer columns as DECIMAL(p, 0), as this
+                // crate's own cache does: an integral decimal is an int.
+                (SpecType::Int, TypedValue::Dec(d)) if d.is_integer() => Ok(TypedValue::Int(
+                    d.with_scale(0).into_bigint_and_exponent().0,
+                )),
+                // Item 47: a typed cell is checked as its text is, so a
+                // NaN or an infinity follows the spec's `nan` or `inf`.
+                (SpecType::Float64, TypedValue::Nan | TypedValue::Inf(_)) => {
+                    Ok(special_as(v.clone(), spec))
+                }
+                _ => Err(e3102(
                     row,
                     &column.name,
-                    format!("a {:?} value in a {} column", v.tag(), t.as_str()),
-                ));
-            }
-            return Ok(match (t, v) {
-                (SpecType::Dec | SpecType::Float64, TypedValue::Int(n)) => {
-                    TypedValue::Dec(BigDecimal::from(n.clone()))
-                }
-                _ => v.clone(),
-            });
+                    format!("a {} value in a {} column", v.tag().as_str(), t.as_str()),
+                )),
+            };
         }
         Cell::Text(s) => s.as_str(),
     };
@@ -531,15 +615,7 @@ fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Resu
                 ),
             ));
         }
-        let policy = if matches!(sp, TypedValue::Nan) {
-            spec.nan
-        } else {
-            spec.inf
-        };
-        return Ok(match policy {
-            tm_formats::parse_spec::SpecialAs::Missing => TypedValue::Missing,
-            tm_formats::parse_spec::SpecialAs::Value => sp,
-        });
+        return Ok(special_as(sp, spec));
     }
     if t == SpecType::Float64 {
         // Read as written, no trimming (11.7, ruling D11 of 2026-11-20).
@@ -564,9 +640,12 @@ fn type_cell(cell: &Cell, column: &Column, spec: &ParseSpec, row: usize) -> Resu
         .ok_or_else(|| e3102(row, &column.name, format!("{text:?} is not {}", t.as_str())))
 }
 
-fn typed_table(rows: &[Vec<Cell>], spec: &ParseSpec) -> Result<Vec<Vec<TypedValue>>> {
+/// Type every cell. Takes the cells by value so each row's text is freed
+/// as soon as it is typed, and the two copies of the table do not
+/// coexist whole.
+fn typed_table(rows: Vec<Vec<Cell>>, spec: &ParseSpec) -> Result<Vec<Vec<TypedValue>>> {
     let mut out = Vec::with_capacity(rows.len());
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows.into_iter().enumerate() {
         let mut typed = Vec::with_capacity(row.len());
         for (cell, column) in row.iter().zip(&spec.columns) {
             let mut v = type_cell(cell, column, spec, i + 1)?;
@@ -587,11 +666,31 @@ fn typed_table(rows: &[Vec<Cell>], spec: &ParseSpec) -> Result<Vec<Vec<TypedValu
                 }
                 v = TypedValue::Dec(at_scale);
             }
+            if matches!(column.ty, SpecType::Int | SpecType::Dec) && wider_than_decimal128(&v) {
+                return Err(e3102(
+                    i + 1,
+                    &column.name,
+                    "the value is wider than 38 digits at the column's scale",
+                ));
+            }
             typed.push(v);
         }
         out.push(typed);
     }
     Ok(out)
+}
+
+/// Whether an `int`, or a `dec` already at its column's scale, has more
+/// than 38 digits, so it is no `Decimal128(38, s)` (item 47). Checked per
+/// cell, so the refusal names the row and column (11.7).
+fn wider_than_decimal128(v: &TypedValue) -> bool {
+    let n = match v {
+        TypedValue::Int(n) => n.clone(),
+        TypedValue::Dec(d) => d.as_bigint_and_exponent().0,
+        _ => return false,
+    };
+    // 10^38 needs 127 bits, so anything shorter fits without the text.
+    n.bits() >= 127 && n.magnitude().to_string().len() > 38
 }
 
 /// The positions of the key columns in spec order.
@@ -668,10 +767,22 @@ pub fn matches_spec(batch: &RecordBatch, spec: &ParseSpec) -> bool {
             })
 }
 
-fn batch_of(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<RecordBatch> {
+/// The typed rows as item 47's Arrow columns. The values are moved, not
+/// copied, into one vector per column, and each column's vector is freed
+/// once its Arrow array is built.
+fn batch_of(rows: Vec<Vec<TypedValue>>, spec: &ParseSpec) -> Result<RecordBatch> {
+    let mut columns: Vec<Vec<TypedValue>> = spec
+        .columns
+        .iter()
+        .map(|_| Vec::with_capacity(rows.len()))
+        .collect();
+    for row in rows {
+        for (column, v) in columns.iter_mut().zip(row) {
+            column.push(v);
+        }
+    }
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(spec.columns.len());
-    for (ci, c) in spec.columns.iter().enumerate() {
-        let values: Vec<TypedValue> = rows.iter().map(|r| r[ci].clone()).collect();
+    for (values, c) in columns.into_iter().zip(&spec.columns) {
         arrays.push(to_arrow(&values, c.ty, c.scale.unwrap_or(0))?);
     }
     Ok(RecordBatch::try_new(Arc::new(spec_schema(spec)), arrays)?)
@@ -685,14 +796,14 @@ fn batch_of(rows: &[Vec<TypedValue>], spec: &ParseSpec) -> Result<RecordBatch> {
 /// for a cell that does not read as its column's type (naming row and
 /// column), for a text table `DuckDB` cannot read, and for bytes that are
 /// not Parquet (naming the path); `E3103` for a spec column the file
-/// lacks. A read that faulted (item 47, [`ReadKind::Fault`]) propagates
-/// as `Error::Engine`, `Error::Parquet` (naming the path), `Error::Arrow`,
-/// or `Error::Io`.
+/// lacks or whose header names it twice. A read that faulted (item 47,
+/// [`ReadKind::Fault`]) propagates as `Error::Engine`, `Error::Parquet`
+/// (naming the path), `Error::Arrow`, or `Error::Io`.
 pub fn parse(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result<RecordBatch> {
     let raw = cells(path, spec, settings)?;
-    let rows = typed_table(&raw, spec)?;
+    let rows = typed_table(raw, spec)?;
     check_keys(&rows, spec)?;
-    batch_of(&rows, spec)
+    batch_of(rows, spec)
 }
 
 /// Complete an owner's draft spec for `path` (`tm table spec`, item 47):
@@ -706,7 +817,8 @@ pub fn parse(path: &Path, spec: &ParseSpec, settings: &EngineSettings) -> Result
 /// the file.
 pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> Result<Table> {
     // A provisional spec with scale 0 wherever a dec column lacks one, so
-    // the draft validates and the cells can be read.
+    // the draft validates and the cells can be read. A scale the draft
+    // states stays, so a malformed one is the draft's fault (E3105).
     let mut provisional = draft.clone();
     let dec_columns: Vec<usize> = provisional
         .get("columns")
@@ -721,7 +833,7 @@ pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> R
         .unwrap_or_default();
     for &i in &dec_columns {
         if let Some(c) = provisional["columns"][i].as_object_mut() {
-            c.insert("scale".into(), Value::from(0));
+            c.entry("scale").or_insert_with(|| Value::from(0));
         }
     }
     let spec0 = ParseSpec::from_json(&provisional)?;
@@ -769,9 +881,9 @@ pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> R
         }
     }
     let spec = ParseSpec::from_json(&completed)?;
-    let rows = typed_table(&raw, &spec)?;
+    let rows = typed_table(raw, &spec)?;
     check_keys(&rows, &spec)?;
-    let batch = batch_of(&rows, &spec)?;
+    let batch = batch_of(rows, &spec)?;
     Ok(Table { batch, spec })
 }
 
@@ -780,16 +892,26 @@ pub fn complete_spec(path: &Path, draft: &Value, settings: &EngineSettings) -> R
 /// # Errors
 /// `E3102` if the batch is not of the spec's item 47 types.
 pub fn typed_rows(batch: &RecordBatch, spec: &ParseSpec) -> Result<Vec<Vec<TypedValue>>> {
-    let mut rows = Vec::with_capacity(batch.num_rows());
-    for r in 0..batch.num_rows() {
-        let mut row = Vec::with_capacity(spec.columns.len());
-        for c in &spec.columns {
-            let array = batch.column_by_name(&c.name).ok_or_else(|| {
+    if batch.num_rows() == 0 {
+        return Ok(Vec::new());
+    }
+    // Each column is looked up by name once, not once per cell.
+    let arrays = spec
+        .columns
+        .iter()
+        .map(|c| {
+            batch.column_by_name(&c.name).ok_or_else(|| {
                 Error::code(
                     Code::E3102,
                     format!("column {:?} is not in the batch", c.name),
                 )
-            })?;
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut rows = Vec::with_capacity(batch.num_rows());
+    for r in 0..batch.num_rows() {
+        let mut row = Vec::with_capacity(spec.columns.len());
+        for (c, array) in spec.columns.iter().zip(&arrays) {
             row.push(from_arrow(array.as_ref(), r, c.ty)?);
         }
         rows.push(row);

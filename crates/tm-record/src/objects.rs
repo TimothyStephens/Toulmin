@@ -4,7 +4,7 @@
 //! the expected fingerprint, synced, renamed into place.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use tm_formats::id::EventId;
@@ -54,6 +54,10 @@ impl Record {
         let tmp_dir = self.objects_dir().join("tmp");
         std::fs::create_dir_all(&tmp_dir).map_err(|e| Error::io(&tmp_dir, e))?;
         let tmp = tmp_dir.join(tm_fsfacts::racy::random_hex());
+        let mut guard = RemoveOnDrop {
+            path: &tmp,
+            armed: true,
+        };
         let io = |e: std::io::Error| Error::io(&tmp, e);
         let mut hasher = Sha256::new();
         let mut size = 0u64;
@@ -63,10 +67,9 @@ impl Record {
             enc.include_checksum(true).map_err(io)?;
             let mut buf = vec![0u8; 1 << 20];
             loop {
-                let n = source.read(&mut buf).map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    Error::io("<source>", e)
-                })?;
+                let n = source
+                    .read(&mut buf)
+                    .map_err(|e| Error::io("<source>", e))?;
                 if n == 0 {
                     break;
                 }
@@ -80,7 +83,6 @@ impl Record {
         };
         let computed = crate::segment::id_from_digest(&hasher.finalize());
         if computed != *expected {
-            let _ = std::fs::remove_file(&tmp);
             return Err(Error::code(
                 Code::E3203,
                 format!("bytes hash to {computed}, not the expected {expected}"),
@@ -89,7 +91,6 @@ impl Record {
         if final_path.exists() {
             // Already kept: the store is content-addressed, so the existing
             // object is this one.
-            let _ = std::fs::remove_file(&tmp);
             let existing = std::fs::metadata(&final_path)
                 .map_err(|e| Error::io(&final_path, e))?
                 .len();
@@ -100,9 +101,25 @@ impl Record {
             });
         }
         let dir = final_path.parent().unwrap_or(&final_path).to_path_buf();
-        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        // A directory created here is a new entry of its parent, which must
+        // reach the disk too, or a crash could lose the whole shard.
+        let new_dirs: Vec<PathBuf> = match std::fs::create_dir(&dir) {
+            Ok(()) => vec![dir.clone()],
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+                vec![dir.clone(), self.objects_dir()]
+            }
+            Err(e) => return Err(Error::io(&dir, e)),
+        };
         std::fs::rename(&tmp, &final_path).map_err(|e| Error::io(&final_path, e))?;
+        guard.armed = false;
         fsync_dir(&dir)?;
+        for created in &new_dirs {
+            if let Some(parent) = created.parent() {
+                fsync_dir(parent)?;
+            }
+        }
         Ok(Kept {
             object: expected.clone(),
             size,
@@ -170,6 +187,22 @@ impl Record {
     }
 }
 
+/// Removes `path` when dropped while `armed`: every return from
+/// [`Record::keep`] before the rename, an error included, leaves no
+/// partial file in `objects/tmp`.
+struct RemoveOnDrop<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(self.path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +253,32 @@ mod tests {
             Err(e) => assert_eq!(e.catalog_code(), Some(Code::E3203)),
             Ok(_) => panic!("an absent object opened"),
         }
+    }
+
+    /// A keep that fails after the temporary file is written (here the
+    /// object's directory cannot be made) leaves `objects/tmp` empty, as
+    /// a fingerprint mismatch and a read error do.
+    #[test]
+    fn a_failed_keep_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", "2026-11-11T12:00:00Z").unwrap();
+        let tmp_files = || -> Vec<PathBuf> {
+            std::fs::read_dir(r.objects_dir().join("tmp"))
+                .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+                .unwrap_or_default()
+        };
+        let bytes = b"alpha,beta\n1,2\n";
+        let fp = tm_fsfacts::hash::fingerprint_of(bytes);
+        let parent = r.object_path(&fp).parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        std::fs::write(&parent, b"a file where the directory belongs").unwrap();
+        assert!(r.keep(&mut &bytes[..], &fp).is_err());
+        assert_eq!(tmp_files(), Vec::<PathBuf>::new());
+        let other = tm_fsfacts::hash::fingerprint_of(b"other");
+        assert_eq!(
+            r.keep(&mut &bytes[..], &other).unwrap_err().catalog_code(),
+            Some(Code::E3203)
+        );
+        assert_eq!(tmp_files(), Vec::<PathBuf>::new());
     }
 }

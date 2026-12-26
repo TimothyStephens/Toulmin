@@ -77,29 +77,33 @@ fn expect_error(expect: &Value, got: Result<(), Error>) -> Result<(), String> {
 }
 
 /// A `table` member of an assertion case: `{"columns": [[name, type], ...], "key": [...]}`.
-fn table_schema(t: &Value) -> TableSchema {
+/// A malformed entry or an unknown type fails the case instead of being
+/// dropped, which would test the assertion against a narrower table.
+fn table_schema(t: &Value) -> Result<TableSchema, String> {
     let columns = t["columns"]
         .as_array()
-        .map(|cols| {
-            cols.iter()
-                .filter_map(|c| {
-                    let name = c[0].as_str()?;
-                    let ty = SpecType::parse(c[1].as_str()?)?;
-                    Some((name.to_owned(), ty.tag()))
-                })
-                .collect()
+        .ok_or("table.columns is not a list")?
+        .iter()
+        .map(|c| {
+            let name = c[0].as_str().ok_or(format!("table column {c}: no name"))?;
+            let ty = c[1]
+                .as_str()
+                .and_then(SpecType::parse)
+                .ok_or(format!("table column {c}: unknown type"))?;
+            Ok((name.to_owned(), ty.tag()))
         })
-        .unwrap_or_default();
+        .collect::<Result<Vec<_>, String>>()?;
     let key = t["key"]
         .as_array()
+        .ok_or("table.key is not a list")?
+        .iter()
         .map(|k| {
-            k.iter()
-                .filter_map(Value::as_str)
+            k.as_str()
                 .map(str::to_owned)
-                .collect()
+                .ok_or(format!("table key {k}: not a string"))
         })
-        .unwrap_or_default();
-    TableSchema { columns, key }
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(TableSchema { columns, key })
 }
 
 fn specs(case: &Value) -> Result<BTreeMap<String, TableSchema>, String> {
@@ -222,12 +226,13 @@ fn run_case(kind: &str, case: &Value) -> Result<(), String> {
                 .ok_or("columns")?
                 .iter()
                 .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        SpecType::parse(v.as_str().unwrap_or("")).unwrap_or(SpecType::Str),
-                    )
+                    let ty = v
+                        .as_str()
+                        .and_then(SpecType::parse)
+                        .ok_or(format!("column {k}: unknown type {v}"))?;
+                    Ok((k.clone(), ty))
                 })
-                .collect();
+                .collect::<Result<_, String>>()?;
             let lookup = |c: &str| cols.get(c).map(|t| t.tag());
             let got = expr::parse(src, "").and_then(|e| Ok((e.render(), e.type_of(&lookup, "")?)));
             if expect.get("code").is_some() {
@@ -246,8 +251,9 @@ fn run_case(kind: &str, case: &Value) -> Result<(), String> {
             if case.get("observed").is_some() {
                 return Err("an evaluation case does not belong under formats".into());
             }
-            let got = Assertion::from_json(&case["input"]).and_then(|a| match case.get("table") {
-                Some(t) => a.check(&table_schema(t)),
+            let table = case.get("table").map(table_schema).transpose()?;
+            let got = Assertion::from_json(&case["input"]).and_then(|a| match &table {
+                Some(t) => a.check(t),
                 None => Ok(()),
             });
             if expect.get("valid").is_some() {

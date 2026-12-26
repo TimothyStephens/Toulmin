@@ -7,5 +7,5 @@ pub(crate) const TYPES: &[TypeDef] = &[TypeDef {
     ty: EventType::ReportRegistered,
     name: "report.registered",
     tv: 1,
-    keys: &[("report", Form::Report), ("path", Form::Str)],
+    keys: &[("report", Form::Report), ("path", Form::NonEmptyStr)],
 }];

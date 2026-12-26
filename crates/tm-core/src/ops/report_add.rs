@@ -10,7 +10,7 @@ use tm_formats::events::{EventType, KnownEvent};
 use tm_formats::id::ReportHandle;
 use tm_owner_cap::OwnerCap;
 
-use crate::ops::report_check::rescan;
+use crate::ops::report_check::{preflight, rescan};
 use crate::ops::{Core, next_report_handle, owner, reports};
 use crate::{Code, Error, Result};
 
@@ -39,8 +39,8 @@ pub fn is_markdown(rel: &str) -> bool {
 ///
 /// # Errors
 /// `E6601` not a Markdown file; `E3001` outside the project, or not a file
-/// inside it (item 44's existence check, as `file.register` makes it); the
-/// lock's and the append's.
+/// inside it (item 44's existence check, as `file.register` makes it);
+/// `Error::Io` for a registered report that does not read, found before anything is recorded (the new one included); the lock's and the append's.
 pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> {
     let rel = core.relative(path)?;
     if !is_markdown(&rel) {
@@ -75,14 +75,20 @@ pub fn add(core: &mut Core, cap: &OwnerCap, path: &Path) -> Result<ReportAdded> 
             EventType::ReportRegistered,
             &json!({"report": h.to_string(), "path": rel}),
         )?;
+        // The new report and every registered one must scan before the
+        // event is recorded (full review row 27).
+        preflight(locked.core, Some(&rel))?;
         locked.commit(&owner(cap), &[ev])?;
         (h, true)
     };
-    let spans = rescan(locked.core)?
+    let done = format!("{rel} was registered as {handle}");
+    let after = |e: Error| if registered { e.after_commit(&done) } else { e };
+    let spans = rescan(locked.core)
+        .map_err(after)?
         .iter()
         .filter(|s| s.report == handle)
         .count();
-    locked.release()?;
+    locked.release().map_err(after)?;
     Ok(ReportAdded {
         report: handle,
         path: rel,

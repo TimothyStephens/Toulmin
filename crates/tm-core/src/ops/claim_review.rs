@@ -14,8 +14,10 @@ use crate::{Code, Error, Result};
 /// `tm claim review REF --outcome confirmed|disputed|question [--note N]`.
 ///
 /// # Errors
-/// `E6201` unknown ref; `Error::Io` when the report file does not read;
-/// the lock's and the append's.
+/// `E6201` unknown ref; `E6202` when another command revised the claim
+/// between this one's read and its lock (nothing recorded; run again);
+/// `Error::Io` when the report file does not read; the lock's and the
+/// append's.
 pub fn review(
     core: &mut Core,
     cap: &OwnerCap,
@@ -49,6 +51,16 @@ pub fn review(
     }
     .event(Some(row.state))?;
     let mut locked = core.lock(cap)?;
+    // The review names the revision read above; another command may have
+    // revised the claim since.
+    let now = crate::ops::claim_row_under_lock(&mut locked, claim_ref)?;
+    if now.current_revision != row.current_revision {
+        return Err(crate::ops::revision_moved(
+            claim_ref,
+            &row.current_revision,
+            &now.current_revision,
+        ));
+    }
     let committed = locked.commit(&owner(cap), &[ev])?;
     locked.release()?;
     Ok(committed.own()[0].clone())

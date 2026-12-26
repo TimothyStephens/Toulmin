@@ -14,7 +14,7 @@ use tm_owner_cap::OwnerCap;
 
 use crate::ops::file_register::candidate;
 use crate::ops::read_in::ReadIn;
-use crate::ops::report_check::rescan;
+use crate::ops::report_check::{preflight, rescan};
 use crate::ops::{
     Core, FileRow, Locked, files, kept_bytes, latest_version, owner, parse_pinned, read_version,
     spec_on_chain,
@@ -177,9 +177,16 @@ fn hand_edit(
                 tm_files::parse::parse(abs, &spec, &env.engine_settings()).map_err(Error::from),
             )?
         {
-            env.parse_cache()
-                .store(&cand.fingerprint, &spec_fp, &new_batch)?;
-            tables = Some((prev_batch, new_batch, spec));
+            // The candidate was hashed before this parse; a file rewritten
+            // in between is not that candidate, so its table is neither
+            // cached under the candidate's fingerprint nor compared.
+            let same = tm_fsfacts::hash::hash_file(abs, &env.settings.hash_settings())
+                .is_ok_and(|still| still.fingerprint == cand.fingerprint);
+            if same {
+                env.parse_cache()
+                    .store(&cand.fingerprint, &spec_fp, &new_batch)?;
+                tables = Some((prev_batch, new_batch, spec));
+            }
         }
     }
     let eq =
@@ -199,7 +206,8 @@ fn hand_edit(
 ///
 /// # Errors
 /// The lock's and the append's; `Error::Io` for a path that stats but does
-/// not read; `Error::Index`.
+/// not read, and `Error::Io` for a registered report that does not read, found before anything is recorded; `Error::Index`. An error after the commit names
+/// how many events were recorded.
 pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Result<Status> {
     let mut locked = core.lock(cap)?;
     let read_in = locked.read_in.clone();
@@ -264,18 +272,31 @@ pub fn status(core: &mut Core, cap: &OwnerCap, refresh: bool, hash: bool) -> Res
             }
         }
     }
+    // Every report must scan before the file events are recorded (full
+    // review row 27): the rescan below runs after the commit.
+    preflight(locked.core, None)?;
     let committed = locked.commit(&owner(cap), &events)?;
+    let done = format!("{} event(s) were recorded", committed.ids.len());
+    let after = |e: Error| {
+        if committed.ids.is_empty() {
+            e
+        } else {
+            e.after_commit(&done)
+        }
+    };
     let at = locked.core.at.clone();
-    {
+    let cached: Result<()> = (|| {
         let mut tx = locked.core.tx()?;
         for (path, snapshot, fp) in &cache_writes {
             stat_cache::put(&mut tx, path, *snapshot, fp.as_ref(), &at)?;
         }
         tx.commit()?;
-    }
-    let spans = rescan(locked.core)?.len();
-    let flags = compute(locked.core)?;
-    locked.release()?;
+        Ok(())
+    })();
+    cached.map_err(after)?;
+    let spans = rescan(locked.core).map_err(after)?.len();
+    let flags = compute(locked.core).map_err(after)?;
+    locked.release().map_err(after)?;
     Ok(Status {
         read_in,
         scan,

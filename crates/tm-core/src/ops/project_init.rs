@@ -78,6 +78,22 @@ pub fn check_record_filesystem(
     }
 }
 
+/// The highest ancestor of `path` (or `path` itself) that does not exist
+/// yet: what `create_dir_all(path)` will create, and what a refusal
+/// removes again. `None` when `path` exists.
+fn first_missing_ancestor(path: &Path) -> Option<std::path::PathBuf> {
+    let mut missing = None;
+    for p in path.ancestors() {
+        // A relative path's last ancestor is the empty path, which is the
+        // current directory, not something to create or remove.
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        missing = Some(p.to_path_buf());
+    }
+    missing
+}
+
 /// Section 9's `project.init` permission, for `--record` and `--attach`
 /// alike: the project root is a git repository.
 ///
@@ -125,34 +141,52 @@ pub fn init(
             ),
         ));
     }
+    // The directories this call creates are removed again when a refusal
+    // follows (E2002, E2003, the record's or the binding's write), so a
+    // refused `tm init` leaves no record directory behind.
+    let record_path = std::path::absolute(record_path).map_err(|e| Error::io(record_path, e))?;
+    let record_path = record_path.as_path();
+    let created = first_missing_ancestor(record_path);
     std::fs::create_dir_all(record_path).map_err(|e| Error::io(record_path, e))?;
-    let record_abs = canonical_path(record_path)?;
-    if record_abs.starts_with(&repo_root) {
-        return Err(Error::code(
-            Code::E2002,
-            format!(
-                "the record path {} is inside the repository {}",
-                record_abs.display(),
-                repo_root.display()
-            ),
-        ));
-    }
-    let rename_probe = check_record_filesystem(&record_abs, probe_child)?;
-    let project_id = format!("p-{}", &random_hex()[..16]);
-    let owner_id = format!("o-{}", &random_hex()[..16]);
-    let at = crate::now_at();
-    let record = Record::create(&record_abs, &project_id, &owner_id, &at)?;
-    let binding = Binding {
-        project_id: project_id.clone(),
-        record: record_abs.clone(),
-        repos: vec![repo_root.clone()],
+    let prepared = (|| {
+        let record_abs = canonical_path(record_path)?;
+        if record_abs.starts_with(&repo_root) {
+            return Err(Error::code(
+                Code::E2002,
+                format!(
+                    "the record path {} is inside the repository {}",
+                    record_abs.display(),
+                    repo_root.display()
+                ),
+            ));
+        }
+        let rename_probe = check_record_filesystem(&record_abs, probe_child)?;
+        let project_id = format!("p-{}", &random_hex()[..16]);
+        let owner_id = format!("o-{}", &random_hex()[..16]);
+        let at = crate::now_at();
+        let record = Record::create(&record_abs, &project_id, &owner_id, &at)?;
+        let binding = Binding {
+            project_id: project_id.clone(),
+            record: record_abs.clone(),
+            repos: vec![repo_root.clone()],
+        };
+        binding.write(&dirs)?;
+        drop(record);
+        Ok((record_abs, rename_probe, project_id, owner_id))
+    })();
+    let (record_abs, rename_probe, project_id, owner_id) = match prepared {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(dir) = created {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return Err(e);
+        }
     };
-    binding.write(&dirs)?;
     ProjectFile {
         project_id: project_id.clone(),
     }
     .write(&repo_root)?;
-    drop(record);
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
     core.on_wait = on_wait;
@@ -187,9 +221,11 @@ pub fn init(
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository (checked first, before
-/// anything is written); `E2007` no `record.json`; `E2004` the
-/// repository's project file names another project; `E2006` a binding for
-/// the project names another record; `Error::Io`.
+/// anything is written); `E2007` no `record.json`; `E2010` the record's
+/// project ID is not of `tm init`'s form, so it would name no binding
+/// (checked before anything is written); `E2004` the repository's project
+/// file names another project; `E2006` a binding for the project names
+/// another record; `Error::Io`.
 pub fn attach(
     _cap: &OwnerCap,
     repo_root: &Path,
@@ -201,7 +237,16 @@ pub fn attach(
     let record_abs = canonical_path(record_path)?;
     let record = Record::open(&record_abs)?;
     let project_id = record.header().project_id.clone();
-    match ProjectFile::read(&repo_root)? {
+    if !crate::project::is_project_id(&project_id) {
+        return Err(Error::code(
+            Code::E2010,
+            format!(
+                "the record at {} names project ID {project_id:?}, which is not `p-` and 16 lowercase hex digits",
+                record_abs.display()
+            ),
+        ));
+    }
+    let project_file = match ProjectFile::read(&repo_root)? {
         Some(p) if p.project_id != project_id => {
             return Err(Error::code(
                 Code::E2004,
@@ -214,12 +259,13 @@ pub fn attach(
                 ),
             ));
         }
-        Some(_) => {}
-        None => ProjectFile {
+        Some(_) => None,
+        None => Some(ProjectFile {
             project_id: project_id.clone(),
-        }
-        .write(&repo_root)?,
-    }
+        }),
+    };
+    // The binding is checked before anything is written, so a refused
+    // attach (E2006) leaves no project file behind.
     let binding = match Binding::read(&dirs, &project_id)? {
         Some(mut b) => {
             if std::fs::canonicalize(&b.record).ok().as_deref() != Some(record_abs.as_path()) {
@@ -244,6 +290,9 @@ pub fn attach(
             repos: vec![repo_root.clone()],
         },
     };
+    if let Some(p) = project_file {
+        p.write(&repo_root)?;
+    }
     binding.write(&dirs)?;
     drop(record);
     let project = Project::open(&repo_root, dirs)?;

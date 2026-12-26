@@ -90,7 +90,7 @@ fn findings(record: &Record) -> Vec<String> {
 
 /// `tm audit` after a tamper (item 80): the report names the finding with
 /// its code in `findings`, in `audit.json`'s `integrity`, on the page, and
-/// in `errors`; `files`, `verdicts`, and `open` are empty; no lock was
+/// in `errors`; `files`, `verdicts`, and `open` are null (not run); no lock was
 /// taken (`HEAD` is byte-for-byte what the tamper left) and no
 /// `audit.completed` was recorded.
 fn audit_names(fx: &mut Fx, name: &str) -> audit::Report {

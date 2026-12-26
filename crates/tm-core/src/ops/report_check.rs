@@ -10,9 +10,9 @@ use tm_claims::spans::scan;
 use tm_formats::id::{ClaimRef, ReportHandle};
 use tm_index::Param;
 
+use crate::Result;
 use crate::ops::{Core, reports};
 use crate::read::claims::{claim_row, revision_content};
-use crate::{Code, Error, Result};
 
 /// One scanned span as the `spans` table holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +77,32 @@ fn rows_of(report: ReportHandle, spans: &[tm_claims::Span]) -> Vec<SpanRow> {
     out
 }
 
+/// Scan every registered report, and `also` (a repository-relative path
+/// about to be registered), without writing anything: the check a command
+/// makes before its commit, so a report that does not read refuses the
+/// command with nothing recorded, instead of failing the rescan after the
+/// commit (full review row 27). A missing report file is skipped, as the
+/// rescan skips it.
+///
+/// # Errors
+/// `Error::Index`; `Error::Io` for a report file that exists but does not
+/// read.
+pub fn preflight(core: &mut Core, also: Option<&str>) -> Result<()> {
+    let list = {
+        let mut tx = core.tx()?;
+        let r = reports(&mut tx)?;
+        tx.rollback()?;
+        r
+    };
+    let paths = list.iter().map(|r| r.path.as_str()).chain(also);
+    for rel in paths {
+        if core.project.abs(rel).is_file() {
+            spans_of_report(core, rel)?;
+        }
+    }
+    Ok(())
+}
+
 /// Rescan every registered report and rewrite `spans` (11.17). A report
 /// whose file is missing keeps no rows. Returns every span.
 ///
@@ -137,7 +163,7 @@ pub fn stored_spans(
             vec![Param::from(r.to_string())],
         ),
         None => (
-            "SELECT report, ref, line, pos, sentence, inline_code, section_kind, attributes FROM spans ORDER BY report, line, pos",
+            "SELECT report, ref, line, pos, sentence, inline_code, section_kind, attributes FROM spans ORDER BY CAST(substr(report, 2) AS INTEGER), line, pos",
             Vec::new(),
         ),
     };
@@ -254,13 +280,5 @@ pub fn check(core: &mut Core, report: Option<&str>) -> Result<Vec<SpanDrift>> {
         None => None,
     };
     rescan(core)?;
-    if let Some(h) = handle {
-        let mut tx = core.tx()?;
-        let known = reports(&mut tx)?.iter().any(|r| r.report == h);
-        tx.rollback()?;
-        if !known {
-            return Err(Error::code(Code::E6201, format!("no report {h}")));
-        }
-    }
     drifts(core, handle)
 }

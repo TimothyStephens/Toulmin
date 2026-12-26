@@ -98,8 +98,22 @@ pub fn open(path: &Path) -> Result<Index> {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
     let index = Index::open(path)?;
-    let ok = index.integrity_ok().unwrap_or(false);
-    let index = if ok {
+    // Only a database SQLite calls corrupt (or not a database) is dropped
+    // and recreated; a busy, locked or unreadable one is an error, since
+    // recreating it would lose the stat cache and the spans for nothing.
+    let ok = match index.integrity_ok() {
+        Ok(ok) => ok,
+        Err(tm_index::Error::SqliteFailure(e, _))
+            if matches!(
+                e.code,
+                tm_index::ErrorCode::DatabaseCorrupt | tm_index::ErrorCode::NotADatabase
+            ) =>
+        {
+            false
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut index = if ok {
         index
     } else {
         drop(index);
@@ -111,8 +125,35 @@ pub fn open(path: &Path) -> Result<Index> {
         }
         Index::open(path)?
     };
+    // A head row of another schema version (or a `head` this binary cannot
+    // read) means the tables may have another shape, on which the schema's
+    // `CREATE INDEX IF NOT EXISTS` could fail: every rebuildable table is
+    // dropped first and `sync` rebuilds. The kept tables are carried by
+    // column name (`carry_kept_tables`).
+    if !same_schema_version(&mut index)? {
+        let mut drops = String::new();
+        for t in tables() {
+            if !KEPT_ON_REBUILD.contains(&t.as_str()) {
+                let _ = writeln!(drops, "DROP TABLE IF EXISTS {t};");
+            }
+        }
+        index.execute_batch(&drops)?;
+    }
     index.execute_batch(&schema_if_not_exists())?;
     Ok(index)
+}
+
+/// True when the index's `head` row carries this binary's schema version;
+/// false when it carries another, or there is no readable head row (an
+/// empty database, or a `head` table of another shape).
+fn same_schema_version(index: &mut Index) -> Result<bool> {
+    let mut tx = index.begin()?;
+    let version = tx
+        .query_rows("SELECT schema_version FROM head LIMIT 1", &[])
+        .ok()
+        .and_then(|rows| rows.first().and_then(|r| r.get(0).as_u64()));
+    tx.rollback()?;
+    Ok(version == Some(SCHEMA_VERSION))
 }
 
 /// An in-memory index with the schema (tests and read-only commands with
@@ -166,6 +207,11 @@ pub fn sync(index: &mut Index, record: &Record, lock: MainLock) -> Result<Sync> 
         return Ok(Sync::Rebuilt {
             events: rebuild(index, record, lock)?,
         });
+    }
+    if h.seq == record_head.seq && h.last_id == record_head.last_id.as_str() {
+        // HEAD names the event the index folded last, and an ID commits to
+        // the whole chain before it: current, with no segment read.
+        return Ok(Sync::Current);
     }
     if h.seq == 0 {
         // Nothing folded yet, nothing to check.
@@ -345,9 +391,34 @@ fn carry_kept_tables(fresh: &mut Index, old: &Path) -> Result<()> {
             .filter_map(|r| r.text(0).map(str::to_owned))
             .collect();
         for t in KEPT_ON_REBUILD {
-            if present.iter().any(|n| n == t) {
-                tx.execute(&format!("INSERT INTO main.{t} SELECT * FROM old.{t}"), &[])?;
+            if !present.iter().any(|n| n == t) {
+                continue;
             }
+            // By the columns the two shapes share, so a kept table of an
+            // older shape is carried as far as it can be; a row the new
+            // shape cannot take (a NOT NULL column the old lacks, a key the
+            // new shape refuses) is skipped rather than failing the rebuild
+            // or losing the rest of the table.
+            let columns = |tx: &mut IndexTx<'_>, schema: &str| -> Result<Vec<String>> {
+                Ok(tx
+                    .query_rows(&format!("PRAGMA {schema}.table_info({t})"), &[])?
+                    .iter()
+                    .filter_map(|r| r.text(1).map(str::to_owned))
+                    .collect())
+            };
+            let old_cols = columns(&mut tx, "old")?;
+            let shared: Vec<String> = columns(&mut tx, "main")?
+                .into_iter()
+                .filter(|c| old_cols.contains(c))
+                .collect();
+            if shared.is_empty() {
+                continue;
+            }
+            let list = shared.join(", ");
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO main.{t} ({list}) SELECT {list} FROM old.{t}"),
+                &[],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -473,7 +544,7 @@ pub fn apply_batch(index: &mut Index, batch: &[StoredEvent]) -> Result<u64> {
     let Some(last) = batch.last() else {
         return Ok(0);
     };
-    let mut tx = index.begin()?;
+    let mut tx = index.begin_write()?;
     let mut n = 0u64;
     for e in batch {
         if apply::fold_event(&mut tx, e)? {
@@ -604,6 +675,47 @@ mod tests {
         assert!(again.integrity_ok().unwrap());
     }
 
+    /// An index file of another schema version whose tables have another
+    /// shape opens (the rebuildable tables are dropped first), `sync`
+    /// rebuilds it, and a kept table of the old shape is carried by the
+    /// columns the shapes share.
+    #[test]
+    fn another_schema_version_with_reshaped_tables_opens_and_rebuilds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record =
+            Record::create(&tmp.path().join("record"), "p-1", "o-1", &crate::now_at()).unwrap();
+        let path = tmp.path().join("cache").join("index.sqlite");
+        let index = open(&path).unwrap();
+        index
+            .execute_batch(
+                "DROP INDEX files_path; ALTER TABLE files RENAME COLUMN path TO location; \
+                 ALTER TABLE spans ADD COLUMN extra TEXT; \
+                 INSERT INTO spans (report, ref, line, pos, sentence, inline_code, section_kind, attributes, extra) \
+                 VALUES ('T1', 'C1', 3, 0, 'A sentence', 0, NULL, '[]', 'old'); \
+                 INSERT INTO head (chain, last_id, seq, segment, offset, batch, epoch, schema_version) \
+                 VALUES ('main', 'sha256:00', 0, 1, 0, 0, 0, 999);",
+            )
+            .unwrap();
+        drop(index);
+        let mut index = open(&path).expect("another schema version opens");
+        let synced = sync(&mut index, &record, MainLock::Held).unwrap();
+        assert!(matches!(synced, Sync::Rebuilt { .. }), "{synced:?}");
+        let mut tx = index.begin().unwrap();
+        let spans = tx.query_rows("SELECT sentence FROM spans", &[]).unwrap();
+        assert_eq!(
+            spans.len(),
+            1,
+            "the kept row is carried by the shared columns"
+        );
+        assert_eq!(spans[0].text(0), Some("A sentence"));
+        let cols = tx.query_rows("PRAGMA table_info(files)", &[]).unwrap();
+        assert!(
+            cols.iter().any(|r| r.text(1) == Some("path")),
+            "files has this binary's shape again"
+        );
+        tx.rollback().unwrap();
+    }
+
     /// Item 76 (P8): a timed rebuild reports its phases.
     #[test]
     fn a_timed_rebuild_reports_its_phases() {
@@ -662,5 +774,81 @@ mod tests {
         }
         assert!(other.exists(), "only `.rebuild-*` is swept");
         assert!(index.integrity_ok().unwrap());
+    }
+
+    /// Full review row 16: each condition `sync` decides on, forced by
+    /// editing the index's head row: no head, another schema version, a
+    /// head ahead of the chain, and a head whose event is not at its
+    /// position rebuild; a head equal to `HEAD` is current; a head on the
+    /// chain but behind it catches up.
+    #[test]
+    fn sync_rebuilds_on_a_forged_head_and_catches_up_from_an_earlier_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("record");
+        tm_record::gen_chain::bench(30, &dir);
+        let record = Record::open(&dir).unwrap();
+        let mut index = open(&tmp.path().join("cache").join("index.sqlite")).unwrap();
+        let run = |index: &mut Index| sync(index, &record, MainLock::NotHeld).unwrap();
+        assert_eq!(run(&mut index), Sync::Rebuilt { events: 30 }, "no head row");
+        assert_eq!(run(&mut index), Sync::Current, "the head is HEAD");
+        for (sql, why) in [
+            (
+                "UPDATE head SET schema_version = schema_version + 1 WHERE chain = 'main'",
+                "another schema version",
+            ),
+            (
+                "UPDATE head SET seq = seq + 1 WHERE chain = 'main'",
+                "a head ahead of the chain",
+            ),
+            (
+                "UPDATE head SET seq = seq - 1, last_id = 'sha256:' || printf('%064d', 0) \
+                 WHERE chain = 'main'",
+                "a head whose event is not at its position",
+            ),
+        ] {
+            index.execute_batch(sql).unwrap();
+            assert_eq!(run(&mut index), Sync::Rebuilt { events: 30 }, "{why}");
+            assert_eq!(run(&mut index), Sync::Current, "{why}, then rebuilt");
+        }
+        index
+            .execute_batch(
+                "UPDATE head SET (last_id, seq, segment, offset) = \
+                 (SELECT id, seq, segment, offset FROM events WHERE chain = 'main' \
+                  ORDER BY seq DESC LIMIT 1 OFFSET 3) WHERE chain = 'main'",
+            )
+            .unwrap();
+        let behind = run(&mut index);
+        assert!(
+            matches!(behind, Sync::CaughtUp { .. }),
+            "a head three events behind catches up; got {behind:?}"
+        );
+        assert_eq!(run(&mut index), Sync::Current, "then current");
+    }
+
+    /// Full review row 16: an index file that fails SQLite's integrity
+    /// check (here, not a database at all) is removed and recreated empty
+    /// by `open`, with no head row, so the next `sync` rebuilds it.
+    #[test]
+    fn an_index_that_fails_its_integrity_check_is_recreated_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache").join("index.sqlite");
+        let index = open(&path).unwrap();
+        index
+            .execute_batch(
+                "INSERT INTO stat_cache (path, snapshot, fingerprint, confirmed_at) \
+                 VALUES ('a.tsv', '{}', 'sha256:00', '2026-11-28T00:00:00Z');",
+            )
+            .unwrap();
+        drop(index);
+        std::fs::write(&path, vec![0xA5_u8; 8192]).unwrap();
+        let mut index = open(&path).unwrap();
+        assert!(index.integrity_ok().unwrap());
+        let mut tx = index.begin().unwrap();
+        assert!(tx.head("main").unwrap().is_none(), "no head row");
+        let rows = tx
+            .query_rows("SELECT COUNT(*) FROM stat_cache", &[])
+            .unwrap();
+        assert_eq!(rows[0].get(0).as_u64(), Some(0), "nothing survives");
+        tx.rollback().unwrap();
     }
 }

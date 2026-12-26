@@ -17,6 +17,7 @@ use tm_fsfacts::manifest::{DEFAULT_IGNORE, Manifest};
 use tm_fsfacts::needs_rehash::{Context, Decision, RehashSettings, decide};
 use tm_fsfacts::racy::{Marker, is_racy};
 use tm_fsfacts::snapshot::Snapshot;
+use tm_fsfacts::time::Time;
 
 fn write(path: &Path, bytes: &[u8]) {
     let mut f = fs::File::create(path).unwrap();
@@ -24,9 +25,29 @@ fn write(path: &Path, bytes: &[u8]) {
     f.sync_all().unwrap();
 }
 
-fn settle() {
-    // Put the next change in a later clock tick than the last one.
-    std::thread::sleep(Duration::from_millis(30));
+fn is_later(a: Time, b: Time) -> bool {
+    (a.secs, a.nanos) > (b.secs, b.nanos)
+}
+
+/// Wait until the filesystem stamps a new write later than `after`'s
+/// times, whatever its timestamp granularity: the next change then gets
+/// a later mtime and ctime.
+fn tick_past(dir: &Path, after: &Snapshot) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let probe = dir.join(".tick");
+    loop {
+        write(&probe, b"t");
+        let now = Snapshot::take(&probe).unwrap();
+        fs::remove_file(&probe).unwrap();
+        if is_later(now.mtime, after.mtime) && is_later(now.ctime, after.ctime) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the filesystem clock did not move past {after:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn decide_run(prev: &Snapshot, cur: &Snapshot) -> Decision {
@@ -48,7 +69,6 @@ fn unchanged_and_size_change() {
     let s2 = Snapshot::take(&p).unwrap();
     assert_eq!(s1, s2);
     assert_eq!(decide_run(&s1, &s2), Decision::Unchanged);
-    settle();
     write(&p, b"hello, world");
     let s3 = Snapshot::take(&p).unwrap();
     assert_ne!(s1.size, s3.size);
@@ -62,7 +82,7 @@ fn mtime_unchanged_content_change_is_caught_by_ctime() {
     write(&p, b"hello");
     let s1 = Snapshot::take(&p).unwrap();
     let old_mtime = fs::metadata(&p).unwrap().modified().unwrap();
-    settle();
+    tick_past(dir.path(), &s1);
     write(&p, b"jello");
     fs::File::options()
         .write(true)
@@ -115,8 +135,18 @@ fn mtime_equal_to_marker_is_rehashed() {
         ),
         Decision::HashNow
     );
-    settle();
-    let later = Marker::touch(dir.path()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let later = loop {
+        let m = Marker::touch(dir.path()).unwrap();
+        if is_later(m.mtime, s.mtime) {
+            break m;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the clock did not move"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
     assert!(!is_racy(&s, &later));
     assert_eq!(
         decide(
@@ -167,7 +197,9 @@ fn excluded_entries_and_manifest_diff() {
     assert_eq!(json[3]["path"], "sub/deeper/c.txt");
     assert_eq!(json[3]["snapshot"]["size"], 1);
 
-    settle();
+    for name in ["a.csv", "b.csv", "sub/deeper/c.txt"] {
+        tick_past(root, &Snapshot::take(&root.join(name)).unwrap());
+    }
     write(&root.join("b.csv"), b"1,2,3\n");
     fs::remove_file(root.join("a.csv")).unwrap();
     write(&root.join("sub/d.txt"), b"d");
@@ -267,6 +299,29 @@ fn links_to_files_are_entries_links_to_directories_and_dangling_links_are_not() 
     assert_eq!(p.entries[0].fingerprint, target.fingerprint);
 }
 
+/// Item 28: a link that resolves to nothing for any reason (a link to
+/// itself, a loop of links, a path through a regular file), a FIFO, and a
+/// socket are not entries, and none of them stops the walk.
+#[test]
+fn unresolvable_links_pipes_and_sockets_are_not_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("top.txt"), b"top");
+    std::os::unix::fs::symlink("self", root.join("self")).unwrap();
+    std::os::unix::fs::symlink("loop_b", root.join("loop_a")).unwrap();
+    std::os::unix::fs::symlink("loop_a", root.join("loop_b")).unwrap();
+    std::os::unix::fs::symlink("top.txt/sub", root.join("through_a_file")).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(root.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo");
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+    let m = Manifest::build(root, &[], &HashSettings::default()).unwrap();
+    let paths: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["top.txt"]);
+}
+
 #[test]
 fn non_utf8_entry_is_e3003() {
     use std::os::unix::ffi::OsStrExt;
@@ -278,4 +333,57 @@ fn non_utf8_entry_is_e3003() {
         tm_fsfacts::Error::Format(e) => assert_eq!(e.code, tm_formats::Code::E3003),
         other @ tm_fsfacts::Error::Io { .. } => panic!("{other}"),
     }
+}
+
+/// What is not an entry is skipped before its name is read: a socket and
+/// a dangling link with non-UTF-8 names do not stop the walk (item 28).
+#[test]
+fn a_non_entry_with_a_non_utf8_name_is_skipped() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("top.txt"), b"top");
+    let name = |b: &[u8]| root.join(std::ffi::OsStr::from_bytes(b));
+    let _socket = std::os::unix::net::UnixListener::bind(name(b"sock\xff")).unwrap();
+    std::os::unix::fs::symlink("missing", name(b"link\xfe")).unwrap();
+    let m = Manifest::build(root, &[], &HashSettings::default()).unwrap();
+    let paths: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["top.txt"]);
+}
+
+/// A FIFO at a path to hash is refused before the open, which would block
+/// until a writer came (full review of 2026-12-22, "Possible issues": a
+/// FIFO at a registered path hangs `tm status` on kernels without statx).
+#[test]
+fn hashing_a_fifo_is_refused_instead_of_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo");
+    let err = hash_file(&pipe, &HashSettings::default()).unwrap_err();
+    assert!(
+        err.to_string().contains("not a regular file"),
+        "the refusal names the reason; got {err}"
+    );
+    let _ = Snapshot::take(&pipe).unwrap();
+}
+
+/// Two files whose names are one name in NFC and NFD (`café`) would be one
+/// manifest entry twice; the error names both files (full review of
+/// 2026-12-22, "Possible issues": NFC/NFD twin names made `tm status` fail
+/// with a bare E1002).
+#[test]
+fn twin_names_under_normalization_are_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("caf\u{e9}.txt"), b"nfc");
+    write(&dir.path().join("cafe\u{301}.txt"), b"nfd");
+    let err = Manifest::build(dir.path(), &[], &HashSettings::default()).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("normalize to one name") && text.contains("rename one of them"),
+        "{text}"
+    );
 }

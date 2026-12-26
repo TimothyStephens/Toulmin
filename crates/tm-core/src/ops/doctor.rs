@@ -31,7 +31,8 @@ pub struct DirReport {
     pub writable: bool,
     /// Atomic exclusive create works.
     pub exclusive_create: Option<bool>,
-    /// A rename is visible to a second process (`None`: not probed).
+    /// A rename is visible to a second process (`None`: not probed, or
+    /// the probe itself failed to run).
     pub rename_visible: Option<bool>,
 }
 
@@ -44,10 +45,17 @@ pub struct Report {
     pub kernel: Option<String>,
     /// `getconf GNU_LIBC_VERSION`.
     pub glibc: Option<String>,
+    /// This binary's build flavour (`musl` or `glibc`), whether or not the
+    /// engine opened.
+    pub build: &'static str,
     /// `tm-duckdb` facts: version, extensions, build flavour.
     pub duckdb: Option<(String, Vec<String>, String)>,
     /// The lock holder, if any.
     pub lock_holder: Option<Value>,
+    /// Why the index could not be opened, when it could not: the report
+    /// then ran on an in-memory index with default settings, and this is a
+    /// refusal ([`Report::refusal`]).
+    pub index_open_error: Option<String>,
 }
 
 impl Report {
@@ -70,6 +78,19 @@ impl Report {
     /// code.
     #[must_use]
     pub fn refusal(&self) -> Option<FormatError> {
+        if let Some(why) = &self.index_open_error {
+            let index = self.dirs.iter().find(|d| d.role == "index");
+            return Some(
+                FormatError::new(
+                    Code::E2003,
+                    format!(
+                        "the index at {} cannot be opened: {why} (this report ran on an in-memory index with default settings)",
+                        index.map_or_else(|| "its directory".to_owned(), |d| d.path.display().to_string())
+                    ),
+                )
+                .with_subject(index.map_or_else(String::new, |d| d.path.to_string_lossy().into_owned())),
+            );
+        }
         self.dirs.iter().find_map(|d| {
             let why = if d.role == "record" {
                 if !d.writable {
@@ -115,9 +136,11 @@ impl Report {
                 "rename_visible": d.rename_visible,
             })).collect::<Vec<_>>(),
             "kernel": self.kernel,
+            "build": self.build,
             "glibc": self.glibc,
             "duckdb": self.duckdb.as_ref().map(|(v, e, b)| json!({"version": v, "extensions": e, "build": b})),
             "lock_holder": self.lock_holder,
+            "index_open_error": self.index_open_error,
         })
     }
 }
@@ -164,7 +187,13 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
             .ok()
             .map(|s| s.trim().to_owned())
     });
-    let glibc = command_line("getconf", &["GNU_LIBC_VERSION"]);
+    // A static musl binary links no glibc; `getconf` would report the host's.
+    let build = tm_duckdb::build_flavour();
+    let glibc = if build == "musl" {
+        None
+    } else {
+        command_line("getconf", &["GNU_LIBC_VERSION"])
+    };
     let duckdb = tm_duckdb::open(core.engine_settings())
         .and_then(|e| e.facts())
         .ok()
@@ -174,8 +203,10 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
         dirs,
         kernel,
         glibc,
+        build,
         duckdb,
         lock_holder,
+        index_open_error: core.index_open_error.clone(),
     })
 }
 
@@ -206,14 +237,22 @@ mod tests {
             dirs: vec![dir("record"), dir("index")],
             kernel: None,
             glibc: None,
+            build: "glibc",
             duckdb: None,
             lock_holder: None,
+            index_open_error: None,
         };
         assert!(
             clean.refusal().is_none() && clean.ok(),
             "looked for no refusal on passing probes; got {:?}",
             clean.refusal()
         );
+        // An index that could not be opened is the refusal, naming it.
+        let mut unopened = clean.clone();
+        unopened.index_open_error = Some("unable to open database file".to_owned());
+        let e = unopened.refusal().expect("the unopenable index refuses");
+        assert_eq!(e.code, Code::E2003);
+        assert!(e.message.contains("cannot be opened"), "{}", e.message);
         let mut r = clean.clone();
         r.dirs[0].rename_visible = Some(false);
         let e = r.refusal().unwrap();

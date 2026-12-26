@@ -72,7 +72,7 @@ Codes are stable; messages may change. `Gate` is the earliest gate at which the 
 | `E6102` | claims | B | host path given |
 | `E6103` | claims | B | limit exceeded |
 | `E6201` | claims | A | unknown ref |
-| `E6202` | claims | A | claim retracted or superseded |
+| `E6202` | claims | A | claim retracted, superseded, or revised since the command read it |
 | `E6301` | claims | A | span not found |
 | `E6401` | claims | C | no newer version |
 | `E6501` | claims | B | dependency missing |

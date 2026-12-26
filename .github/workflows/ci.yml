@@ -21,6 +21,9 @@ on:
   schedule:
     - cron: "17 3 * * 1" # weekly, Monday: the fuzz job (Verification Plan, Fuzzing)
   workflow_dispatch:
+  # release.yml runs this whole workflow as its gate: a tag publishes only
+  # what every job here passed on.
+  workflow_call:
 
 permissions:
   contents: read
@@ -28,10 +31,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  MUSL_CROSS_URL: https://github.com/cross-tools/musl-cross/releases/download/20261001/x86_64-unknown-linux-musl.tar.xz
-  MUSL_CROSS_SHA256: faeaf3c7c377cb4351490988d9a1c8fed7d403a5b8066e5103af5d4dd96450fe
-  ZIGLANG_VERSION: 0.17.1
-  CARGO_ZIGBUILD_VERSION: 0.24.1
+  # Every tool `cargo install` fetches is pinned: an unpinned install would
+  # change the checker under an unchanged tree. The musl toolchain's pin is
+  # in scripts/ci/musl-cross.sh; the Python tools' pins and hashes are in
+  # scripts/ci/requirements-*.txt.
+  CARGO_AUDIT_VERSION: 0.23.0
+  CARGO_LLVM_COV_VERSION: 0.9.4
+  CARGO_INSTA_VERSION: 1.49.0
+  CARGO_FUZZ_VERSION: 0.13.2
   # The package and binary the release-shaped jobs (musl, glibc 2.17,
   # smoke) build and run.
   CLI_PKG: tm-cli
@@ -42,9 +49,9 @@ jobs:
     name: format and clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # rust-cache keeps only the directory skeleton of the target/ entries it
       # does not know, and libduckdb-sys refuses to unpack over a source tree
       # that exists without its .complete marker. Drop the skeleton first; the
@@ -60,9 +67,9 @@ jobs:
     name: cargo test --workspace
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
@@ -72,9 +79,9 @@ jobs:
     name: conformance suites
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: formats
@@ -109,8 +116,8 @@ jobs:
     name: Python formats and checker cross-checks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: formats
@@ -125,6 +132,37 @@ jobs:
           done
           python3 -I reference/checker/validate.py --check conformance/formats/steps/invalid/*.json conformance/formats/steps/valid/*.json
           python3 -I reference/checker/validate.py --check conformance/formats/assertions/schema/*.json
+          python3 -I reference/checker/validate.py --check conformance/formats/parse_spec/*.json
+      - name: checker cases regenerate byte-identically
+        # The hand-worked cases are only as frozen as their generator: run
+        # it in place and fail on any changed or new file.
+        run: |
+          python3 -I conformance/checker/tools/write_cases.py
+          git diff --exit-code -- conformance/checker
+          test -z "$(git status --porcelain --untracked-files=all -- conformance/checker)"
+          echo "conformance/checker regenerates byte-identically"
+
+  static-view-actions:
+    name: static view review script in headless Chromium
+    # Full review row 15 (owner ruling 2026-12-23): the Rust tests check a
+    # copy of what actions.js writes; this runs the script itself on a real
+    # export and applies its download.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install && rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: drop stale DuckDB sources (see the lint job)
+        run: rm -rf target/duckdb-sources target/*/duckdb-sources
+      - run: cargo build --locked -p tm-cli
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Playwright and Chromium
+        run: |
+          pip install --require-hashes -r scripts/ci/requirements-playwright.txt
+          python -m playwright install --with-deps chromium
+      - run: python scripts/ci/static-view-actions.py target/debug/tm
 
   differential:
     name: differential (${{ matrix.runner }})
@@ -141,17 +179,17 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: |
           scripts/differential.sh 10000 "$GITHUB_RUN_ID"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: differential-${{ matrix.runner }}
@@ -162,22 +200,28 @@ jobs:
     name: cargo deny and cargo audit
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Pinned by commit: v2.1.5, which installs cargo-deny 0.22.2. A moving
+      # tag would change the checker under an unchanged deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
           command: check
           arguments: --locked
-      - run: cargo install cargo-audit --locked
+      - run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
       - run: cargo audit
+      # The fuzz crate is its own workspace with its own lock file, which
+      # the root audit does not see; its pins must equal the root's.
+      - run: cargo audit -f crates/tm-checker/fuzz/Cargo.lock
+      - run: python3 -I scripts/ci/check-fuzz-pins.py
 
   owner-cap:
     name: OwnerCap stays in tm-cli
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: scripts/ci/check-owner-cap.sh
@@ -186,27 +230,16 @@ jobs:
     name: musl static build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: musl cross toolchain
-        run: |
-          curl -sSfL -o musl.tar.xz "$MUSL_CROSS_URL"
-          echo "$MUSL_CROSS_SHA256  musl.tar.xz" | sha256sum -c -
-          mkdir -p "$HOME/musl-cross"
-          tar -xJf musl.tar.xz -C "$HOME/musl-cross" --strip-components=1
-          echo "$HOME/musl-cross/bin" >> "$GITHUB_PATH"
-          {
-            echo "CC_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-gcc"
-            echo "CXX_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-g++"
-            echo "AR_x86_64_unknown_linux_musl=x86_64-unknown-linux-musl-ar"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=x86_64-unknown-linux-musl-gcc"
-          } >> "$GITHUB_ENV"
+        run: scripts/ci/musl-cross.sh
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p "$CLI_PKG"
       - run: scripts/ci/symbol-versions.sh --static target/x86_64-unknown-linux-musl/release/"$CLI_BIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: musl
           path: target/x86_64-unknown-linux-musl/release/${{ env.CLI_BIN }}
@@ -216,15 +249,15 @@ jobs:
     name: glibc 2.17 fallback build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - run: pip install "ziglang==$ZIGLANG_VERSION" "cargo-zigbuild==$CARGO_ZIGBUILD_VERSION"
+      - run: pip install --require-hashes -r scripts/ci/requirements-zig.txt
       # cargo-zigbuild's C/C++ wrapper adds -g; DuckDB's unity files at -O3 -g
       # need several GiB per compile. The release binary carries no debug info
       # anyway, so turn it off (-g0 comes after the wrapper's -g and wins).
@@ -233,7 +266,7 @@ jobs:
           CFLAGS_x86_64_unknown_linux_gnu: -g0
           CXXFLAGS_x86_64_unknown_linux_gnu: -g0
       - run: scripts/ci/symbol-versions.sh --max-glibc 2.17 target/x86_64-unknown-linux-gnu/release/"$CLI_BIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: glibc217
           path: target/x86_64-unknown-linux-gnu/release/${{ env.CLI_BIN }}
@@ -248,8 +281,8 @@ jobs:
       matrix:
         image: ["centos:7", "rockylinux:8", "rockylinux:9"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
       - name: layout
@@ -276,7 +309,7 @@ jobs:
               cat /etc/redhat-release >&2
               scripts/ci/smoke.sh $path fixtures" | tee "out/$flavour-$tag.txt"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: smoke-${{ strategy.job-index }}
           path: out/
@@ -285,9 +318,9 @@ jobs:
     name: index rebuild budget
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: scripts/ci/bench-index.sh
@@ -296,27 +329,27 @@ jobs:
     name: line coverage (85 percent)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
           rustup component add llvm-tools
-          cargo install cargo-llvm-cov --locked
+          cargo install cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION" --locked
           cargo llvm-cov -p tm-formats -p tm-record -p tm-checker -p tm-claims --locked --fail-under-lines 85
 
   insta:
     name: snapshots
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
-          cargo install cargo-insta --locked
+          cargo install cargo-insta --version "$CARGO_INSTA_VERSION" --locked
           # cargo-insta takes no --locked: it hands everything after -- to
           # the test binaries. The build step enforces the lock, and
           # cargo insta reuses that build.
@@ -325,13 +358,16 @@ jobs:
 
   fuzz:
     name: fuzz (nightly toolchain, 600 s per target)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Weekly, or when this workflow itself is dispatched by hand; not when
+    # release.yml runs it as the release gate (there `github.workflow` is
+    # the caller's name).
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.workflow == 'ci')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: |
           rustup toolchain install nightly --profile minimal
-          cargo +nightly install cargo-fuzz --locked
+          cargo +nightly install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
           cd crates/tm-checker
           for target in steps_json derive_expr csv_parse; do
             cargo +nightly fuzz run "$target" -- -max_total_time=600
@@ -341,9 +377,9 @@ jobs:
     name: lock on an NFS loopback export (privileged)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - run: |
@@ -359,9 +395,9 @@ jobs:
     name: spec files match the design
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       # docs/errors.md is compared with the catalog build.rs writes to
@@ -384,9 +420,9 @@ jobs:
     steps:
       - name: TM_ERROR_LOG for the later steps
         run: echo "TM_ERROR_LOG=$RUNNER_TEMP/tm-error-log" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install && rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: drop stale DuckDB sources (see the lint job)
         run: rm -rf target/duckdb-sources target/*/duckdb-sources
       - name: every suite, writing the log

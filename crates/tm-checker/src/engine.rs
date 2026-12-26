@@ -13,6 +13,8 @@ use tm_formats::errors::Error;
 /// One check's engine.
 pub struct CheckEngine {
     engine: Engine,
+    /// Version, extensions and build, read at open.
+    facts: EngineFacts,
 }
 
 fn e5001(e: impl std::fmt::Display) -> Error {
@@ -25,9 +27,19 @@ impl CheckEngine {
     /// # Errors
     /// `E5001`.
     pub fn open(settings: &EngineSettings) -> Result<CheckEngine, Error> {
-        Ok(CheckEngine {
-            engine: tm_duckdb::open(settings.clone()).map_err(e5001)?,
-        })
+        let engine = tm_duckdb::open(settings.clone()).map_err(e5001)?;
+        // The facts first: `duckdb_extensions()` lists the extension
+        // directory, which the closed engine cannot read.
+        let facts = engine.facts().map_err(e5001)?;
+        // The Checker reads registered Arrow tables alone; the translated
+        // SQL is built from the owner's steps, so the engine is closed to
+        // files and URLs outside its temp directory before it runs any (the
+        // setting cannot be turned back on in this connection; spills to
+        // the temp directory still work).
+        engine
+            .execute("SET enable_external_access = false")
+            .map_err(e5001)?;
+        Ok(CheckEngine { engine, facts })
     }
 
     /// Register `batch` as table `name`.
@@ -46,12 +58,11 @@ impl CheckEngine {
         self.engine.query(sql).map_err(e5001)
     }
 
-    /// Version, extensions, and build flavour.
-    ///
-    /// # Errors
-    /// `E5001`.
-    pub fn facts(&self) -> Result<EngineFacts, Error> {
-        self.engine.facts().map_err(e5001)
+    /// Version, extensions, and build flavour, as read when the engine
+    /// opened.
+    #[must_use]
+    pub fn facts(&self) -> &EngineFacts {
+        &self.facts
     }
 }
 

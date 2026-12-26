@@ -1,0 +1,26 @@
+{
+  "description": "columns are checked before encoding: a bad column type and a bad encoding report the column's fault",
+  "input": {
+    "spec": 1,
+    "format": "tsv",
+    "delimiter": "\t",
+    "header": true,
+    "columns": [
+      {
+        "name": "g",
+        "type": "text",
+        "missing": []
+      }
+    ],
+    "key": [
+      "g"
+    ],
+    "nan": "missing",
+    "inf": "missing",
+    "encoding": "latin-1"
+  },
+  "expect": {
+    "code": "E3105",
+    "field": "/columns/0/type"
+  }
+}

@@ -161,7 +161,7 @@ pub struct VerdictRow {
 /// `Error::Index`.
 pub fn verdicts_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<VerdictRow>> {
     let rows = tx.query_rows(
-        "SELECT event_id, revision, against, evidence_outcome, assertion_outcome, body, at FROM verdicts WHERE ref = ? ORDER BY at, rowid",
+        "SELECT event_id, revision, against, evidence_outcome, assertion_outcome, body, at FROM verdicts WHERE ref = ? ORDER BY rowid",
         &[Param::from(claim_ref.to_string())],
     )?;
     Ok(rows
@@ -218,7 +218,7 @@ pub struct ReviewRow {
 /// `Error::Index`.
 pub fn reviews_of(tx: &mut IndexTx<'_>, claim_ref: ClaimRef) -> Result<Vec<ReviewRow>> {
     let rows = tx.query_rows(
-        "SELECT event_id, revision, outcome, note, at FROM reviews WHERE ref = ? ORDER BY at, rowid",
+        "SELECT event_id, revision, outcome, note, at FROM reviews WHERE ref = ? ORDER BY rowid",
         &[Param::from(claim_ref.to_string())],
     )?;
     Ok(rows
@@ -242,7 +242,7 @@ pub fn revisions_of(
     claim_ref: ClaimRef,
 ) -> Result<Vec<(String, String, Content)>> {
     let rows = tx.query_rows(
-        "SELECT event_id, at, sentence, cited, citations, steps, assertion, qualifiers FROM claim_revisions WHERE ref = ? ORDER BY at, rowid",
+        "SELECT event_id, at, sentence, cited, citations, steps, assertion, qualifiers FROM claim_revisions WHERE ref = ? ORDER BY rowid",
         &[Param::from(claim_ref.to_string())],
     )?;
     rows.iter()
@@ -350,6 +350,19 @@ impl Listed {
 /// `Error::Index`.
 pub fn claims_list(core: &mut Core, filter: &ListFilter) -> Result<Vec<Listed>> {
     let all_flags = flags::compute(core)?;
+    claims_list_with_flags(core, filter, &all_flags)
+}
+
+/// [`claims_list`] over flags computed by the caller (the static view
+/// export computes them once for every page).
+///
+/// # Errors
+/// `Error::Index`.
+pub fn claims_list_with_flags(
+    core: &mut Core,
+    filter: &ListFilter,
+    all_flags: &[Flag],
+) -> Result<Vec<Listed>> {
     let mut tx = core.index.begin()?;
     let mut out = Vec::new();
     for row in claim_rows(&mut tx)? {
@@ -403,6 +416,22 @@ pub fn claims_list_json(core: &mut Core, filter: &ListFilter) -> Result<Value> {
     Ok(list(claims_list(core, filter)?.iter().map(Listed::to_json)))
 }
 
+/// [`claims_list_json`] over flags computed by the caller.
+///
+/// # Errors
+/// `Error::Index`.
+pub fn claims_list_json_with_flags(
+    core: &mut Core,
+    filter: &ListFilter,
+    all_flags: &[Flag],
+) -> Result<Value> {
+    Ok(list(
+        claims_list_with_flags(core, filter, all_flags)?
+            .iter()
+            .map(Listed::to_json),
+    ))
+}
+
 /// A verdict as `claims.show` returns it (section 10): `{"event","at",
 /// "key_map_count","body"}`, the body's `key_map` cut to its first `limit`
 /// tuples and `key_map_count` its true length (`null` for a `null` map),
@@ -427,8 +456,23 @@ fn verdict_json(v: &VerdictRow, limit: usize) -> Value {
 /// # Errors
 /// `E6201` unknown ref; `Error::Index`.
 pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -> Result<Value> {
-    let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let all_flags = flags::compute(core)?;
+    claims_show_with_flags(core, claim_ref, limit, &all_flags)
+}
+
+/// [`claims_show`] over flags computed by the caller (the static view
+/// export computes them once for every page, [`flags::compute`] being
+/// a full pass over the index).
+///
+/// # Errors
+/// As [`claims_show`].
+pub fn claims_show_with_flags(
+    core: &mut Core,
+    claim_ref: ClaimRef,
+    limit: Option<usize>,
+    all_flags: &[Flag],
+) -> Result<Value> {
+    let limit = limit.unwrap_or_else(|| core.settings.rows_per_page());
     let mut tx = core.index.begin()?;
     let row = claim_row(&mut tx, claim_ref)?
         .ok_or_else(|| Error::code(Code::E6201, format!("no claim {claim_ref}")))?;
@@ -441,17 +485,36 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -
     )?;
     tx.rollback()?;
     let subject = claim_ref.to_string();
-    let current = revisions.last().map_or_else(
-        || Content {
-            sentence: String::new(),
-            cited: Vec::new(),
-            citations: Vec::new(),
-            steps: None,
-            assertion: None,
-            qualifiers: None,
-        },
-        |(_, _, c)| c.clone(),
-    );
+    // A span flag's subject is `T<n>:<line>:<pos>`; the claim's own spans
+    // say which are its (the flag's reason holds the owner's free text).
+    let span_subjects: std::collections::BTreeSet<String> = spans
+        .iter()
+        .map(|s| {
+            format!(
+                "{}:{}:{}",
+                s.text(0).unwrap_or_default(),
+                s.int(1).unwrap_or_default(),
+                s.int(2).unwrap_or_default()
+            )
+        })
+        .collect();
+    // The current revision is the one the claims row names (the fold's
+    // view of the chain), not the last by wall-clock `at`.
+    let current = revisions
+        .iter()
+        .find(|(id, _, _)| *id == row.current_revision)
+        .or_else(|| revisions.last())
+        .map_or_else(
+            || Content {
+                sentence: String::new(),
+                cited: Vec::new(),
+                citations: Vec::new(),
+                steps: None,
+                assertion: None,
+                qualifiers: None,
+            },
+            |(_, _, c)| c.clone(),
+        );
     Ok(json!({
         "ref": subject,
         "id": row.id,
@@ -465,7 +528,7 @@ pub fn claims_show(core: &mut Core, claim_ref: ClaimRef, limit: Option<usize>) -
         "revisions": revisions.iter().map(|(id, at, c)| json!({"event": id, "at": at, "content": content_json(c)})).collect::<Vec<_>>(),
         "verdicts": verdicts.iter().map(|v| verdict_json(v, limit)).collect::<Vec<_>>(),
         "reviews": reviews.iter().map(review_json).collect::<Vec<_>>(),
-        "flags": all_flags.iter().filter(|f| (f.subject_kind == "claim" && f.subject == subject) || (f.subject_kind == "span" && f.reason.contains(&format!(" {subject} ")))).map(Flag::to_json).collect::<Vec<_>>(),
+        "flags": all_flags.iter().filter(|f| (f.subject_kind == "claim" && f.subject == subject) || (f.subject_kind == "span" && span_subjects.contains(&f.subject))).map(Flag::to_json).collect::<Vec<_>>(),
         "spans": spans.iter().map(|s| json!({
             "report": s.text(0),
             "line": s.int(1),
@@ -951,7 +1014,7 @@ mod tests {
     /// shown as no system check; a recorded outcome is shown as it is.
     #[test]
     fn an_errored_check_shows_its_assertion_as_error_and_no_assertion_shows_none() {
-        let error = json!({"code": "E6004", "message": "< on Some(Str) and Some(Dec)"});
+        let error = json!({"code": "E6004", "message": "< on str and dec"});
         assert_eq!(shown_assertion(None, Some(&error)), Some("error"));
         assert_eq!(shown_assertion(None, Some(&Value::Null)), None);
         assert_eq!(shown_assertion(None, None), None);

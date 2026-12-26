@@ -41,14 +41,18 @@ impl RecordHeader {
         })
     }
 
+    /// Format 1 has exactly the five members; a higher format, which
+    /// opens read-only (11.3), needs the five present and well formed and
+    /// may carry others, as `HEAD` does.
     fn from_json(v: &Value) -> Option<RecordHeader> {
         let m = v.as_object()?;
-        if m.len() != 5 {
+        let format = m.get("format")?.as_u64()?;
+        if format == 0 || (format <= RECORD_FORMAT && m.len() != 5) {
             return None;
         }
         let s = |k: &str| m.get(k)?.as_str().map(str::to_owned);
         Some(RecordHeader {
-            format: m.get("format")?.as_u64()?,
+            format,
             project_id: s("project_id")?,
             owner_id: s("owner_id")?,
             created: s("created")?,
@@ -97,6 +101,7 @@ impl Record {
             header,
             segment_limit: SEGMENT_LIMIT,
             read_only: false,
+            packed: std::sync::Mutex::default(),
         };
         let head = Head::initial(record.genesis());
         head.write(&record.main_dir())?;
@@ -113,7 +118,7 @@ impl Record {
     /// on every write).
     pub fn open(root: &Path) -> Result<Record> {
         let path = root.join("record.json");
-        let v = read_small_json(&path).map_err(|e| match e {
+        let v = read_small_json(&path, "record.json").map_err(|e| match e {
             Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
                 Error::code(
                     Code::E2007,
@@ -139,6 +144,7 @@ impl Record {
             header,
             segment_limit: SEGMENT_LIMIT,
             read_only,
+            packed: std::sync::Mutex::default(),
         })
     }
 }
@@ -147,4 +153,35 @@ impl Record {
 #[must_use]
 pub fn initial_last_id(project_id: &str) -> EventId {
     tm_formats::id::genesis("main", project_id)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// A `record.json` of a higher format may carry members this binary
+    /// does not know and still opens, read-only (11.3); format 1 with an
+    /// extra member is not a record header (E2103).
+    #[test]
+    fn a_higher_format_header_with_more_members_opens_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Record::create(root, "p-0123456789abcdef", "o-1", "2026-12-24T00:00:00Z").unwrap();
+        let path = root.join("record.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["format"] = json!(RECORD_FORMAT + 1);
+        v["later"] = json!({"added": "by a newer tm"});
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        let record = Record::open(root).expect("a newer header opens");
+        assert!(record.is_read_only());
+        v["format"] = json!(RECORD_FORMAT);
+        std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+        let e = Record::open(root).unwrap_err();
+        assert!(
+            matches!(&e, Error::Format(f) if f.code == Code::E2103),
+            "format 1 with an extra member is not a header; got {e}"
+        );
+    }
 }

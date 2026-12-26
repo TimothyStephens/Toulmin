@@ -144,7 +144,7 @@ fn since_audit(core: &mut Core, since: &Since) -> Result<(String, String)> {
         Since::Last => {
             let mut tx = core.index.begin()?;
             let rows = tx.query_rows(
-                "SELECT event_id FROM audits ORDER BY at DESC, rowid DESC LIMIT 1",
+                "SELECT event_id FROM audits ORDER BY rowid DESC LIMIT 1",
                 &[],
             )?;
             tx.rollback()?;

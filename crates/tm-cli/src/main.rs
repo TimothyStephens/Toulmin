@@ -92,7 +92,7 @@ fn since(s: &str) -> Result<Since, String> {
 
 /// Toulmin links every claim in a report to the exact evidence behind it.
 #[derive(Parser)]
-#[command(name = "tm", version, about, long_about = None)]
+#[command(name = "tm", version, long_about = None)]
 struct Cli {
     /// Print the result as JSON. For a read verb this is the query's
     /// result, the same JSON a static page's tm-data entry holds for the
@@ -138,7 +138,7 @@ enum Command {
     #[command(subcommand)]
     Settings(SettingsCmd),
     /// The second process of the rename-visibility probe (item 30a), run
-    /// by `tm init` and `tm doctor` with this binary as the child
+    /// by tm init and tm doctor with this binary as the child
     #[command(hide = true, name = "probe-child")]
     ProbeChild,
 }
@@ -198,10 +198,10 @@ pub enum FileCmd {
         description: String,
         #[arg(long)]
         source: Option<String>,
-        /// A provider checksum list (GNU or BSD form) compared once
-        #[arg(long)]
+        /// A provider checksum list (GNU or BSD form) compared once (not with --defer-hash: the comparison needs the hash)
+        #[arg(long, conflicts_with = "defer_hash")]
         checksums: Option<PathBuf>,
-        /// Register the identity without hashing (`tm file hash` later)
+        /// Register the identity without hashing (hash it later with tm file hash)
         #[arg(long)]
         defer_hash: bool,
     },
@@ -271,7 +271,7 @@ pub enum FileCmd {
         /// F<n>@v<m>, or F<n> for its latest version
         handle: String,
         /// Keep only the fingerprint (the claims citing it are labeled
-        /// `evidence not kept`)
+        /// "evidence not kept")
         #[arg(long)]
         fingerprint_only: bool,
     },
@@ -364,7 +364,7 @@ pub enum TableCmd {
         /// Columns to return, comma-separated
         #[arg(long, value_delimiter = ',', conflicts_with = "steps")]
         columns: Option<Vec<String>>,
-        /// A steps file (11.8); its `tables` name the versions read
+        /// A steps file (11.8); its "tables" member names the versions read
         #[arg(long)]
         steps: Option<PathBuf>,
     },
@@ -614,21 +614,43 @@ fn real_main() -> i32 {
     let json = cli.json;
     match dispatch(&cap, cli.command) {
         Ok(Outcome { output, exit }) => {
-            if json {
-                println!("{}", output.json);
-            } else if !output.text.is_empty() {
-                println!("{}", output.text);
+            let line = if json {
+                Some(output.json.to_string())
+            } else if output.text.is_empty() {
+                None
+            } else {
+                Some(output.text)
+            };
+            match line.map_or(Ok(()), |l| print_line(&l)) {
+                Ok(()) => exit,
+                // `tm ... | head`: the reader went away; the command itself
+                // did its work, so its own exit code stands and nothing is
+                // reported (a `println!` would panic here).
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => exit,
+                Err(e) => {
+                    eprintln!("tm: standard output: {e}");
+                    1
+                }
             }
-            exit
         }
         Err(e) => {
             eprintln!("tm: {e}");
             if json && let Some(f) = e.as_format() {
-                println!("{}", f.to_json());
+                let _ = print_line(&f.to_json().to_string());
             }
             exit_code(e.catalog_code())
         }
     }
+}
+
+/// One line to standard output, as an error rather than a panic when the
+/// output cannot be written.
+fn print_line(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 /// Item 83's exit code for a refusal: 3 when the lock was not acquired

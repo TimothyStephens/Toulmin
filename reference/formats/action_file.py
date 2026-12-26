@@ -25,8 +25,8 @@ ACTIONS = 1
 OPS = ("draft.promote", "run.approve", "claim.review")
 HELD_BACK_OPS = ("draft.promote", "run.approve")
 REVIEW_OUTCOMES = ("confirmed", "disputed", "question")
-CLAIM_REF = re.compile(r"^(?:C[1-9][0-9]*|S[1-9][0-9]*\.[1-9][0-9]*)$")
-EVENT_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+CLAIM_REF = re.compile(r"C[1-9][0-9]*|S[1-9][0-9]*\.[1-9][0-9]*")
+EVENT_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def _ptr(base, token):
@@ -87,7 +87,7 @@ def read_action_file(value):
     if exported_at == "":
         raise _err("/exported_at", "`exported_at` must not be empty")
     chain_head = _string(m, "chain_head", "")
-    if not EVENT_ID.match(chain_head):
+    if not EVENT_ID.fullmatch(chain_head):
         raise _err("/chain_head", "`chain_head` is an event ID")
     items = m["items"]
     if not isinstance(items, list):
@@ -110,13 +110,13 @@ def _item(value, at):
 def _review(m, at):
     _keys(m, at, ("op", "ref", "revision", "outcome"), ("note",))
     ref = _string(m, "ref", at)
-    if not CLAIM_REF.match(ref):
+    if not CLAIM_REF.fullmatch(ref):
         raise _err(_ptr(at, "ref"), "`ref` is a claim ref")
     revision = _string(m, "revision", at)
-    if not EVENT_ID.match(revision):
+    if not EVENT_ID.fullmatch(revision):
         raise _err(_ptr(at, "revision"), "`revision` is an event ID")
     outcome = _choice(m, "outcome", at, REVIEW_OUTCOMES)
     note = m.get("note")
-    if note is not None and not isinstance(note, str):
+    if "note" in m and not isinstance(note, str):
         raise _err(_ptr(at, "note"), "`note` is a string")
     return {"op": "claim.review", "ref": ref, "revision": revision, "outcome": outcome, "note": note}

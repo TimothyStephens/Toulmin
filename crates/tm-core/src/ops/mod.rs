@@ -75,6 +75,9 @@ pub struct Core {
     /// command says who holds the lock). A no-op unless the front end sets
     /// it; the CLI sets its message at open.
     pub on_wait: fn(&LockHolder, Duration),
+    /// Why the index could not be opened, when this Core runs on an
+    /// in-memory one instead ([`Core::open_for_doctor`]); `None` otherwise.
+    pub index_open_error: Option<String>,
 }
 
 impl Core {
@@ -82,7 +85,8 @@ impl Core {
     /// head, load the settings, and detect the command's `src` facts.
     ///
     /// # Errors
-    /// Item 73's codes; `Error::Index`; `Error::Record`.
+    /// Item 73's codes; `E2003` when the cache root is not this user's own
+    /// directory ([`Core::with_project`]); `Error::Index`; `Error::Record`.
     pub fn open(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
         let project = Project::open(repo_root, dirs)?;
         Core::with_project(project, source)
@@ -96,22 +100,70 @@ impl Core {
     /// stands ([`Core::reload_settings`] under the lock).
     ///
     /// # Errors
-    /// Item 73's codes; `Error::Index`.
+    /// Item 73's codes; `E2003` as for [`Core::open`]; `Error::Index`.
     pub fn open_unsynced(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
         let project = Project::open(repo_root, dirs)?;
         Core::with_project_synced(project, source, false)
     }
 
-    /// As [`Core::open`] for an already resolved project.
+    /// As [`Core::open`] for an already resolved project. The cache root
+    /// is made the user's own 0700 directory before the index is opened in
+    /// it (the design's "Security and privacy").
     ///
     /// # Errors
+    /// `E2003` when the cache root is not this user's own directory (or a
+    /// link of this user's to one); `Error::Io` when it cannot be created
+    /// or changed;
     /// `Error::Index`; `Error::Record`.
     pub fn with_project(project: Project, source: SourceKind) -> Result<Core> {
         Core::with_project_synced(project, source, true)
     }
 
+    /// As [`Core::open_unsynced`] for `tm doctor` (section 9's doctor
+    /// row): when the index cannot be opened (its directory unwritable,
+    /// its file locked or unreadable), the Core runs on an in-memory
+    /// index with default settings, so the doctor's report, which probes
+    /// that directory, is printed instead of the open's error.
+    ///
+    /// # Errors
+    /// Item 73's codes; `E2003`; `Error::Record`.
+    pub fn open_for_doctor(repo_root: &Path, dirs: Dirs, source: SourceKind) -> Result<Core> {
+        let project = Project::open(repo_root, dirs)?;
+        Core::with_project_index(project, source, false, true)
+    }
+
     fn with_project_synced(project: Project, source: SourceKind, sync: bool) -> Result<Core> {
-        let mut idx = index::open(&project.index_path())?;
+        Core::with_project_index(project, source, sync, false)
+    }
+
+    fn with_project_index(
+        project: Project,
+        source: SourceKind,
+        sync: bool,
+        memory_on_failure: bool,
+    ) -> Result<Core> {
+        let root = &project.dirs.cache_root;
+        match tm_fsfacts::probes::private_directory(root, crate::project::uid()) {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                return Err(Error::code(
+                    Code::E2003,
+                    format!(
+                        "the cache directory is not this user's own: {why}; set XDG_CACHE_HOME to a directory of your own"
+                    ),
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let mut index_open_error = None;
+        let mut idx = match index::open(&project.index_path()) {
+            Ok(idx) => idx,
+            Err(e) if memory_on_failure => {
+                index_open_error = Some(e.to_string());
+                index::in_memory()?
+            }
+            Err(e) => return Err(e),
+        };
         if sync {
             index::sync(&mut idx, &project.record, index::MainLock::NotHeld)?;
         }
@@ -130,6 +182,7 @@ impl Core {
             at: crate::now_at(),
             cwd: None,
             on_wait: |_, _| {},
+            index_open_error,
         })
     }
 
@@ -206,7 +259,8 @@ impl Core {
     /// 75).
     ///
     /// # Errors
-    /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record.
+    /// `E2201`, `E2103`, `E2008`, `Error::Io` from the Record;
+    /// `Error::Index` from the index catch-up; `E1002` from read-in.
     pub fn lock<'a>(&'a mut self, cap: &'a OwnerCap) -> Result<Locked<'a>> {
         let opts = self.settings.lock_options();
         let lock = self.project.record.lock(&opts, self.on_wait)?;
@@ -322,7 +376,9 @@ impl<'a> Locked<'a> {
     /// The Record's append errors; `Error::Index`.
     pub fn commit(&mut self, actor: &Actor<'_>, events: &[KnownEvent]) -> Result<Committed> {
         let record = &self.core.project.record;
-        if events.is_empty() && batch::queued(self.lock())?.is_empty() {
+        // The queued events go with the first batch under this lock only.
+        let include_queued = !self.committed;
+        if events.is_empty() && (!include_queued || batch::queued(self.lock())?.is_empty()) {
             self.committed = true;
             return Ok(Committed {
                 ids: Vec::new(),
@@ -339,6 +395,7 @@ impl<'a> Locked<'a> {
             &actor.envelope_actor(&owner_id),
             &self.core.source.envelope_source(),
             events,
+            include_queued,
         )?;
         // The batch is on the chain whatever the index does next.
         self.committed = true;
@@ -365,6 +422,7 @@ impl<'a> Locked<'a> {
             &actor.envelope_actor(&owner_id),
             &self.core.source.envelope_source(),
             events,
+            !self.committed,
         )
     }
 
@@ -709,21 +767,22 @@ pub fn reports(tx: &mut IndexTx<'_>) -> Result<Vec<ReportRow>> {
 pub fn report_by_handle_or_path(core: &mut Core, text: &str) -> Result<ReportRow> {
     let rel = core.relative(Path::new(text)).ok();
     let mut tx = core.tx()?;
-    let all = reports(&mut tx)?;
+    let mut all = reports(&mut tx)?;
     tx.rollback()?;
+    // A handle first, then a path: a report whose path is itself `T2`
+    // would otherwise be found by the handle's text in handle order.
     let handle = ReportHandle::parse(text);
-    all.into_iter()
-        .find(|r| {
-            handle.is_some_and(|h| h == r.report)
-                || rel.as_deref() == Some(r.path.as_str())
-                || r.path == text
-        })
-        .ok_or_else(|| {
-            Error::code(
-                Code::E6201,
-                format!("{text} is not a registered report (`tm report add`)"),
-            )
-        })
+    let by_handle = handle.and_then(|h| all.iter().position(|r| r.report == h));
+    let at = by_handle.or_else(|| {
+        all.iter()
+            .position(|r| rel.as_deref() == Some(r.path.as_str()) || r.path == text)
+    });
+    at.map(|i| all.swap_remove(i)).ok_or_else(|| {
+        Error::code(
+            Code::E6201,
+            format!("{text} is not a registered report (`tm report add`)"),
+        )
+    })
 }
 
 // ------------------------------------------------------- version contents
@@ -868,6 +927,62 @@ pub fn kept_bytes(env: Env<'_>, row: &VersionRow) -> Option<Bytes> {
         .then(|| Bytes::Kept(row.fingerprint.clone()))
 }
 
+/// `claim_ref`'s row read under the lock, whose index catch-up brought in
+/// what other commands recorded since this one's read before the lock:
+/// `E6201` when there is no such claim. A writing command reads the state
+/// it decided on again through this, since another command may have
+/// recorded between its first read and its lock (full review of
+/// 2026-12-22, "Possible issues"; see docs/decisions.md, "2026-12-24
+/// reads under the lock").
+///
+/// # Errors
+/// `E6201`; `Error::Index`.
+pub fn claim_row_under_lock(
+    locked: &mut Locked<'_>,
+    claim_ref: tm_formats::id::ClaimRef,
+) -> Result<crate::read::claims::ClaimRow> {
+    let mut tx = locked.core.tx()?;
+    let row = crate::read::claims::claim_row(&mut tx, claim_ref)?;
+    tx.rollback()?;
+    row.ok_or_else(|| Error::code(Code::E6201, format!("no claim {claim_ref}")))
+}
+
+/// [`claim_row_under_lock`] for a command that needs the claim open:
+/// `E6202` when it is retracted or superseded, naming the state.
+///
+/// # Errors
+/// `E6201`, `E6202`; `Error::Index`.
+pub fn open_claim_under_lock(
+    locked: &mut Locked<'_>,
+    claim_ref: tm_formats::id::ClaimRef,
+) -> Result<crate::read::claims::ClaimRow> {
+    let row = claim_row_under_lock(locked, claim_ref)?;
+    if row.state.is_final() {
+        return Err(Error::code(
+            Code::E6202,
+            format!(
+                "{claim_ref} is already {} (recorded by another command since this one read it)",
+                row.state.as_str()
+            ),
+        ));
+    }
+    Ok(row)
+}
+
+/// `E6202` for a claim whose current revision changed between a command's
+/// read before the lock and its read under it: what the command prepared
+/// rests on the earlier revision, so it is not recorded, and the message
+/// says to run the command again.
+#[must_use]
+pub fn revision_moved(claim_ref: tm_formats::id::ClaimRef, before: &str, now: &str) -> Error {
+    Error::code(
+        Code::E6202,
+        format!(
+            "{claim_ref} was revised by another command while this one prepared (revision {before} is now {now}); nothing was recorded: run the command again"
+        ),
+    )
+}
+
 /// The `E3203` of a version whose pinned bytes are unavailable, with
 /// [`bytes_missing_text`]'s message.
 #[must_use]
@@ -946,29 +1061,117 @@ pub fn version_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Res
     read_bytes(env, &locate_bytes(env, identity, row)?)
 }
 
-/// Located bytes as a file on disk: the path itself when the bytes are on
-/// disk, else the kept object inflated into `scratch` (for readers that
-/// take a path: the table parser, the page counter).
+/// The first `n` bytes of a version's pinned bytes, for a signature sniff:
+/// the location is still proved by its hash ([`locate_bytes`]), but the
+/// bytes themselves are not read whole.
 ///
 /// # Errors
-/// As [`read_bytes`]; `Error::Io`.
+/// As [`version_bytes`].
+pub fn version_prefix(
+    env: Env<'_>,
+    identity: &Identity,
+    row: &VersionRow,
+    n: usize,
+) -> Result<Vec<u8>> {
+    let limit = u64::try_from(n).unwrap_or(u64::MAX);
+    let mut out = Vec::with_capacity(n);
+    match locate_bytes(env, identity, row)? {
+        Bytes::OnDisk(p) => {
+            let file = std::fs::File::open(&p).map_err(|e| Error::io(&p, e))?;
+            file.take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| Error::io(&p, e))?;
+        }
+        Bytes::Kept(fp) => {
+            let r = env.project.record.open_object(&fp)?;
+            r.take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| Error::io(env.project.record.object_path(&fp), e))?;
+        }
+    }
+    Ok(out)
+}
+
+/// A path a reader can open: the file on disk itself, or a kept object
+/// inflated into a scratch file that is removed when this is dropped.
+/// Derefs to the path.
+#[derive(Debug)]
+pub struct BytesPath {
+    path: PathBuf,
+    scratch: bool,
+}
+
+impl std::ops::Deref for BytesPath {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for BytesPath {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for BytesPath {
+    fn drop(&mut self) {
+        if self.scratch {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Located bytes as a file on disk: the path itself when the bytes are on
+/// disk, else the kept object inflated by streaming into a file under
+/// `scratch` named for this process (for readers that take a path: the
+/// table parser, the page counter), removed when the result is dropped.
+///
+/// # Errors
+/// `Error::Record` for a kept object that does not open; `Error::Io`.
 pub fn bytes_file(
     env: Env<'_>,
     identity: &Identity,
     bytes: &Bytes,
     scratch: &Path,
-) -> Result<PathBuf> {
+) -> Result<BytesPath> {
     match bytes {
-        Bytes::OnDisk(p) => Ok(p.clone()),
+        Bytes::OnDisk(p) => Ok(BytesPath {
+            path: p.clone(),
+            scratch: false,
+        }),
         Bytes::Kept(fp) => {
             std::fs::create_dir_all(scratch).map_err(|e| Error::io(scratch, e))?;
             let name = Path::new(&identity.path)
                 .file_name()
                 .map_or_else(|| "bytes".to_owned(), |n| n.to_string_lossy().into_owned());
-            let out = scratch.join(format!("{}-{name}", &fp.as_str()[7..23]));
-            let content = read_bytes(env, bytes)?;
-            std::fs::write(&out, content).map_err(|e| Error::io(&out, e))?;
-            Ok(out)
+            // The process ID keeps two commands inflating one object apart,
+            // since each removes its own file when done.
+            let out = scratch.join(format!(
+                "{}-{}-{name}",
+                &fp.as_str()[7..23],
+                std::process::id()
+            ));
+            let result = BytesPath {
+                path: out,
+                scratch: true,
+            };
+            let mut reader = env.project.record.open_object(fp)?;
+            let mut file =
+                std::fs::File::create(&result.path).map_err(|e| Error::io(&result.path, e))?;
+            // Read errors are the object's (a truncated or corrupt kept
+            // object), write errors the scratch file's.
+            let object = env.project.record.object_path(fp);
+            let mut buf = vec![0u8; 1 << 16];
+            loop {
+                let n = reader.read(&mut buf).map_err(|e| Error::io(&object, e))?;
+                if n == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut file, &buf[..n])
+                    .map_err(|e| Error::io(&result.path, e))?;
+            }
+            Ok(result)
         }
     }
 }
@@ -982,7 +1185,7 @@ pub fn version_file(
     identity: &Identity,
     row: &VersionRow,
     scratch: &Path,
-) -> Result<PathBuf> {
+) -> Result<BytesPath> {
     bytes_file(env, identity, &locate_bytes(env, identity, row)?, scratch)
 }
 
@@ -1044,6 +1247,23 @@ pub fn parse_pinned(
     spec_fp: &EventId,
 ) -> Result<RecordBatch> {
     let batch = parse_pinned_table(env, identity, bytes, spec)?;
+    // The file was hashed before the parse: one rewritten between the two
+    // would otherwise be cached under the fingerprint of the bytes it
+    // replaced. Hashing again costs far less than the parse did.
+    if let Bytes::OnDisk(path) = bytes {
+        // A file gone or unreadable since the parse has changed too.
+        let same = tm_fsfacts::hash::hash_file(path, &env.settings.hash_settings())
+            .is_ok_and(|now| now.fingerprint == row.fingerprint);
+        if !same {
+            return Err(Error::code(
+                Code::E3203,
+                format!(
+                    "{} changed while it was being read; run the command again",
+                    identity.path
+                ),
+            ));
+        }
+    }
     env.parse_cache().store(&row.fingerprint, spec_fp, &batch)?;
     Ok(batch)
 }

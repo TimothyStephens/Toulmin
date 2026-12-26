@@ -273,8 +273,17 @@ fn registration_on_fixtures() {
             "{bad:?}"
         );
     }
+    // Item 44 and decisions 2026-11-12: a path not in NFC is refused, not
+    // rewritten, so the identity is the spelling on disk.
     assert_eq!(
-        check_input_path("data/caf\u{65}\u{301}.tsv").unwrap(),
+        check_input_path("data/caf\u{65}\u{301}.tsv")
+            .unwrap_err()
+            .catalog_code(),
+        Some(Code::E3001),
+        "NFD"
+    );
+    assert_eq!(
+        check_input_path("data/caf\u{e9}.tsv").unwrap(),
         "data/caf\u{e9}.tsv",
         "NFC"
     );
@@ -374,6 +383,18 @@ fn fixture_tables_parse_with_item_47_types_and_unique_keys() {
         "the data's 4 beats the draft's 1"
     );
     assert_ne!(reserved.spec.fingerprint(), spec("de").fingerprint());
+    // A malformed draft scale is the draft's fault, not silently dropped.
+    for bad in [json!("4"), json!(-1), json!(2.5), json!(39)] {
+        draft["columns"][1]["scale"] = bad.clone();
+        assert_eq!(
+            complete_spec(&root.join("de.tsv"), &draft, &st)
+                .unwrap_err()
+                .catalog_code(),
+            Some(Code::E3105),
+            "draft scale {bad}"
+        );
+    }
+    draft["columns"][1]["scale"] = json!(4);
 }
 
 #[test]
@@ -452,15 +473,17 @@ fn a_spec_with_each_type_and_the_parse_failures() {
         e.to_string().contains("row 2") && e.to_string().contains("\"n\""),
         "{e}"
     );
-    // An integer wider than 38 digits.
+    // An integer wider than 38 digits, named by row and column (11.7).
     fs::write(
         tmp.path().join("wide.csv"),
-        "k,n\na,123456789012345678901234567890123456789\n",
+        "k,n\na,1\nb,123456789012345678901234567890123456789\n",
     )
     .unwrap();
-    assert_eq!(
-        code(parse(&tmp.path().join("wide.csv"), &spec_kn, &st)).catalog_code(),
-        Some(Code::E3102)
+    let e = code(parse(&tmp.path().join("wide.csv"), &spec_kn, &st));
+    assert_eq!(e.catalog_code(), Some(Code::E3102));
+    assert!(
+        e.to_string().contains("row 2") && e.to_string().contains("\"n\""),
+        "{e}"
     );
     // nan in a non-float64 column.
     fs::write(tmp.path().join("nan.csv"), "k,n\na,NaN\n").unwrap();
@@ -474,6 +497,11 @@ fn a_spec_with_each_type_and_the_parse_failures() {
         code(parse(&tmp.path().join("short.csv"), &spec_kn, &st)).catalog_code(),
         Some(Code::E3103)
     );
+    // A spec column the header names twice (11.7): neither can be meant.
+    fs::write(tmp.path().join("twice.csv"), "k,n,n\na,1,2\n").unwrap();
+    let e = code(parse(&tmp.path().join("twice.csv"), &spec_kn, &st));
+    assert_eq!(e.catalog_code(), Some(Code::E3103));
+    assert!(e.to_string().contains("more than once"), "{e}");
     // A longer fraction than the spec's scale on a later version.
     fs::write(
         tmp.path().join("scale.csv"),
@@ -662,6 +690,21 @@ fn a_blank_line_in_a_table_file_is_skipped() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0], s("a"));
     assert_eq!(rows[1][0], s("b"));
+    // A one-column file too: DuckDB reads its empty line as a NULL row,
+    // which is skipped; a quoted empty field is the empty text, a row.
+    let one = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "csv", "delimiter": ",", "header": true,
+        "columns": [{"name": "k", "type": "str", "missing": []}],
+        "key": ["k"], "nan": "value", "inf": "value", "encoding": "utf-8"
+    }))
+    .unwrap();
+    let path = tmp.path().join("one.csv");
+    fs::write(&path, "k\na\n\nb\n\"\"\n\n").unwrap();
+    let rows = typed_rows(&parse(&path, &one, &st).unwrap(), &one).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(),
+        vec![s("a"), s("b"), s("")]
+    );
 }
 
 #[test]
@@ -1035,6 +1078,224 @@ fn parse_cache_round_trips_and_parquet_parses() {
     );
 }
 
+/// A Parquet table compressed with Snappy, the default codec of pandas,
+/// pyarrow, `DuckDB` and Spark, parses under a parquet spec to the same
+/// rows as the table it was written from.
+#[test]
+fn a_snappy_parquet_table_parses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let root = fixtures();
+    let de_spec = spec("de");
+    let table = parse(&root.join("de.tsv"), &de_spec, &st).unwrap();
+    let path = tmp.path().join("de.snappy.parquet");
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_compression(parquet::basic::Compression::SNAPPY)
+        .build();
+    let file = fs::File::create(&path).unwrap();
+    let mut writer =
+        parquet::arrow::ArrowWriter::try_new(file, table.schema(), Some(props)).unwrap();
+    writer.write(&table).unwrap();
+    writer.close().unwrap();
+    let reader =
+        parquet::file::serialized_reader::SerializedFileReader::new(fs::File::open(&path).unwrap())
+            .unwrap();
+    let codec = parquet::file::reader::FileReader::metadata(&reader)
+        .row_group(0)
+        .column(0)
+        .compression();
+    assert_eq!(codec, parquet::basic::Compression::SNAPPY);
+    let mut pq = read_json(&root.join("specs/de.json"));
+    pq["format"] = json!("parquet");
+    pq["delimiter"] = Value::Null;
+    pq["header"] = Value::Null;
+    let pq_spec = ParseSpec::from_json(&pq).unwrap();
+    let back = parse(&path, &pq_spec, &st).unwrap();
+    assert_eq!(
+        typed_rows(&back, &pq_spec).unwrap(),
+        typed_rows(&table, &de_spec).unwrap()
+    );
+}
+
+/// Typed Parquet cells are checked as text is (item 47): a Float64 NaN
+/// follows the spec's `nan` (here missing) and an infinity its `inf` (here
+/// the value), as the tokens `nan` and `inf` would; an integer column the
+/// writer stored as DECIMAL(18, 0) reads as `int`.
+#[test]
+fn typed_parquet_nan_inf_and_scale_zero_decimals_follow_the_spec() {
+    use arrow::array::{ArrayRef, Decimal128Array, Float64Array, StringArray};
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let n = Decimal128Array::from(vec![7_i128, 9, 11])
+        .with_precision_and_scale(18, 0)
+        .unwrap();
+    let batch = arrow::record_batch::RecordBatch::try_from_iter([
+        (
+            "k",
+            std::sync::Arc::new(StringArray::from(vec!["a", "b", "c"])) as ArrayRef,
+        ),
+        (
+            "f",
+            std::sync::Arc::new(Float64Array::from(vec![f64::NAN, f64::INFINITY, 1.5])) as ArrayRef,
+        ),
+        ("n", std::sync::Arc::new(n) as ArrayRef),
+    ])
+    .unwrap();
+    let path = tmp.path().join("typed.parquet");
+    let mut writer = parquet::arrow::ArrowWriter::try_new(
+        fs::File::create(&path).unwrap(),
+        batch.schema(),
+        None,
+    )
+    .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let spec = ParseSpec::from_json(&json!({
+        "spec": 1,
+        "format": "parquet",
+        "delimiter": null,
+        "header": null,
+        "nan": "missing",
+        "inf": "value",
+        "encoding": "utf-8",
+        "columns": [
+            {"name": "k", "type": "str", "missing": []},
+            {"name": "f", "type": "float64", "missing": []},
+            {"name": "n", "type": "int", "missing": []}
+        ],
+        "key": ["k"]
+    }))
+    .unwrap();
+    let table = parse(&path, &spec, &st).unwrap();
+    let rows = typed_rows(&table, &spec).unwrap();
+    assert_eq!(rows[0][1], TypedValue::Missing, "NaN under nan: missing");
+    assert_eq!(rows[1][1], TypedValue::Inf(true), "+inf under inf: value");
+    let ints: Vec<String> = rows.iter().map(|r| format!("{:?}", r[2])).collect();
+    assert_eq!(
+        rows.iter().map(|r| r[2].tag()).collect::<Vec<_>>(),
+        vec![tm_formats::typed_value::Tag::Int; 3],
+        "a DECIMAL(18, 0) column reads as int; got {ints:?}"
+    );
+}
+
+/// Full review row 9: a Parquet table of every typed column item 47 reads
+/// (Int64, Boolean, Date32, a UTC microsecond timestamp, Utf8), each with
+/// a null, reads as the spec's types, a null as `missing`.
+#[test]
+fn typed_parquet_columns_of_every_type_read_with_nulls_as_missing() {
+    use arrow::array::{
+        ArrayRef, BooleanArray, Date32Array, Int64Array, StringArray, TimestampMicrosecondArray,
+    };
+    use tm_formats::typed_value::{Date, DateTime};
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let col = |a: ArrayRef| a;
+    let batch = arrow::record_batch::RecordBatch::try_from_iter([
+        (
+            "k",
+            col(std::sync::Arc::new(StringArray::from(vec!["a", "b", "c"]))),
+        ),
+        (
+            "i",
+            col(std::sync::Arc::new(Int64Array::from(vec![
+                Some(-7),
+                None,
+                Some(9),
+            ]))),
+        ),
+        (
+            "b",
+            col(std::sync::Arc::new(BooleanArray::from(vec![
+                Some(true),
+                Some(false),
+                None,
+            ]))),
+        ),
+        (
+            "d",
+            col(std::sync::Arc::new(Date32Array::from(vec![
+                Some(0),
+                None,
+                Some(19_700),
+            ]))),
+        ),
+        (
+            "t",
+            col(std::sync::Arc::new(
+                TimestampMicrosecondArray::from(vec![None, Some(1_500_000), Some(0)])
+                    .with_timezone("UTC"),
+            )),
+        ),
+        (
+            "s",
+            col(std::sync::Arc::new(StringArray::from(vec![
+                Some("x"),
+                Some(""),
+                None,
+            ]))),
+        ),
+    ])
+    .unwrap();
+    let path = tmp.path().join("all.parquet");
+    let mut writer = parquet::arrow::ArrowWriter::try_new(
+        fs::File::create(&path).unwrap(),
+        batch.schema(),
+        None,
+    )
+    .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let spec = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "parquet", "delimiter": null, "header": null,
+        "nan": "missing", "inf": "missing", "encoding": "utf-8",
+        "columns": [
+            {"name": "k", "type": "str", "missing": []},
+            {"name": "i", "type": "int", "missing": []},
+            {"name": "b", "type": "bool", "missing": []},
+            {"name": "d", "type": "date", "missing": []},
+            {"name": "t", "type": "datetime", "missing": []},
+            {"name": "s", "type": "str", "missing": []}
+        ],
+        "key": ["k"]
+    }))
+    .unwrap();
+    let rows = typed_rows(&parse(&path, &spec, &st).unwrap(), &spec).unwrap();
+    let int = |n: i64| TypedValue::Int(n.into());
+    let date = |days: i64| TypedValue::Date(Date::from_days(days).unwrap());
+    let instant = |nanos: i64| TypedValue::DateTime(DateTime::from_epoch_nanos(nanos).unwrap());
+    let text = |t: &str| TypedValue::Str(t.to_owned());
+    let missing = TypedValue::Missing;
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                text("a"),
+                int(-7),
+                TypedValue::Bool(true),
+                date(0),
+                missing.clone(),
+                text("x")
+            ],
+            vec![
+                text("b"),
+                missing.clone(),
+                TypedValue::Bool(false),
+                missing.clone(),
+                instant(1_500_000_000),
+                text("")
+            ],
+            vec![
+                text("c"),
+                int(9),
+                missing.clone(),
+                date(19_700),
+                instant(0),
+                missing
+            ],
+        ]
+    );
+}
+
 #[test]
 fn pdf_pages_image_panels_and_the_e3301_refusal() {
     let root = fixtures();
@@ -1133,6 +1394,18 @@ fn both_checksum_forms_on_the_fixture_tables() {
     }
     let md5 = parse_checksums(&md5_list).unwrap();
     assert!(md5.iter().all(|l| l.algorithm == Algorithm::Md5));
+    // Mixed algorithms are refused at the first line of the other one,
+    // numbered as in the file (the comment and blank line count).
+    let mixed = format!(
+        "# provider list\n\n{}  {}\n{}  {}\n",
+        hex(&entries[0].fingerprint),
+        entries[0].name,
+        md5_hex(&entries[1].path).unwrap(),
+        entries[1].name
+    );
+    let err = compare(&parse_checksums(&mixed).unwrap(), &entries).unwrap_err();
+    assert_eq!(err.catalog_code(), Some(Code::E3006));
+    assert!(err.to_string().contains("line 4"), "{err}");
     let c4 = compare(&md5, &entries).unwrap();
     assert_eq!(c4.algorithm, Algorithm::Md5);
     assert_eq!(c4.mismatches, ["samples.tsv"]);
@@ -1359,4 +1632,157 @@ fn the_fold_writes_the_four_tables_and_is_idempotent() {
         .unwrap();
     assert_eq!(again[0].int(0), Some(3));
     tx.commit().unwrap();
+}
+
+/// The reader's behaviours the full review (2026-12-22) could only guess
+/// at without the bundled engine, settled against it: a header with names
+/// the spec does not use may repeat, collide in case or be empty; a path
+/// may hold `DuckDB`'s glob characters and still names one file; a
+/// compressed file is `E3102`, not a binder or I/O fault; a `.gz` whose
+/// bytes are not gzip hashes without a decompressed fingerprint.
+#[test]
+fn header_oddities_glob_characters_and_compressed_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let two = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "csv", "delimiter": ",", "header": true,
+        "columns": [
+            {"name": "id", "type": "str", "missing": []},
+            {"name": "n", "type": "int", "missing": []}
+        ],
+        "key": ["id"], "nan": "missing", "inf": "missing", "encoding": "utf-8"
+    }))
+    .unwrap();
+    let ids = |batch: &arrow::array::RecordBatch| -> Vec<String> {
+        typed_rows(batch, &two)
+            .unwrap()
+            .iter()
+            .map(|r| format!("{}={}", r[0].to_json()["v"], r[1].to_json()["v"]))
+            .collect()
+    };
+    // Unused header names repeated, colliding in case, and empty (an R
+    // export's unnamed row-name column); the spec's columns read by their
+    // header positions. A repeated spec name is E3103 (11.7).
+    fs::write(tmp.path().join("first.csv"), "id,n,n\na,1,2\n").unwrap();
+    let e = parse(&tmp.path().join("first.csv"), &two, &st).unwrap_err();
+    assert!(
+        matches!(e, tm_files::Error::Format(ref f) if f.code == Code::E3103),
+        "{e}"
+    );
+    for (name, header) in [
+        ("dup.csv", "id,x,x,n"),
+        ("case.csv", "id,x,X,n"),
+        ("empty.csv", "id,,n"),
+        ("empties.csv", "id,,,n"),
+    ] {
+        let width = header.split(',').count();
+        let cells: Vec<String> = (0..width).map(|i| (i + 10).to_string()).collect();
+        let mut row = cells.clone();
+        row[0] = "a".into();
+        let n_at = header.split(',').position(|h| h == "n").unwrap();
+        fs::write(
+            tmp.path().join(name),
+            format!("{header}\n{}\n", row.join(",")),
+        )
+        .unwrap();
+        let batch =
+            parse(&tmp.path().join(name), &two, &st).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            ids(&batch),
+            [format!("\"a\"=\"{}\"", cells[n_at])],
+            "{name}"
+        );
+    }
+    // Glob characters in the path name that file alone, even beside files
+    // the pattern would match.
+    for name in [
+        "a?b.csv", "a*b.csv", "a[1].csv", "axb.csv", "a1.csv", "ab.csv", "a{b}.csv",
+    ] {
+        fs::write(tmp.path().join(name), format!("id,n\n{name},1\n")).unwrap();
+    }
+    for name in ["a?b.csv", "a*b.csv", "a[1].csv", "a{b}.csv"] {
+        let batch =
+            parse(&tmp.path().join(name), &two, &st).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(ids(&batch), [format!("\"{name}\"=\"1\"")], "{name}");
+    }
+    // A gzip-compressed table and a plain file under a .gz name are both
+    // E3102 naming the path, not an engine fault.
+    let gz = tmp.path().join("t.csv.gz");
+    let mut enc = GzEncoder::new(fs::File::create(&gz).unwrap(), Compression::default());
+    enc.write_all(b"id,n\na,1\n").unwrap();
+    enc.finish().unwrap();
+    let plain = tmp.path().join("plain.csv.gz");
+    fs::write(&plain, "id,n\na,1\n").unwrap();
+    for path in [&gz, &plain] {
+        let e = parse(path, &two, &st).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E3102), "{e}");
+        assert!(e.to_string().contains("compressed"), "{e}");
+    }
+    // The candidate of a .gz that is gzip carries the decompressed
+    // fingerprint; one whose bytes are not gzip carries none and still
+    // hashes, so a scan over it goes on.
+    let hs = HashSettings::default();
+    let c = Candidate::of_file(&gz, &hs).unwrap();
+    assert_eq!(
+        c.decompressed,
+        Some(decompressed_fingerprint(&gz, &hs).unwrap())
+    );
+    let c = Candidate::of_file(&plain, &hs).unwrap();
+    assert_eq!(c.decompressed, None);
+    assert_eq!(c.size, 9);
+}
+
+/// A Parquet string column the writer dictionary-encoded (pandas'
+/// categoricals, pyarrow's `dictionary` type) reads as `str` (item 47),
+/// through its values' type.
+#[test]
+fn a_dictionary_encoded_parquet_column_reads_as_its_values() {
+    use std::sync::Arc;
+
+    use arrow::array::{
+        ArrayRef, DictionaryArray, Int32Array, Int64Array, RecordBatch, StringArray,
+    };
+    use arrow::datatypes::{Field, Int32Type, Schema};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let st = settings(tmp.path());
+    let path = tmp.path().join("dict.parquet");
+    let dict: DictionaryArray<Int32Type> = DictionaryArray::try_new(
+        Int32Array::from(vec![Some(0), Some(1), None]),
+        Arc::new(StringArray::from(vec!["a", "b"])),
+    )
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new(
+            "id",
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new("n", DataType::Int64, true),
+    ]));
+    let n = Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef;
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(dict) as ArrayRef, n]).unwrap();
+    let mut writer =
+        parquet::arrow::ArrowWriter::try_new(fs::File::create(&path).unwrap(), schema, None)
+            .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let pq = ParseSpec::from_json(&json!({
+        "spec": 1, "format": "parquet", "delimiter": null, "header": null,
+        "columns": [
+            {"name": "id", "type": "str", "missing": []},
+            {"name": "n", "type": "int", "missing": []}
+        ],
+        "key": ["n"], "nan": "missing", "inf": "missing", "encoding": "utf-8"
+    }))
+    .unwrap();
+    let rows = typed_rows(&parse(&path, &pq, &st).unwrap(), &pq).unwrap();
+    assert_eq!(
+        rows,
+        [
+            vec![s("a"), TypedValue::Int(1.into())],
+            vec![s("b"), TypedValue::Int(2.into())],
+            vec![TypedValue::Missing, TypedValue::Int(3.into())],
+        ]
+    );
 }

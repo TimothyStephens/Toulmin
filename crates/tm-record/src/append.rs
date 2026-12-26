@@ -301,21 +301,20 @@ impl Record {
                 ));
             }
         }
-        // Steps 1 and 2: header line and event lines, one write each, fsync.
+        // Steps 1 and 2: header line and event lines in one write, fsync.
         let header = batch.header();
+        let mut bytes = header.line().into_bytes();
+        for line in &batch.lines {
+            bytes.extend_from_slice(line.as_bytes());
+            bytes.push(b'\n');
+        }
         let path = plain_path(&main, segment_no);
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)
             .open(&path)
             .map_err(|e| Error::io(&path, e))?;
-        file.write_all(header.line().as_bytes())
-            .map_err(|e| Error::io(&path, e))?;
-        for line in &batch.lines {
-            file.write_all(line.as_bytes())
-                .map_err(|e| Error::io(&path, e))?;
-            file.write_all(b"\n").map_err(|e| Error::io(&path, e))?;
-        }
+        file.write_all(&bytes).map_err(|e| Error::io(&path, e))?;
         file.sync_all().map_err(|e| Error::io(&path, e))?;
         if offset == 0 {
             fsync_dir(&main)?;
@@ -527,5 +526,41 @@ mod tests {
                 .catalog_code(),
             Some(Code::E2007)
         );
+    }
+
+    /// `read_at` gives the scan's event at every position, read in an order
+    /// that moves between packed segments and the plain open one, so the
+    /// kept packed segment is replaced and read again; `events_after`
+    /// gives exactly the events past its position.
+    #[test]
+    fn read_at_and_events_after_agree_with_the_scan_across_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT)
+            .unwrap()
+            .with_segment_limit(1200);
+        let lock = r.lock(&opts(), |_, _| {}).unwrap();
+        let mut head = lock.head_at_lock().clone();
+        for i in 1..=12 {
+            let b =
+                Batch::build(&head, lock.epoch(), AT, &actor(), Some(&src()), &[event(i)]).unwrap();
+            head = r.append_locked(&lock, &b).unwrap();
+        }
+        lock.release().unwrap();
+        assert!(head.segment >= 3, "several segments: {head:?}");
+        let events: Vec<_> = r.events().unwrap().map(|e| e.unwrap()).collect();
+        assert_eq!(events.len(), 12);
+        let (even, odd): (Vec<_>, Vec<_>) = (0..events.len()).partition(|i| i % 2 == 0);
+        for i in even.into_iter().chain(odd.into_iter().rev()) {
+            let e = &events[i];
+            assert_eq!(r.read_at(e.position).unwrap(), *e, "event {i}");
+        }
+        for (i, e) in events.iter().enumerate() {
+            let after: Vec<_> = r
+                .events_after(e.position)
+                .unwrap()
+                .map(|e| e.unwrap())
+                .collect();
+            assert_eq!(after, events[i + 1..].to_vec(), "after event {i}");
+        }
     }
 }
