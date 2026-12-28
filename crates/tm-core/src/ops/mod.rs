@@ -1039,17 +1039,12 @@ pub fn locate_bytes(env: Env<'_>, identity: &Identity, row: &VersionRow) -> Resu
 /// The bytes at a located place.
 ///
 /// # Errors
-/// `Error::Io`; `Error::Record` for a kept object that does not read.
+/// `Error::Io`; `Error::Record`: `E2103` for a kept object that does not
+/// decode to its address (11.21 Objects).
 pub fn read_bytes(env: Env<'_>, bytes: &Bytes) -> Result<Vec<u8>> {
     match bytes {
         Bytes::OnDisk(p) => crate::read_file(p),
-        Bytes::Kept(fp) => {
-            let mut r = env.project.record.open_object(fp)?;
-            let mut out = Vec::new();
-            r.read_to_end(&mut out)
-                .map_err(|e| Error::io(env.project.record.object_path(fp), e))?;
-            Ok(out)
-        }
+        Bytes::Kept(fp) => Ok(env.project.record.object_bytes(fp)?),
     }
 }
 
@@ -1102,6 +1097,14 @@ pub struct BytesPath {
     scratch: bool,
 }
 
+impl BytesPath {
+    /// True for a scratch copy of a kept object, false for the file on disk.
+    #[must_use]
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
+    }
+}
+
 impl std::ops::Deref for BytesPath {
     type Target = Path;
     fn deref(&self) -> &Path {
@@ -1129,7 +1132,8 @@ impl Drop for BytesPath {
 /// table parser, the page counter), removed when the result is dropped.
 ///
 /// # Errors
-/// `Error::Record` for a kept object that does not open; `Error::Io`.
+/// `Error::Record`: `E2103` for a kept object that does not decode to its
+/// address (11.21 Objects); `Error::Io`.
 pub fn bytes_file(
     env: Env<'_>,
     identity: &Identity,
@@ -1157,21 +1161,7 @@ pub fn bytes_file(
                 path: out,
                 scratch: true,
             };
-            let mut reader = env.project.record.open_object(fp)?;
-            let mut file =
-                std::fs::File::create(&result.path).map_err(|e| Error::io(&result.path, e))?;
-            // Read errors are the object's (a truncated or corrupt kept
-            // object), write errors the scratch file's.
-            let object = env.project.record.object_path(fp);
-            let mut buf = vec![0u8; 1 << 16];
-            loop {
-                let n = reader.read(&mut buf).map_err(|e| Error::io(&object, e))?;
-                if n == 0 {
-                    break;
-                }
-                std::io::Write::write_all(&mut file, &buf[..n])
-                    .map_err(|e| Error::io(&result.path, e))?;
-            }
+            env.project.record.inflate_object(fp, &result.path)?;
             Ok(result)
         }
     }
@@ -1248,25 +1238,33 @@ pub fn parse_pinned(
     spec_fp: &EventId,
 ) -> Result<RecordBatch> {
     let batch = parse_pinned_table(env, identity, bytes, spec)?;
-    // The file was hashed before the parse: one rewritten between the two
-    // would otherwise be cached under the fingerprint of the bytes it
-    // replaced. Hashing again costs far less than the parse did.
     if let Bytes::OnDisk(path) = bytes {
-        // A file gone or unreadable since the parse has changed too.
-        let same = tm_fsfacts::hash::hash_file(path, &env.settings.hash_settings())
-            .is_ok_and(|now| now.fingerprint == row.fingerprint);
-        if !same {
-            return Err(Error::code(
-                Code::E3203,
-                format!(
-                    "{} changed while it was being read; run the command again",
-                    identity.path
-                ),
-            ));
-        }
+        still_pinned(env, path, &row.fingerprint, &identity.path)?;
     }
     env.parse_cache().store(&row.fingerprint, spec_fp, &batch)?;
     Ok(batch)
+}
+
+/// Refuse a file on disk whose bytes are no longer `fingerprint`, the one
+/// it was located under: a reader hashes the file before it parses it, and
+/// a file rewritten between the two would otherwise have its table cached,
+/// or its spec measured, under the fingerprint of the bytes it replaced.
+/// Hashing again costs far less than the parse did; a file gone or
+/// unreadable since has changed too. `shown` is the path the message names.
+///
+/// # Errors
+/// `E3203` when the bytes differ.
+pub fn still_pinned(env: Env<'_>, path: &Path, fingerprint: &EventId, shown: &str) -> Result<()> {
+    let same = tm_fsfacts::hash::hash_file(path, &env.settings.hash_settings())
+        .is_ok_and(|now| now.fingerprint == *fingerprint);
+    if same {
+        Ok(())
+    } else {
+        Err(Error::code(
+            Code::E3203,
+            format!("{shown} changed while it was being read; run the command again"),
+        ))
+    }
 }
 
 /// A cited table as Arrow under its spec, from its located pinned bytes

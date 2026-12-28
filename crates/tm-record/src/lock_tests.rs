@@ -542,6 +542,127 @@ fn a_head_offset_inside_a_batch_is_refused_at_lock_time() {
     assert!(!main.join("lock").exists(), "the lock file was cleaned up");
 }
 
+/// 3.1: a HEAD whose `seq`, `batch`, `last_id` or `epoch` contradicts the
+/// last batch before it is corruption (`head_field_mismatch`), refused at
+/// lock time before a batch built on it would fork the chain; the true
+/// HEAD put back, the record locks and appends.
+#[test]
+fn a_head_contradicting_the_last_batch_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let first = append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let bytes = std::fs::read(&seg).unwrap();
+    let edits = [
+        (
+            Head {
+                seq: head.seq + 1,
+                ..head.clone()
+            },
+            "HEAD.seq",
+        ),
+        (
+            Head {
+                seq: head.seq - 1,
+                ..head.clone()
+            },
+            "HEAD.seq",
+        ),
+        (
+            Head {
+                batch: head.batch - 1,
+                ..head.clone()
+            },
+            "HEAD.batch",
+        ),
+        (
+            Head {
+                batch: head.batch + 1,
+                ..head.clone()
+            },
+            "HEAD.batch",
+        ),
+        (
+            Head {
+                last_id: first.last_id.clone(),
+                ..head.clone()
+            },
+            "HEAD.last_id",
+        ),
+        (
+            Head {
+                epoch: 0,
+                ..head.clone()
+            },
+            "HEAD.epoch",
+        ),
+    ];
+    for (edited, what) in edits {
+        edited.write(&main).unwrap();
+        let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+            panic!("the lock was granted over a wrong {what}")
+        };
+        assert_eq!(e.catalog_code(), Some(Code::E2103), "{what}: {e}");
+        let text = e.to_string();
+        assert!(
+            text.contains(what) && text.contains("head_field_mismatch"),
+            "{what}: {e}"
+        );
+        assert_eq!(
+            std::fs::read(&seg).unwrap(),
+            bytes,
+            "{what}: nothing was written"
+        );
+        assert_eq!(
+            Head::read(&main).unwrap(),
+            edited,
+            "{what}: HEAD was left as found"
+        );
+        assert!(
+            !main.join("lock").exists(),
+            "{what}: the lock file was cleaned up"
+        );
+    }
+    head.write(&main).unwrap();
+    let after = append_one(&record, 3);
+    assert_eq!(after.seq, head.seq + 1);
+    assert_eq!(
+        record.verify().unwrap(),
+        Vec::new(),
+        "the chain verifies clean"
+    );
+}
+
+/// A fresh record's HEAD claiming a committed event is refused the same
+/// way: before the first batch, HEAD is `seq` 0, `batch` 0 and the genesis.
+#[test]
+fn a_fresh_head_claiming_a_committed_event_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let head = record.head().unwrap();
+    Head {
+        seq: 1,
+        ..head.clone()
+    }
+    .write(&main)
+    .unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+    assert!(e.to_string().contains("head_field_mismatch"), "{e}");
+    head.write(&main).unwrap();
+    append_one(&record, 1);
+    assert_eq!(
+        record.verify().unwrap(),
+        Vec::new(),
+        "the chain verifies clean"
+    );
+}
+
 /// A `HEAD.segment` past the segments present is refused at lock time
 /// (`head_field_mismatch`), before the append would walk to it.
 #[test]

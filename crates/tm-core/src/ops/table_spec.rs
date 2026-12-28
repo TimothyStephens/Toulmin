@@ -5,7 +5,10 @@
 //! The file parsed is the latest version's bytes: the file on disk when it
 //! still matches that version's fingerprint, else the kept object; when
 //! neither is there it is `E3203`, and when a file on disk differs, the
-//! message adds the scan that versions it (item 74, P7).
+//! message adds the scan that versions it (item 74, P7). A file on disk is
+//! hashed again after the parse, as `parse_pinned` does: the spec and the
+//! cached table are stored under the version's fingerprint, so bytes
+//! rewritten during the parse are refused (`E3203`), not recorded.
 
 use serde_json::{Value, json};
 use tm_formats::events::{EventType, KnownEvent};
@@ -13,7 +16,7 @@ use tm_formats::id::EventId;
 use tm_formats::parse_spec::ParseSpec;
 use tm_owner_cap::OwnerCap;
 
-use crate::ops::{Core, file_by_handle_or_path, latest_version, owner, version_file};
+use crate::ops::{Core, file_by_handle_or_path, latest_version, owner, still_pinned, version_file};
 use crate::{Code, Error, Result, stat_cache};
 
 /// Item 83's `table spec` flags, as the command parsed them and nothing
@@ -222,7 +225,8 @@ fn version_first(
 /// # Errors
 /// `E3101` duplicate key; `E3102` type parse failure; `E3103` unknown
 /// column; `E3104` unsupported encoding; `E3105` invalid parse spec;
-/// `E3007` unknown file; `E6001` not registered or no version; `E3203` bytes not available; the
+/// `E3007` unknown file; `E6001` not registered or no version; `E3203`
+/// bytes not available, or the file on disk rewritten during the parse; the
 /// lock's and the append's.
 pub fn set(
     core: &mut Core,
@@ -266,6 +270,9 @@ pub fn set(
         Err(e) => return Err(e),
     };
     let table = tm_files::parse::complete_spec(&path, draft, &core.engine_settings())?;
+    if !path.is_scratch() {
+        still_pinned(core.env(), &path, &latest.fingerprint, &identity.path)?;
+    }
     let fp = table.spec.fingerprint();
     core.parse_cache()
         .store(&latest.fingerprint, &fp, &table.batch)?;

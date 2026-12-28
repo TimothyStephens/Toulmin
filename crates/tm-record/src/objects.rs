@@ -1,7 +1,12 @@
 //! The content-addressed kept-file store (item 36; 11.21 Objects; D4):
 //! `objects/sha256/<first two hex>/<remaining hex>.zst`, streamed through
 //! SHA-256 and zstd level 3 into `objects/tmp/<random>`, checked against
-//! the expected fingerprint, synced, renamed into place.
+//! the expected fingerprint, synced, renamed into place. A whole read
+//! ([`Record::object_bytes`], [`Record::inflate_object`]) hashes the bytes
+//! as they come back and refuses an object that does not decode to its
+//! address (`E2103`), and a keep over such an object replaces it (see
+//! docs/decisions.md, "2026-12-26 kept objects compared with their address
+//! at every read").
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -89,16 +94,23 @@ impl Record {
             ));
         }
         if final_path.exists() {
-            // Already kept: the store is content-addressed, so the existing
-            // object is this one.
-            let existing = std::fs::metadata(&final_path)
-                .map_err(|e| Error::io(&final_path, e))?
-                .len();
-            return Ok(Kept {
-                object: expected.clone(),
-                size,
-                compressed_size: existing,
-            });
+            // Already kept, and content-addressed, so the existing object is
+            // this one when it is intact; one altered or truncated in place
+            // gives way to the verified copy just written.
+            let intact = std::fs::File::open(&final_path)
+                .ok()
+                .and_then(|mut f| crate::verify::hash_decoded(&mut f).ok())
+                .is_some_and(|h| h == *expected);
+            if intact {
+                let existing = std::fs::metadata(&final_path)
+                    .map_err(|e| Error::io(&final_path, e))?
+                    .len();
+                return Ok(Kept {
+                    object: expected.clone(),
+                    size,
+                    compressed_size: existing,
+                });
+            }
         }
         let dir = final_path.parent().unwrap_or(&final_path).to_path_buf();
         // A directory created here is a new entry of its parent, which must
@@ -127,21 +139,96 @@ impl Record {
         })
     }
 
-    /// Read a kept object's bytes back, decompressed.
+    /// A kept object's decompressed stream, without the comparison with
+    /// its address: for a prefix sniff, which cannot see the whole. A
+    /// read that uses the bytes takes [`Record::object_bytes`] or
+    /// [`Record::inflate_object`].
     ///
     /// # Errors
     /// `E3203` when the object is absent; `Error::Io`.
     pub fn open_object(&self, fingerprint: &EventId) -> Result<Box<dyn Read>> {
+        let file = self.object_file(fingerprint)?;
         let path = self.object_path(fingerprint);
-        let file = std::fs::File::open(&path).map_err(|e| {
+        let dec = zstd::stream::read::Decoder::new(file).map_err(|e| Error::io(&path, e))?;
+        Ok(Box::new(dec))
+    }
+
+    /// A kept object's bytes, decompressed and compared with its address.
+    ///
+    /// # Errors
+    /// `E3203` when the object is absent; `E2103` when it does not decode
+    /// or its bytes do not hash to `fingerprint` (what `tm audit` reports
+    /// as `kept_byte_changed`); `Error::Io`.
+    pub fn object_bytes(&self, fingerprint: &EventId) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.stream_object(fingerprint, &mut out, Path::new("<memory>"))?;
+        Ok(out)
+    }
+
+    /// A kept object's bytes written to the file `to` (created, or
+    /// truncated), decompressed and compared with its address; the byte
+    /// count. On an error the file holds what was written so far: the
+    /// caller removes it.
+    ///
+    /// # Errors
+    /// As [`Record::object_bytes`]; `Error::Io` at `to` for a write that
+    /// fails.
+    pub fn inflate_object(&self, fingerprint: &EventId, to: &Path) -> Result<u64> {
+        let mut file = std::fs::File::create(to).map_err(|e| Error::io(to, e))?;
+        self.stream_object(fingerprint, &mut file, to)
+    }
+
+    fn object_file(&self, fingerprint: &EventId) -> Result<std::fs::File> {
+        let path = self.object_path(fingerprint);
+        std::fs::File::open(&path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Error::code(Code::E3203, format!("object {fingerprint} is not kept"))
             } else {
                 Error::io(&path, e)
             }
-        })?;
-        let dec = zstd::stream::read::Decoder::new(file).map_err(|e| Error::io(&path, e))?;
-        Ok(Box::new(dec))
+        })
+    }
+
+    /// Decompress an object into `sink`, hashing the bytes as they pass,
+    /// and compare with the address at the end: what a check or a table
+    /// read gets is the bytes the fingerprint names, or nothing.
+    fn stream_object(
+        &self,
+        fingerprint: &EventId,
+        sink: &mut dyn Write,
+        sink_path: &Path,
+    ) -> Result<u64> {
+        let file = self.object_file(fingerprint)?;
+        let corrupt = |what: String| {
+            Error::code(
+                Code::E2103,
+                format!(
+                    "kept object {fingerprint} {what}; `tm audit` reports it as kept_byte_changed"
+                ),
+            )
+        };
+        let mut decoder = zstd::stream::read::Decoder::new(file)
+            .map_err(|e| corrupt(format!("does not decode: {e}")))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut size = 0u64;
+        loop {
+            let n = match decoder.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(corrupt(format!("does not decode: {e}"))),
+            };
+            hasher.update(&buf[..n]);
+            size += n as u64;
+            sink.write_all(&buf[..n])
+                .map_err(|e| Error::io(sink_path, e))?;
+        }
+        let computed = crate::segment::id_from_digest(&hasher.finalize());
+        if computed != *fingerprint {
+            return Err(corrupt(format!("holds bytes hashing to {computed}")));
+        }
+        Ok(size)
     }
 
     /// Every object in the store, by fingerprint, in path order.
@@ -253,6 +340,81 @@ mod tests {
             Err(e) => assert_eq!(e.catalog_code(), Some(Code::E3203)),
             Ok(_) => panic!("an absent object opened"),
         }
+    }
+
+    /// A kept object whose bytes were altered or truncated in the store is
+    /// `E2103` on every whole read and serves nothing.
+    #[test]
+    fn an_altered_or_truncated_object_is_e2103_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", "2026-11-11T12:00:00Z").unwrap();
+        let bytes = b"gene\tn\nG01\t1\n";
+        let fp = tm_fsfacts::hash::fingerprint_of(bytes);
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        assert_eq!(r.object_bytes(&fp).unwrap(), bytes);
+        let out = dir.path().join("inflated");
+        assert_eq!(r.inflate_object(&fp, &out).unwrap(), bytes.len() as u64);
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        // Another table, kept at its own address, moved over this one.
+        let forged = b"gene\tn\nG01\t2\n";
+        let other = tm_fsfacts::hash::fingerprint_of(forged);
+        r.keep(&mut &forged[..], &other).unwrap();
+        std::fs::rename(r.object_path(&other), r.object_path(&fp)).unwrap();
+        let e = r.object_bytes(&fp).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+        assert!(
+            e.to_string().contains(other.as_str()),
+            "the message names what the bytes hash to: {e}"
+        );
+        let e = r.inflate_object(&fp, &out).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+        // Truncated to nothing: not a zstd stream.
+        std::fs::write(r.object_path(&fp), b"").unwrap();
+        let e = r.object_bytes(&fp).unwrap_err();
+        assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+        assert!(r.has_object(&fp), "the address is still occupied");
+        // Absent: E3203, as before.
+        std::fs::remove_file(r.object_path(&fp)).unwrap();
+        assert_eq!(
+            r.object_bytes(&fp).unwrap_err().catalog_code(),
+            Some(Code::E3203)
+        );
+    }
+
+    /// Keeping bytes whose address already holds an object checks that
+    /// object: intact, it stays; altered or truncated, the verified copy
+    /// replaces it.
+    #[test]
+    fn a_keep_over_a_corrupt_object_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", "2026-11-11T12:00:00Z").unwrap();
+        let bytes = b"gene\tn\nG01\t1\n";
+        let fp = tm_fsfacts::hash::fingerprint_of(bytes);
+        let kept = r.keep(&mut &bytes[..], &fp).unwrap();
+        std::fs::write(r.object_path(&fp), b"").unwrap();
+        let again = r.keep(&mut &bytes[..], &fp).unwrap();
+        assert_eq!(
+            again.compressed_size, kept.compressed_size,
+            "the verified copy replaced the empty file"
+        );
+        assert_eq!(r.object_bytes(&fp).unwrap(), bytes);
+        // A valid object of other bytes at the address.
+        let forged = b"gene\tn\nG01\t2\n";
+        let other = tm_fsfacts::hash::fingerprint_of(forged);
+        r.keep(&mut &forged[..], &other).unwrap();
+        std::fs::rename(r.object_path(&other), r.object_path(&fp)).unwrap();
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        assert_eq!(r.object_bytes(&fp).unwrap(), bytes);
+        // Intact: kept again, the object stays and nothing is left in tmp.
+        let before = std::fs::read(r.object_path(&fp)).unwrap();
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        assert_eq!(std::fs::read(r.object_path(&fp)).unwrap(), before);
+        assert_eq!(
+            std::fs::read_dir(r.objects_dir().join("tmp"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     /// A keep that fails after the temporary file is written (here the

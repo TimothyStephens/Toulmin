@@ -36,10 +36,12 @@ run; it needs glibc 2.17 or newer and takes `log` and `exp` from the
 host's maths library, so a verdict that depends on them may differ in its
 last digit between machines (the static binary carries its own).
 
-Every command accepts `--json`, which prints the result as JSON. For a
-read command that JSON is the query's result, and for the queries the
-static view's pages call (`show`, `list`, `evidence`, and others) it is
-the same data the pages embed.
+Every command accepts `--json`, which prints the result as JSON. A
+writing command prints text without it; a read command (`claim list`,
+`claim show`, `report spans`, `status --flags`, and the others) prints
+the same JSON either way. For a read command that JSON is the query's
+result, and for the queries the static view's pages call (`show`,
+`list`, `evidence`, and others) it is the same data the pages embed.
 
 ## 1. Initialize the project
 
@@ -187,7 +189,9 @@ tm file rows F1@v1#gene_id=G10 --columns padj
 Claims live in a Markdown report as spans: `[sentence]{.claim ref=C1}`.
 Register the report, then add each claim with the same ref the span
 carries. The ref is allocated in order (`C1`, `C2`, ...), and `--ref` says
-which one you expect; a mismatch is refused.
+which one you expect; a mismatch is refused (`E6201`, the message
+naming the next ref; the same code refuses an unknown ref anywhere and a
+`--report` that is not registered).
 
 ```sh
 tm report add report.md
@@ -261,6 +265,18 @@ tm claim add --report report.md --ref C10 \
   --kind mixed --qualifiers "in this experiment"
 ```
 
+A citation of a file or version that does not exist is refused with
+`E6001`; a key column named wrongly or out of key order, a `#page=` that
+is not a positive integer, or a `#<column>=` citation of a table without
+a parse spec with `E6007`; a page citation of a file that is not a PDF
+with `E3302`; a kind that does not match the inputs (`--kind qualitative`
+with `--assert`, `--steps` without `--assert`) with `E6002`, exit 1. A
+page beyond the page count or a panel not registered is not refused: the
+claim is added with its evidence check `fails`, the detail naming the
+citation by its position from 0 (`0 F4@v1: page beyond the page count`),
+and no flag is raised for it, so it shows on the claim's own line and
+page, not in `tm status`.
+
 `docs/user/claims.md` describes the citation syntax, the steps file, and
 the assertion file. Before writing a steps file against real data, run it
 without recording anything:
@@ -282,7 +298,14 @@ tm claim history C2
 
 `tm claim list --flag "assertion fails"` lists the claims whose assertion
 failed; in the fixture that is `C2`, whose sentence overstates a fold
-change.
+change. `--state` takes `added` (no review yet), `reviewed` (at least
+one review, by `tm claim review` or `tm apply`), `retracted`, and
+`superseded`, so `--state added` leaves out the reviewed claims. A ref
+is written as `C1`: `c1` is a usage error (exit 2), not `E6201`.
+`tm claim history` lists the claim's own events (`claim.added`,
+`claim.checked`, `claim.revised`, `claim.reviewed`, `claim.retracted`,
+`claim.superseded`); flags are computed from the record, not recorded,
+so no line of it raises or clears one.
 
 ## 5. Spans, drift, and corrections
 
@@ -309,12 +332,21 @@ tm report check
 tm report list
 ```
 
+`tm report add` on a report already registered rescans its spans and
+exits 0; an unknown report handle anywhere is `E6201`. A claim whose
+report holds no span with its ref, because the span was removed, fenced,
+or never written, is not flagged: `tm report list` and `tm claim show`
+show the span count, and `tm claim update-text` on it is `E6301`.
+
 When you edit a sentence in the report, `tm status` flags that claim
-`text drifted`: every span carrying the claim's ref, in every registered
+`text drifted`, once per drifted span (the reason names the span's
+position): every span carrying the claim's ref, in every registered
 report, is compared with the recorded sentence. `tm claim update-text`
 records the text of the first span with the ref in the claim's report
 and re-runs the checks; a span with other text stays drifted until you
-edit it to match:
+edit it to match. It records a revision even when the span's text equals
+the recorded sentence, and a revision outdates every pending review
+export of the claim (`E8101`), so run it when the text has drifted:
 
 ```sh
 tm claim update-text C3
@@ -335,7 +367,14 @@ tm claim check C1
 ```
 
 Nothing is overwritten: every revision, verdict, and review is a new
-event, and `tm claim show` lists them all.
+event, and `tm claim show` lists them all. A retracted or superseded
+claim takes no further `retract`, `supersede`, or `update-text`
+(`E6202`); `tm claim check` and `tm claim review` still run on it, and
+the reading commands show it. A span whose ref is retracted or
+superseded is flagged `points at a retracted claim` or `points at a
+superseded claim` until you edit the span. A review does not clear
+`assertion fails` (a revision, a supersede, or a retract does), and a
+`disputed` review raises no flag.
 
 ## 6. The static view and the review round trip
 
@@ -368,6 +407,24 @@ the export, like one revised since, is refused (`E8101`): export again.
 ```sh
 tm apply review/actions.json
 ```
+
+The action file is `{"actions": 1, "exported_at": <time>, "chain_head":
+<the export's chain head>, "items": [...]}`, each item `{"op":
+"claim.review", "ref": "C3", "revision": <the claim's revision at the
+export>, "outcome": "confirmed" | "disputed" | "question", "note":
+<optional>}`; a claim page's `tm-review` block holds these values, so a
+file can be written by hand. A file that is not JSON is `E1003`; one of
+another shape is `E8103`, naming the member; a `chain_head` not on this
+chain is `E8104`; an unknown ref is `E6201`; a revision the claim never
+had is `E8101`. The item lines and the question go to standard error;
+the result (`applied N item(s): N event(s) written`, or with `--json` an
+object with `applied`, `items`, `chain_head`, and `confirmed`) goes to
+standard output; a `y` line on standard input confirms, as for a keep. A
+decline, or standard input ended, writes nothing and exits 0 with
+`confirmed: false`, as `tm file keep` does with `kept: false`; only a
+claim's first keep makes a decline an error (`E3204`, section 8). Every
+item applied is a review: a file applied twice records its reviews
+twice.
 
 ## 7. Audit
 
@@ -448,10 +505,17 @@ tm settings set keep.budget_mib 4096
 ```
 
 A `tm status` line that starts with `flag` names something to act on
-and the next command that clears it; one that starts with `label`
-records a state that stays until the owner changes it (`removable`,
-`restored`, `evidence not kept`, `metadata only`, `retracted`,
-`superseded`).
+and what clears it (a command, `Any review`, or `Edit the span`); one
+that starts with `label` records a state that stays until the owner
+changes it (`removable`, `restored`, `evidence not kept`, `metadata
+only`, `retracted`, `superseded`). Flags are on claims (`promoted, not
+reviewed`, `assertion fails`, `text drifted`, `evidence moved`, `cited
+file retired`), on spans (`points at a retracted claim`, `points at a
+superseded claim`), and on file versions (`possibly changed
+(unconfirmed)`, `expected-missing`); the lines are ordered by subject as
+text (`C1`, `C10`, `C2`). The table of every flag and label, with what
+raises and clears it, is section 5.6 of
+`docs/design/toulmin_v1_design.md`.
 
 A file you expect to delete is marked `removable` (its versions then
 carry the `expected-missing` flag while it is gone instead of counting
@@ -499,7 +563,11 @@ evidence check, and `tm status` lists the file as missing
 (`expected-missing` when the file is marked removable, a flag that lasts
 while the file is missing and goes at the first `tm status` that finds
 it back). A kept version keeps both checks running whatever happens to
-the file.
+the file. The record's copy is compared with its fingerprint every time
+it is read: one altered or truncated in the record is `E2103`, serves no
+check and no table, and `tm audit` names it; keeping the same bytes
+again (`tm file keep` of another file with the same content) replaces
+it.
 
 Settings are recorded as events, so every reader sees them:
 

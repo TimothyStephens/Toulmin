@@ -139,7 +139,19 @@ fn copy_and_mark(
                 .core
                 .project
                 .record
-                .keep(&mut f, &row.fingerprint)?
+                .keep(&mut f, &row.fingerprint)
+                .map_err(|e| match e.catalog_code() {
+                    // The copy's own hash check: the file changed between
+                    // the plan and the copy.
+                    Some(Code::E3203) => Error::code(
+                        Code::E3203,
+                        format!(
+                            "the bytes of {} changed since the command read them ({e}): run the command again",
+                            row.handle
+                        ),
+                    ),
+                    _ => e.into(),
+                })?
                 .compressed_size
         }
     };
@@ -340,15 +352,17 @@ pub fn plan_cited_keeps(
 /// build its `file.kept` (reason `promotion`), for the caller's batch. A
 /// version another writer kept since the plan is skipped; a file that
 /// changed since the plan fails the copy's own hash with `E3203`, and the
-/// caller writes nothing.
+/// caller writes nothing; so does a copy that would pass `keep.budget_mib`
+/// over the bytes kept by the time of the lock.
 ///
 /// # Errors
-/// `E3203`; `E2008`; `Error::Io`; `Error::Index`.
+/// `E3202`; `E3203`; `E2008`; `Error::Io`; `Error::Index`.
 pub fn keep_planned(
     locked: &mut Locked<'_>,
     planned: Vec<PlannedKeep>,
 ) -> Result<Vec<(VersionHandle, u64, KnownEvent)>> {
     let mut out = Vec::with_capacity(planned.len());
+    let mut pending = 0u64;
     for k in planned {
         let now = locked
             .core
@@ -356,6 +370,17 @@ pub fn keep_planned(
         if now.is_none_or(|r| r.kept() != tm_files::Kept::No) {
             continue;
         }
+        // The budget again, over the kept bytes as they are under the lock
+        // (another command may have kept since the plan), as `keep` does.
+        size_rules(
+            locked.core,
+            k.row.handle,
+            k.version.size,
+            false,
+            true,
+            pending,
+        )?;
+        pending = pending.saturating_add(k.version.size);
         let (_, ev, compressed_size) = copy_and_mark(
             locked,
             &k.row,

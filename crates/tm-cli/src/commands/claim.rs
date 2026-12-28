@@ -34,7 +34,9 @@ fn add_args(a: &ClaimAddArgs) -> claim_add::Args {
             KindArg::Qualitative => Kind::Qualitative,
             KindArg::Mixed => Kind::Mixed,
         },
-        qualifiers: a.qualifiers.clone(),
+        // An empty `--qualifiers` is no qualifiers: one spelling of
+        // "none" in the recorded body.
+        qualifiers: a.qualifiers.clone().filter(|q| !q.is_empty()),
         keep_confirmed: false,
     }
 }

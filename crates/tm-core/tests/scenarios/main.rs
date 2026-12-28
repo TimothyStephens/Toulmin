@@ -27,6 +27,8 @@ mod heartbeat_lapse;
 mod holds_scan;
 mod human_writer;
 mod index_rebuild_budget;
+mod kept_object_integrity;
+mod pinned_bytes_recheck;
 mod rebuilt_index_equals_synced;
 mod register_and_claim;
 mod static_view_apply;

@@ -10,6 +10,7 @@ use md5::{Digest, Md5};
 use serde_json::json;
 use tm_formats::events::{EventType, KnownEvent};
 use tm_formats::id::{EventId, FileHandle, VersionHandle};
+use tm_formats::sort_order::nfc;
 
 use crate::{Code, Error, Result, event};
 
@@ -51,7 +52,11 @@ pub struct ChecksumLine {
     pub algorithm: Algorithm,
     /// Lower-case hex.
     pub hex: String,
-    /// The name as written (relative to the checksum file's directory).
+    /// The name as written. [`compare`] matches it, less a leading `./`
+    /// and folded to NFC, against the entry names Files holds: a single
+    /// file is one entry under its own file name, a directory's entries
+    /// are under their manifest paths (item 50), so a list is written
+    /// beside the files it names.
     pub name: String,
     /// The line's 1-based number in the file, blank and comment lines
     /// counted, for messages.
@@ -205,7 +210,10 @@ impl Compared {
 /// bytes (item 50: MD5 is used only here; every Toulmin fingerprint is
 /// sha256). Every line must use one algorithm. A listed name that is absent
 /// from `entries`, or whose digest differs, is a mismatch; names `entries`
-/// has and the list does not name are not checked.
+/// has and the list does not name are not checked. A listed name is folded
+/// to NFC before the comparison, as entry names are (item 28): a list
+/// written by `md5sum *` beside files whose names the filesystem stores
+/// decomposed names them as the manifest does.
 ///
 /// # Errors
 /// `E3006` for an empty list or mixed algorithms; `Error::Io` when an
@@ -220,7 +228,7 @@ pub fn compare(lines: &[ChecksumLine], entries: &[Entry]) -> Result<Compared> {
     }
     let mut mismatches = Vec::new();
     for l in lines {
-        let name = l.name.strip_prefix("./").unwrap_or(&l.name);
+        let name = nfc(l.name.strip_prefix("./").unwrap_or(&l.name));
         let entry = entries.iter().find(|e| e.name == name);
         let matched = match (entry, algorithm) {
             (None, _) => false,
@@ -301,5 +309,32 @@ mod tests {
             .event(FileHandle(3), &VersionHandle::parse("F3@v1").unwrap())
             .unwrap();
         assert_eq!(ev.get("matched"), Some(&serde_json::json!(true)));
+    }
+
+    /// A list written beside a file whose name the filesystem stores
+    /// decomposed names it in NFD; the manifest entry is NFC (item 28).
+    #[test]
+    fn a_list_name_in_nfd_matches_the_nfc_entry() {
+        let fp = EventId::parse(SHA).unwrap();
+        let entries = vec![Entry {
+            name: "\u{e9}.txt".to_owned(),
+            path: PathBuf::new(),
+            fingerprint: fp,
+        }];
+        let nfd = format!("{}  ./e\u{301}.txt\n", &SHA[7..]);
+        let lines = parse_checksums(&nfd).unwrap();
+        assert_eq!(lines[0].name, "./e\u{301}.txt", "parsed as written");
+        let c = compare(&lines, &entries).unwrap();
+        assert!(
+            c.matched,
+            "looked for a match across NFD and NFC; got {c:?}"
+        );
+        let other = format!("{}  e\u{301}.tsv\n", &SHA[7..]);
+        let c = compare(&parse_checksums(&other).unwrap(), &entries).unwrap();
+        assert_eq!(
+            c.mismatches,
+            ["e\u{301}.tsv"],
+            "a name no entry has, as written"
+        );
     }
 }

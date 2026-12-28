@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::head::Head;
+use crate::scan::{Position, StoredEvent, parse_stored};
 use crate::segment::{self, forms, open_len, plain_path};
 use crate::{Code, Error, Record, Result, fsync_dir, now_at, refresh_dir};
 
@@ -345,7 +346,7 @@ fn write_in_place(file: &File, holder: &LockHolder) -> std::io::Result<()> {
 /// nothing truncates it. `E2103 head_offset_mismatch` unless the plain
 /// segment's frames end exactly at `head.offset`.
 fn boundary_or_refuse(seg: &Path, head: &Head) -> Result<()> {
-    if frames_end_at(seg, head.offset)? {
+    if matches!(frames_to(seg, head.offset)?, Walk::At(_)) {
         Ok(())
     } else {
         Err(Error::code(
@@ -358,34 +359,156 @@ fn boundary_or_refuse(seg: &Path, head: &Head) -> Result<()> {
     }
 }
 
-/// Whether the frames of the plain segment at `seg` end exactly at
-/// `offset`: each header line is read and its payload skipped, so the cost
-/// is one small read per batch whatever the segment's size.
-fn frames_end_at(seg: &Path, offset: u64) -> Result<bool> {
+/// Where the frames of a plain segment, walked from its start, stand at
+/// `HEAD.offset`.
+enum Walk {
+    /// Not exactly at it: a header that does not parse, a payload cut
+    /// short, or an offset inside a batch.
+    Off,
+    /// Exactly at it; the last frame's header and the offset of its
+    /// payload, `None` at offset 0.
+    At(Option<(segment::BatchHeader, u64)>),
+}
+
+/// Walk the frames of the plain segment at `seg` up to `offset`: each
+/// header line is read and its payload skipped, so the cost is one small
+/// read per batch whatever the segment's size.
+fn frames_to(seg: &Path, offset: u64) -> Result<Walk> {
     use std::io::{BufRead, Seek, SeekFrom};
     let file = File::open(seg).map_err(|e| Error::io(seg, e))?;
     let mut r = std::io::BufReader::new(file);
     let mut pos = 0u64;
     let mut line = Vec::new();
+    let mut last = None;
     while pos < offset {
         line.clear();
         let n = r
             .read_until(b'\n', &mut line)
             .map_err(|e| Error::io(seg, e))?;
         if n == 0 || line.last() != Some(&b'\n') {
-            return Ok(false);
+            return Ok(Walk::Off);
         }
         let Some(header) = segment::BatchHeader::parse(&line[..n - 1]) else {
-            return Ok(false);
+            return Ok(Walk::Off);
         };
-        pos = pos.saturating_add(n as u64).saturating_add(header.len);
+        let payload_offset = pos.saturating_add(n as u64);
+        pos = payload_offset.saturating_add(header.len);
         if pos > offset {
-            return Ok(false);
+            return Ok(Walk::Off);
         }
+        last = Some((header, payload_offset));
         r.seek(SeekFrom::Start(pos))
             .map_err(|e| Error::io(seg, e))?;
     }
-    Ok(pos == offset)
+    Ok(if pos == offset {
+        Walk::At(last)
+    } else {
+        Walk::Off
+    })
+}
+
+/// The last whole frame of `bytes` up to `end`, when every frame up to
+/// there is whole: its header, its payload's offset, and the payload.
+fn last_frame_in(bytes: &[u8], end: u64) -> Option<(segment::BatchHeader, u64, Vec<u8>)> {
+    let mut last = None;
+    for frame in segment::frames(bytes, 0, end) {
+        let frame = frame.ok()?;
+        last = Some((frame.header, frame.payload_offset, frame.payload.to_vec()));
+    }
+    last
+}
+
+/// The last committed batch as the bytes before `HEAD` hold it: its header
+/// and its last event. The open segment's frames up to `HEAD.offset`, or,
+/// at offset 0, the previous segment's last frame. `None` when the bytes
+/// do not walk as whole frames up to there (left to [`truncate_torn_tail`]'s
+/// refusals), when the segment is absent, or before the first batch.
+fn last_committed(main: &Path, head: &Head) -> Result<Option<(segment::BatchHeader, StoredEvent)>> {
+    let (n, header, payload_offset, payload) = if head.offset > 0 {
+        let (plain, _) = forms(main, head.segment);
+        let frame = if plain {
+            let seg = plain_path(main, head.segment);
+            match frames_to(&seg, head.offset)? {
+                Walk::Off | Walk::At(None) => None,
+                Walk::At(Some((header, payload_offset))) => {
+                    let file = File::open(&seg).map_err(|e| Error::io(&seg, e))?;
+                    let len = usize::try_from(header.len).map_err(|_| {
+                        Error::code(Code::E2103, "a batch header's len does not fit in memory")
+                    })?;
+                    let mut payload = vec![0u8; len];
+                    file.read_exact_at(&mut payload, payload_offset)
+                        .map_err(|e| Error::io(&seg, e))?;
+                    Some((header, payload_offset, payload))
+                }
+            }
+        } else {
+            match segment::load(main, head.segment)? {
+                Some(loaded) => last_frame_in(&loaded.bytes, head.offset),
+                None => None,
+            }
+        };
+        let Some((header, payload_offset, payload)) = frame else {
+            return Ok(None);
+        };
+        (head.segment, header, payload_offset, payload)
+    } else if head.segment > 1 {
+        let previous = head.segment - 1;
+        let Some(loaded) = segment::load(main, previous)? else {
+            return Ok(None);
+        };
+        let Some((header, payload_offset, payload)) =
+            last_frame_in(&loaded.bytes, loaded.bytes.len() as u64)
+        else {
+            return Ok(None);
+        };
+        (previous, header, payload_offset, payload)
+    } else {
+        return Ok(None);
+    };
+    let Some(lines) = segment::split_lines(&payload) else {
+        return Ok(None);
+    };
+    let Some(last) = lines.last() else {
+        return Ok(None);
+    };
+    let offset = payload_offset + (payload.len() - last.len() - 1) as u64;
+    let position = Position { segment: n, offset };
+    Ok(parse_stored(position, last).ok().map(|e| (header, e)))
+}
+
+/// Where `head` contradicts the last committed batch, in the verifier's
+/// words for `head_field_mismatch`.
+fn head_contradiction(
+    head: &Head,
+    header: &segment::BatchHeader,
+    last: &StoredEvent,
+) -> Option<String> {
+    if *last.id() != head.last_id {
+        return Some(format!(
+            "HEAD.last_id {} is not the last event {}",
+            head.last_id,
+            last.id()
+        ));
+    }
+    if last.seq != head.seq {
+        return Some(format!(
+            "HEAD.seq {} but the last event has seq {}",
+            head.seq, last.seq
+        ));
+    }
+    if header.b != head.batch {
+        return Some(format!(
+            "HEAD.batch {} but the last batch is {}",
+            head.batch, header.b
+        ));
+    }
+    if head.epoch < header.epoch {
+        return Some(format!(
+            "HEAD.epoch {} is below the last batch's epoch {}",
+            head.epoch, header.epoch
+        ));
+    }
+    None
 }
 
 /// Remove every `HEAD.tmp*` left in `main`: the lock is held, so none is
@@ -632,6 +755,34 @@ impl Record {
         read_lock_file(&self.main_dir())
     }
 
+    /// 3.1: a HEAD whose fields contradict the last batch before it is
+    /// corruption (the verifier's `head_field_mismatch`), refused at lock
+    /// time too, since a batch built on it would carry the contradiction
+    /// into the chain as a fork (see docs/decisions.md, "2026-12-26 a HEAD
+    /// contradicting the last batch is refused at lock time").
+    fn refuse_head_contradiction(&self, main: &Path, found: &Head) -> Result<()> {
+        let contradiction = if found.segment == 1 && found.offset == 0 {
+            (found.seq != 0 || found.batch != 0 || found.last_id != self.genesis()).then(|| {
+                format!(
+                    "HEAD.seq {}, batch {}, last_id {} but no batch is committed",
+                    found.seq, found.batch, found.last_id
+                )
+            })
+        } else {
+            match last_committed(main, found)? {
+                Some((header, last)) => head_contradiction(found, &header, &last),
+                None => None,
+            }
+        };
+        match contradiction {
+            Some(what) => Err(Error::code(
+                Code::E2103,
+                format!("{what}: head_field_mismatch"),
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn finish_lock(
         &self,
         file: File,
@@ -659,6 +810,8 @@ impl Record {
                 ),
             )));
         }
+        self.refuse_head_contradiction(&main, &found)
+            .map_err(cleanup)?;
         // The stale file a takeover renamed aside, if any, holds the
         // displaced holder, whichever waiter won the rename (3.1): read it
         // before it goes.

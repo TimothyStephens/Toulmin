@@ -156,7 +156,8 @@ pub struct InitArgs {
 #[derive(Args)]
 pub struct StatusArgs {
     /// Ignore the stat cache's snapshots: every registered input is looked
-    /// at as if new
+    /// at as if new (one above the inline threshold is left unconfirmed
+    /// unless --hash is given too)
     #[arg(long)]
     pub refresh: bool,
     /// Hash stat-changed files above the inline threshold too
@@ -441,7 +442,8 @@ pub enum ClaimCmd {
     List {
         #[arg(long)]
         ref_prefix: Option<String>,
-        /// added, reviewed, retracted, superseded
+        /// added (no review yet), reviewed (at least one review),
+        /// retracted, superseded
         #[arg(long, value_parser = claim_state)]
         state: Option<State>,
         /// quantitative, qualitative, mixed

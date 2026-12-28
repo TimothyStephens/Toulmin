@@ -495,7 +495,7 @@ impl<R: std::io::Read> std::io::Read for Recorded<R> {
 
 /// The fingerprint of the bytes a zstd stream decodes to, read in 1 MiB
 /// pieces.
-fn hash_decoded(compressed: &mut dyn std::io::Read) -> std::io::Result<EventId> {
+pub(crate) fn hash_decoded(compressed: &mut dyn std::io::Read) -> std::io::Result<EventId> {
     use std::io::Read as _;
     let mut decoder = zstd::stream::read::Decoder::new(compressed)?;
     let mut hasher = Sha256::new();
