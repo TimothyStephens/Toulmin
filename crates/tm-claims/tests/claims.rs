@@ -881,9 +881,28 @@ fn claim_events_build_and_validate() {
     let ev = claim.added_event().unwrap();
     assert_eq!(ev.get("supersedes"), Some(&Value::Null));
     assert_eq!(ev.get("report"), Some(&json!("T1")));
-    // An empty sentence is not of its form.
-    assert!(c2("").added_event().is_err());
-    assert!(claim::retracted_event(ClaimRef::Owner(1), "").is_err());
+    // An empty sentence and an empty retract reason are not of their 11.16
+    // form: E1002 from the event's body check, naming the member.
+    let e = c2("").added_event().unwrap_err();
+    assert_eq!(
+        e.catalog_code(),
+        Some(tm_formats::Code::E1002),
+        "looked for E1002 from an empty sentence; got {e}"
+    );
+    assert!(
+        e.to_string().contains("sentence"),
+        "looked for the message to name the sentence; got {e}"
+    );
+    let e = claim::retracted_event(ClaimRef::Owner(1), "").unwrap_err();
+    assert_eq!(
+        e.catalog_code(),
+        Some(tm_formats::Code::E1002),
+        "looked for E1002 from an empty retract reason; got {e}"
+    );
+    assert!(
+        e.to_string().contains("reason"),
+        "looked for the message to name the reason; got {e}"
+    );
     // The checked body is the Checker's part plus Claims' four keys.
     let rev = EventId::parse(&format!("sha256:{}", "c".repeat(64))).unwrap();
     let ev = checked(

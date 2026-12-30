@@ -120,15 +120,22 @@ fn chains_verify_clean_and_match_expected() {
                 .collect();
             assert_eq!(after.len(), events.len() - 1, "{name}: events_after");
         }
-        assert!(
-            record
-                .read_at(Position {
-                    segment: head.segment,
-                    offset: head.offset
-                })
-                .is_err(),
-            "{name}: nothing at HEAD.offset"
-        );
+        // No committed event line starts at HEAD.offset: E2103, not a read.
+        match record.read_at(Position {
+            segment: head.segment,
+            offset: head.offset,
+        }) {
+            Ok(e) => panic!(
+                "{name}: looked for E2103 reading at HEAD.offset; got the event {} (seq {})",
+                e.id(),
+                e.seq
+            ),
+            Err(e) => assert_eq!(
+                e.catalog_code(),
+                Some(tm_record::Code::E2103),
+                "{name}: looked for E2103 reading at HEAD.offset; got {e}"
+            ),
+        }
 
         // Segments: form and batch count.
         let segs = want["segments"].as_array().unwrap();

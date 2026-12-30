@@ -635,6 +635,59 @@ fn a_head_contradicting_the_last_batch_is_refused_at_lock_time() {
     );
 }
 
+/// A byte changed inside the last committed batch is refused at lock time
+/// (`E2103`, the payload against its header's `h`), since the lock reads
+/// that payload anyway; a byte changed in an earlier batch is the
+/// verifier's finding (`segment_byte_changed` at the line, or
+/// `batch_hash_mismatch`) and not the lock's. The bytes put back, the
+/// record appends.
+#[test]
+fn a_byte_changed_inside_the_last_batch_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let first = append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let bytes = std::fs::read(&seg).unwrap();
+    // The last line is the last event: its third-to-last byte is inside
+    // the JSON, before the closing `}` and the newline.
+    let mut edited = bytes.clone();
+    let k = edited.len() - 3;
+    edited[k] = if edited[k] == b'X' { b'Y' } else { b'X' };
+    std::fs::write(&seg, &edited).unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted over an edited last batch")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+    assert!(e.to_string().contains("does not hash to its header"), "{e}");
+    assert_eq!(std::fs::read(&seg).unwrap(), edited, "nothing was written");
+    assert!(!main.join("lock").exists(), "the lock file was cleaned up");
+    std::fs::write(&seg, &bytes).unwrap();
+    let after = append_one(&record, 3);
+    assert_eq!(after.seq, head.seq + 1);
+    assert_eq!(
+        record.verify().unwrap(),
+        Vec::new(),
+        "the chain verifies clean"
+    );
+    // An earlier batch edited: not the lock's check. The first batch's
+    // last byte inside its JSON lies at `first`'s offset minus 3.
+    let mut earlier = std::fs::read(&seg).unwrap();
+    let j = usize::try_from(first.offset).unwrap() - 3;
+    earlier[j] = if earlier[j] == b'X' { b'Y' } else { b'X' };
+    std::fs::write(&seg, &earlier).unwrap();
+    append_one(&record, 4);
+    let findings = record.verify().unwrap();
+    assert!(
+        findings.iter().any(|f| matches!(
+            f.kind,
+            crate::FindingKind::SegmentByteChanged | crate::FindingKind::BatchHashMismatch
+        )),
+        "the verifier, not the lock, finds a byte changed in an earlier batch: {findings:?}"
+    );
+}
+
 /// A fresh record's HEAD claiming a committed event is refused the same
 /// way: before the first batch, HEAD is `seq` 0, `batch` 0 and the genesis.
 #[test]

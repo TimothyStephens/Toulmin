@@ -12,7 +12,7 @@ use tm_formats::id::EventId;
 use crate::head::Head;
 use crate::scan::{Position, StoredEvent, parse_stored};
 use crate::segment::{self, FrameError, LoadError, id_from_digest, payload_hash, split_lines};
-use crate::{Record, Result};
+use crate::{Error, Record, Result};
 
 /// What verification found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -520,6 +520,16 @@ fn batch_past(bytes: &[u8], offset: u64, end: u64) -> Option<u64> {
     }
 }
 
+/// An error's text without its code: the finding carries `E2103` itself,
+/// so the audit's line reads `E2103: segment_byte_changed: segment 1
+/// offset 41634: E1002: ...` and not with the code twice.
+fn plain_message(e: &Error) -> String {
+    match e {
+        Error::Format(f) => f.message.clone(),
+        Error::Io { .. } => e.to_string(),
+    }
+}
+
 fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &mut Vec<Finding>) {
     let header = &frame.header;
     // 1. Line count against `n`.
@@ -559,7 +569,7 @@ fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &
                     FindingKind::SegmentByteChanged,
                     n,
                     offset,
-                    e.to_string(),
+                    plain_message(&e),
                 ));
                 link.prev_id = None;
                 return;

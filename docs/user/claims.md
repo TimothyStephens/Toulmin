@@ -123,9 +123,10 @@ in the last digit (`docs/user/getting-started.md`, Install).
 
 `tm table describe --steps claims/1/steps.json` validates a steps file
 and describes each step in a sentence without reading any table (a
-file that does not validate is reported, not refused: the result says
-`valid: false` with the error's code and field, and the command exits
-0, like every read);
+file that is JSON but does not validate is reported, not refused: the
+result says `valid: false` with the error's code and field, and the
+command exits 0, like every read; a file that is not JSON is `E1003`,
+exit 1, and one that cannot be read is an I/O error);
 `tm table preview --steps claims/1/steps.json` runs it and shows every
 step's output without recording anything.
 

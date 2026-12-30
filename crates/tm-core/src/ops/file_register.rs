@@ -100,7 +100,9 @@ fn entries(abs: &Path, rel: &str, cand: &Candidate) -> Vec<Entry> {
 /// `file.checksum_checked`; item 50).
 ///
 /// # Errors
-/// `E3006` list unreadable; `E3004` mismatch; `Error::Io`.
+/// `E3006` list unreadable (a list that cannot be opened or read, an
+/// empty list, a line in neither form, mixed algorithms); `E3004`
+/// mismatch; `Error::Io` for an MD5 list whose entry cannot be read.
 pub fn compare_checksums(
     list: &Path,
     abs: &Path,
@@ -109,7 +111,12 @@ pub fn compare_checksums(
     file: FileHandle,
     version: &VersionHandle,
 ) -> Result<(Compared, KnownEvent)> {
-    let text = crate::read_text(list)?;
+    let text = crate::read_text(list).map_err(|e| {
+        Error::code(
+            Code::E3006,
+            format!("the checksum list {} cannot be read: {e}", list.display()),
+        )
+    })?;
     let lines = checksum::parse_checksums(&text)?;
     let compared = checksum::compare(&lines, &entries(abs, rel, cand))?;
     if let Some(e) = compared.refusal() {

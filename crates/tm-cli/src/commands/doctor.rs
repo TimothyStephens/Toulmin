@@ -13,7 +13,7 @@ use crate::doctor_report;
 pub fn run(_cap: &OwnerCap) -> Run {
     let core = open_for_doctor()?;
     let mut probe = super::init::probe_command()?;
-    let report = doctor::doctor(&core, Some(&mut probe))?;
+    let report = doctor::doctor(&core, Some(&mut probe));
     let exit = match report.refusal() {
         Some(e) => {
             eprintln!("tm: {e}");

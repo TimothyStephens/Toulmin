@@ -37,11 +37,16 @@ host's maths library, so a verdict that depends on them may differ in its
 last digit between machines (the static binary carries its own).
 
 Every command accepts `--json`, which prints the result as JSON. A
-writing command prints text without it; a read command (`claim list`,
-`claim show`, `report spans`, `status --flags`, and the others) prints
-the same JSON either way. For a read command that JSON is the query's
-result, and for the queries the static view's pages call (`show`,
-`list`, `evidence`, and others) it is the same data the pages embed.
+writing command prints text without it. The read commands that return a
+query's result print the same JSON either way: `file show`, `file list`,
+`file versions`, `file rows`, `file lineage`, `table preview`,
+`table describe`, `claim show`, `claim list`, `claim evidence`,
+`claim history`, `claim citing-rows`, `report list`, `report spans`,
+`status --flags`, and `audit last`; `lock status`, `settings show`,
+`report check`, and `doctor` print text without `--json`. For a read
+command that JSON is the query's result, and for the queries the static
+view's pages call (`show`, `list`, `evidence`, and others) it is the
+same data the pages embed.
 
 ## 1. Initialize the project
 
@@ -94,7 +99,9 @@ tm file register figure.png --title "Figure 1 panels" --description "Panels A an
 Files get handles in registration order: `F1` is `de.tsv`, `F2` is
 `samples.tsv`, and so on; a version is `F1@v1`. A title and a description
 are required: leaving out `--title` or `--description` is a usage error
-(exit 2), and an empty or blank one is refused with `E3002`. For a large
+(exit 2), and an empty or blank one is refused with `E3002`. A path that
+does not exist or lies outside the repository is `E3001`, and a path
+already registered (`./de.tsv` names the same file) is `E3201`. For a large
 file or directory, register the identity now and hash later, inside a
 batch job if you like, and compare a provider's checksum list (GNU or BSD
 form, MD5 or SHA-256) once; had `counts.tsv` been registered that way:
@@ -113,7 +120,10 @@ tm file show F1
 tm file versions de.tsv
 ```
 
-Panels on an image version are registered by name, so a claim can cite one:
+Panels on an image version are registered by name, so a claim can cite
+one. The command sets the whole list: run again with other names it
+replaces the earlier ones, and a panel a claim cites can be dropped that
+way (the next `tm audit` then reports that claim's verdict as changed):
 
 ```sh
 tm file panels F5 A B
@@ -136,13 +146,19 @@ tm table spec counts.tsv --key gene_id \
   --types gene_id:str,S1:int,S2:int,S3:int,S4:int,S5:int,S6:int
 ```
 
-The format comes from the file's extension (`.tsv`, `.csv`, `.parquet`),
-or pass `--format`. `--missing padj:NA` lists the missing tokens of one
-column; `--missing NA` would list them for every column. A duplicate key
-is refused with the offending values (`E3101`); a cell that does not
-read as its column's type is refused naming the row and column
-(`E3102`), except an `int` or `dec` value wider than 38 digits, whose
-`E3102` names neither.
+The format comes from the file's extension (`.tsv` or `.tab`, `.csv`,
+`.parquet` or `.pq`), or pass `--format`; a wrong `--format` or
+`--delimiter` on a text table shows as `E3103`, the first spec column
+"not in the header", since the header then reads as one column.
+`--types` names the columns the spec covers, in file order; a header
+column it leaves out is not part of the table and is not mentioned.
+`--missing padj:NA` lists the missing tokens of one column; `--missing
+NA` would list them for every column. A duplicate key is refused with
+the offending values (`E3101`); a cell that does not read as its
+column's type, an `int` or `dec` value wider than 38 digits among them,
+is refused naming the row and column (`E3102`). `tm table preview` and
+`tm file rows` on a version with no parse spec are `E6001`, and a
+`--columns` name the table lacks is `E6005`.
 
 ### Column types: `dec` or `float64`
 
@@ -209,7 +225,7 @@ runs both checks (the evidence exists; the assertion holds), and prints
 the verdict with the row count after each step:
 
 ```text
-C1 added (1 spans in the report)
+C1 added (1 span(s) with its ref in the registered reports)
 kept F1@v1 (... bytes compressed)
 evidence exists: holds
 assertion: holds (observed {"position":5}, expected {"t":"int","v":"5"})
@@ -319,6 +335,12 @@ tm status --flags
 tm status --flags --name "assertion fails"
 ```
 
+`tm status --flags` is a read of the last scan, so after editing a report
+run `tm status` (or `tm report check`) first; the span flags it lists
+otherwise are the previous scan's. `--name` and `--subject` match
+exactly: `--subject F9@v3` finds a version's flag, `--subject F9` does
+not.
+
 `tm report spans T1` lists each span with its recorded sentence, its
 text as of the last rescan of the reports (`tm status`,
 `tm report check`, `tm report add`, and `tm claim add`, `supersede`,
@@ -333,7 +355,10 @@ tm report list
 ```
 
 `tm report add` on a report already registered rescans its spans and
-exits 0; an unknown report handle anywhere is `E6201`. A claim whose
+exits 0; a path that is not a file in the repository is `E3001`; an
+unknown report handle anywhere is `E6201`. A span whose ref names no
+claim is accepted: `tm report spans` lists it without a sentence and
+`tm report check` prints it as `unknown ref`, and no flag is raised. A claim whose
 report holds no span with its ref, because the span was removed, fenced,
 or never written, is not flagged: `tm report list` and `tm claim show`
 show the span count, and `tm claim update-text` on it is `E6301`.
@@ -379,8 +404,11 @@ superseded claim` until you edit the span. A review does not clear
 ## 6. The static view and the review round trip
 
 `tm view --out DIR` writes one page per claim, file, and report, plus an
-index, the open flags, and the last completed audit, into an empty
-directory:
+index, the open flags, and the last completed audit, into a directory
+that does not exist yet or is empty apart from an `audit/` subdirectory
+(`E8001` otherwise). The audit's report is copied from the record; an
+audit run with `--out DIR` wrote its report there instead, so the view
+then holds no copy and says so on standard error:
 
 ```sh
 tm view --out review/
@@ -431,7 +459,8 @@ twice.
 `tm audit` re-hashes every registered file, verifies the chain and the
 kept files, re-runs every claim check, and compares each with its stored
 verdict. On an unchanged project it reports zero differences; run twice,
-the two reports differ only in their time:
+the two reports differ only in their time, and so in the hash that
+names them:
 
 ```sh
 tm audit
@@ -489,7 +518,8 @@ raise the budget. You can also keep a version before any claim cites it,
 or keep its fingerprint only; a fingerprint-only version stays so (no
 later add upgrades it, and the claims citing it carry
 `evidence not kept`). Every version the claims of section 4 cite is
-already kept, and keeping one again is refused, so the block registers
+already kept, and keeping one again is refused (`E3201`, as is keeping
+the bytes of a fingerprint-only version or a directory version), so the block registers
 two more files first: `F6@v1` is then kept with its bytes, and `F7` as
 its fingerprint only. Both settings take a whole number of MiB, 1 or
 more (`E7002` otherwise); `keep.budget_mib` is unset by default.
@@ -578,6 +608,10 @@ tm settings set manifest.ignore "*.log" tmp/
 tm settings unset view.rows_per_page
 ```
 
+A negative value needs `--` before it (`tm settings set keep.budget_mib
+-- -5`, which is then `E7002`); without it the shell flag parser reads
+`-5` as an option and exits 2.
+
 Every writing command takes a lock on the record; `tm audit` holds it
 while it re-hashes the files and re-runs the checks. A command that
 finds the lock held waits, printing who holds it and the time until a
@@ -586,7 +620,12 @@ changing; once the heartbeat has not changed for `lock.takeover_seconds`
 (300 by default) it takes the lock over and records `lock.taken_over`.
 `tm lock status` shows the holder; `tm lock break` waits one takeover
 period and then takes over a lock whose heartbeat has stopped, and is
-the one command that exits 3 (`E2201`) when the heartbeat still beats:
+the one command that exits 3 (`E2201`) when the heartbeat still beats;
+with no holder it exits 0 and says so. `lock.takeover_seconds` takes 30
+to 86400 and at least twice `lock.heartbeat_seconds` (1 to 60), so one
+late heartbeat never costs a live holder its lock (`E7002` for a pair
+that would). A writer displaced by a takeover fails its own commit with
+`E2102` (exit 4) and records nothing:
 
 ```sh
 tm lock status

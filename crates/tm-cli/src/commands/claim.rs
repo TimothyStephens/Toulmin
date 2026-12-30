@@ -152,7 +152,7 @@ fn added(core: &tm_core::Core, added: &claim_add::Added, unavailable: Option<&st
     let mut text = String::new();
     let _ = writeln!(
         text,
-        "{} added ({} spans in the report)",
+        "{} added ({} span(s) with its ref in the registered reports)",
         added.claim_ref, added.spans
     );
     for k in &added.kept {

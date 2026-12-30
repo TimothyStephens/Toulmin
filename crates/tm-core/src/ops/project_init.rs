@@ -81,6 +81,30 @@ pub fn check_record_filesystem(
 /// The highest ancestor of `path` (or `path` itself) that does not exist
 /// yet: what `create_dir_all(path)` will create, and what a refusal
 /// removes again. `None` when `path` exists.
+/// Undo a record this init created: the ancestor it created, or, when the
+/// owner's empty directory was used, what `Record::create` put inside it.
+/// Called only after `Record::create` succeeded, which refused a directory
+/// holding anything, so nothing of the owner's is removed.
+fn clean_record(record_path: &Path, created: Option<&Path>) {
+    match created {
+        Some(dir) => {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        None => {
+            if let Ok(entries) = std::fs::read_dir(record_path) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let _ = if path.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                }
+            }
+        }
+    }
+}
+
 fn first_missing_ancestor(path: &Path) -> Option<std::path::PathBuf> {
     let mut missing = None;
     for p in path.ancestors() {
@@ -136,9 +160,10 @@ pub fn init(
         return Err(Error::code(
             Code::E2011,
             format!(
-                "{} already belongs to project {}; use `tm init --attach`",
+                "{} already belongs to project {}; use `tm init --attach`, or, if that record is gone, remove {} and run `tm init --record` again",
                 repo_root.display(),
-                existing.project_id
+                existing.project_id,
+                ProjectFile::path(&repo_root).display()
             ),
         ));
     }
@@ -173,8 +198,25 @@ pub fn init(
             record: record_abs.clone(),
             repos: vec![repo_root.clone()],
         };
-        binding.write(&dirs)?;
+        // From here the record exists in a directory that was empty
+        // (`Record::create` refused anything else): a binding or project
+        // file that cannot be written (a read-only root) undoes it, so the
+        // next `tm init` starts clean.
+        let written = (|| {
+            binding.write(&dirs)?;
+            (ProjectFile {
+                project_id: project_id.clone(),
+            })
+            .write(&repo_root)
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(dirs.binding_path(&project_id));
+            })
+        })();
         drop(record);
+        if let Err(e) = written {
+            clean_record(&record_abs, created.as_deref());
+            return Err(e);
+        }
         Ok((record_abs, rename_probe, project_id, owner_id))
     })();
     let (record_abs, rename_probe, project_id, owner_id) = match prepared {
@@ -186,10 +228,6 @@ pub fn init(
             return Err(e);
         }
     };
-    ProjectFile {
-        project_id: project_id.clone(),
-    }
-    .write(&repo_root)?;
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
     core.on_wait = on_wait;
@@ -285,14 +323,27 @@ pub fn attach(
     let binding = match Binding::read(&dirs, &project_id)? {
         Some(mut b) => {
             if std::fs::canonicalize(&b.record).ok().as_deref() != Some(record_abs.as_path()) {
+                // A bound record that is not there any more (moved, deleted)
+                // is named as such, with the way out.
+                let gone = !b.record.join("record.json").is_file();
                 return Err(Error::code(
                     Code::E2006,
-                    format!(
-                        "project {} is already bound to {}, not {}",
-                        project_id,
-                        b.record.display(),
-                        record_abs.display()
-                    ),
+                    if gone {
+                        format!(
+                            "project {} is bound to {}, which holds no record now, not {}; remove the binding {} and attach again",
+                            project_id,
+                            b.record.display(),
+                            record_abs.display(),
+                            dirs.binding_path(&project_id).display()
+                        )
+                    } else {
+                        format!(
+                            "project {} is already bound to {}, not {}",
+                            project_id,
+                            b.record.display(),
+                            record_abs.display()
+                        )
+                    },
                 ));
             }
             if !b.repos.contains(&repo_root) {

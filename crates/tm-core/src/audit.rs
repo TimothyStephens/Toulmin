@@ -22,6 +22,7 @@ use tm_index::Param;
 use tm_owner_cap::OwnerCap;
 use tm_record::{Finding, FindingKind};
 
+use crate::index::MainLock;
 use crate::ops::claim_check::check;
 use crate::ops::file_register::candidate;
 use crate::ops::{
@@ -256,10 +257,25 @@ fn outcome_summary(body: &Map<String, Value>) -> Value {
 /// clean record the audit re-hashes, re-runs, lists, writes, and records
 /// `audit.completed`.
 ///
+/// The chain verified clean under the lock, so a chain-shaped error met
+/// while the checks read through the index (`E2103` from an event the
+/// index places wrongly or not at all, `E6001` for a spec every cited
+/// table has on the chain) is the index's: it is rebuilt from the chain
+/// (3.4's remedy, under the lock the audit holds) and the checks run once
+/// more; a second failure is reported as the index's, not the chain's.
+///
 /// # Errors
-/// `E7201` a `--since` that names no `audit.completed`; the checks' codes; the lock's and the
-/// append's; `Error::Io` when the report cannot be written.
+/// `Error::Io` when `--out` cannot hold `audit/`, before anything runs;
+/// `E7201` a `--since` that names no `audit.completed`; the checks' codes;
+/// the lock's and the append's; `Error::Io` when the report cannot be
+/// written.
 pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
+    // The report's directory before the work: a `--out` at a file fails
+    // here, not after the re-hash and the re-run.
+    if let Some(out) = &args.out {
+        let dir = out.join("audit");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    }
     // Integrity first, read-only and before the lock (item 38; item 80):
     // a torn tail beyond HEAD.offset is uncommitted bytes the lock
     // truncates (3.1), not tampering; anything else stops the audit here,
@@ -295,15 +311,31 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         return report;
     }
 
-    let files_json = rehash_files(
-        &mut locked,
-        since.as_ref().map(|(_, since_at)| since_at.as_str()),
-        &at,
-        &mut counts,
-    )?;
-    let reruns = rerun_candidates(&mut locked)?;
-    let (cache_errors, cache_differed) = verify_parse_caches(&mut locked, &reruns)?;
-    let verdicts_json = recheck_verdicts(&mut locked, &mut counts, &cache_differed, &reruns)?;
+    let since_at = since.as_ref().map(|(_, since_at)| since_at.as_str());
+    let checked = match checks(&mut locked, since_at, &at, &mut counts) {
+        Err(e) if index_disagrees(&e) => {
+            index::rebuild(
+                &mut locked.core.index,
+                &locked.core.project.record,
+                MainLock::Held,
+            )?;
+            counts = Counts::default();
+            checks(&mut locked, since_at, &at, &mut counts).map_err(|e| {
+                Error::code(
+                    Code::E2103,
+                    format!(
+                        "the index disagreed with the chain, which verifies, and was rebuilt; the audit still fails: {e}"
+                    ),
+                )
+            })?
+        }
+        r => r?,
+    };
+    let Checked {
+        files: files_json,
+        verdicts: verdicts_json,
+        cache_errors,
+    } = checked;
 
     // Open items.
     let flags = compute(locked.core)?;
@@ -351,6 +383,39 @@ pub fn audit(core: &mut Core, cap: &OwnerCap, args: &Args) -> Result<Report> {
         errors,
         event: Some(committed.own()[0].clone()),
     })
+}
+
+/// What the checks under the lock produced: the report's `files` and
+/// `verdicts` entries and the parse-cache findings for standard error.
+struct Checked {
+    files: Vec<Value>,
+    verdicts: Vec<Value>,
+    cache_errors: Vec<FormatError>,
+}
+
+/// The re-hash, the re-run and the cache check, in order, over the index
+/// as it stands.
+fn checks(
+    locked: &mut Locked<'_>,
+    since_at: Option<&str>,
+    at: &str,
+    counts: &mut Counts,
+) -> Result<Checked> {
+    let files = rehash_files(locked, since_at, at, counts)?;
+    let reruns = rerun_candidates(locked)?;
+    let (cache_errors, cache_differed) = verify_parse_caches(locked, &reruns)?;
+    let verdicts = recheck_verdicts(locked, counts, &cache_differed, &reruns)?;
+    Ok(Checked {
+        files,
+        verdicts,
+        cache_errors,
+    })
+}
+
+/// A chain-shaped error from a check that reads through the index, on a
+/// chain that verified clean just before: the index is wrong.
+fn index_disagrees(e: &Error) -> bool {
+    matches!(e.catalog_code(), Some(Code::E2103 | Code::E6001))
 }
 
 /// Item 80's `ran` object: which parts of the audit ran. Verification

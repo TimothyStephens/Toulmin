@@ -12,7 +12,7 @@ use tm_fsfacts::probes;
 
 use crate::index::locate::Locality;
 use crate::ops::Core;
-use crate::{Code, FormatError, Result};
+use crate::{Code, FormatError};
 
 /// One probed directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,11 +172,10 @@ fn command_line(cmd: &str, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Run the doctor on an open project.
-///
-/// # Errors
-/// `Error::Io` when the lock file does not read.
-pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> {
+/// Run the doctor on an open project. Nothing fails it: a lock file that
+/// does not read is a line of the report.
+#[must_use]
+pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Report {
     let record_dir = core.project.record.root().to_path_buf();
     let dirs = vec![
         probe_dir("record", &record_dir, probe_child),
@@ -198,8 +197,14 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
         .and_then(|e| e.facts())
         .ok()
         .map(|f| (f.version, f.extensions, f.build.to_owned()));
-    let lock_holder = core.record().lock_status()?.map(|h| h.to_json());
-    Ok(Report {
+    // The report is the point of `tm doctor`: a lock file that does not
+    // read (a directory at `main/lock`, `main` a file) is a line in it,
+    // not the end of it.
+    let lock_holder = match core.record().lock_status() {
+        Ok(holder) => holder.map(|h| h.to_json()),
+        Err(e) => Some(json!({ "unreadable": e.to_string() })),
+    };
+    Report {
         dirs,
         kernel,
         glibc,
@@ -207,7 +212,7 @@ pub fn doctor(core: &Core, probe_child: Option<&mut Command>) -> Result<Report> 
         duckdb,
         lock_holder,
         index_open_error: core.index_open_error.clone(),
-    })
+    }
 }
 
 #[cfg(test)]

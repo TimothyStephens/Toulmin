@@ -164,7 +164,7 @@ pub struct StatusArgs {
     #[arg(long)]
     pub hash: bool,
     /// List the open flags and labels (flags.list), a read that takes no
-    /// lock and reads nothing in
+    /// lock and reads nothing in; its span flags are the last scan's
     #[arg(long, conflicts_with_all = ["refresh", "hash"])]
     pub flags: bool,
     /// With --flags: only the flags and labels of this name

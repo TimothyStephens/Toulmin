@@ -72,6 +72,13 @@ pub fn render(r: &Report) -> String {
         None => out.push_str("DuckDB: did not open\n"),
     }
     match &r.lock_holder {
+        Some(h) if h.get("unreadable").is_some() => {
+            let _ = writeln!(
+                out,
+                "lock: unreadable ({})",
+                h["unreadable"].as_str().unwrap_or_default()
+            );
+        }
         Some(h) => {
             let _ = writeln!(out, "lock: held ({h})");
         }

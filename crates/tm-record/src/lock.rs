@@ -465,6 +465,18 @@ fn last_committed(main: &Path, head: &Head) -> Result<Option<(segment::BatchHead
     } else {
         return Ok(None);
     };
+    // The payload is in hand for the last event, so its hash costs one
+    // pass: a byte changed inside the last batch is refused here, in the
+    // verifier's words; earlier batches are the audit's (3.1).
+    if segment::payload_hash(&payload) != header.h {
+        return Err(Error::code(
+            Code::E2103,
+            format!(
+                "batch {} payload does not hash to its header's h: a byte changed inside the last committed batch; run `tm audit`",
+                header.b
+            ),
+        ));
+    }
     let Some(lines) = segment::split_lines(&payload) else {
         return Ok(None);
     };

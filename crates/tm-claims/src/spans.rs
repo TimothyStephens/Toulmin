@@ -102,22 +102,23 @@ fn attributes(text: &str) -> Option<(ClaimRef, Vec<String>)> {
 /// The spans of one line, left to right.
 fn line_spans(line: &str, number: u64, section_kind: Option<&String>, out: &mut Vec<Span>) {
     let b = line.as_bytes();
-    // The next unescaped `]` and the next `}` at or after each byte, computed
-    // once, so a line of many `[` costs its length and not its square.
-    let next_close = next_positions(b, |k| b[k] == b']' && (k == 0 || b[k - 1] != b'\\'));
-    let next_brace = next_positions(b, |k| b[k] == b'}');
+    // The next unescaped `]` and the next `}` at or after a position, asked
+    // for positions that only grow, so a line of many `[` costs its length
+    // and not its square, and no memory per byte of the line.
+    let mut next_close = Next::new(b, |k| b[k] == b']' && (k == 0 || b[k - 1] != b'\\'));
+    let mut next_brace = Next::new(b, |k| b[k] == b'}');
     let mut i = 0;
     while i < b.len() {
         if b[i] != b'[' {
             i += 1;
             continue;
         }
-        let close = next_close.get(i + 1).copied().flatten();
+        let close = next_close.at_or_after(i + 1);
         let found = close.and_then(|k| {
             if b.get(k + 1) != Some(&b'{') {
                 return None;
             }
-            let end = next_brace.get(k + 2).copied().flatten()?;
+            let end = next_brace.at_or_after(k + 2)?;
             let (claim_ref, attrs) = attributes(&line[k + 2..end])?;
             Some((k, end, claim_ref, attrs))
         });
@@ -145,18 +146,35 @@ fn line_spans(line: &str, number: u64, section_kind: Option<&String>, out: &mut 
     }
 }
 
-/// For each index, the first index at or after it where `hit` holds
-/// (`None` past the last), by one pass from the right.
-fn next_positions(b: &[u8], hit: impl Fn(usize) -> bool) -> Vec<Option<usize>> {
-    let mut out = vec![None; b.len()];
-    let mut next = None;
-    for k in (0..b.len()).rev() {
-        if hit(k) {
-            next = Some(k);
-        }
-        out[k] = next;
+/// The first index at or after a position where `hit` holds, for positions
+/// asked in non-decreasing order: the cursor never moves back, since every
+/// index it passed was no hit for an earlier position and so for a later
+/// one, and it stops on a hit until a position past it is asked. One pass
+/// over the line in all, and no memory per byte (a 50 MB one-line report
+/// cost `tm status` 1.7 GiB with a per-byte table).
+struct Next<'a, F: Fn(usize) -> bool> {
+    b: &'a [u8],
+    hit: F,
+    cursor: usize,
+}
+
+impl<'a, F: Fn(usize) -> bool> Next<'a, F> {
+    fn new(b: &'a [u8], hit: F) -> Self {
+        Next { b, hit, cursor: 0 }
     }
-    out
+
+    fn at_or_after(&mut self, from: usize) -> Option<usize> {
+        if self.cursor < from {
+            self.cursor = from;
+        }
+        while self.cursor < self.b.len() {
+            if (self.hit)(self.cursor) {
+                return Some(self.cursor);
+            }
+            self.cursor += 1;
+        }
+        None
+    }
 }
 
 /// Every span of a report, in file order: by line, then by position.
@@ -241,5 +259,24 @@ mod tests {
         ));
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[1].text, "b");
+    }
+
+    /// A long line of `]` and `}` before the span: the cursors pass each
+    /// once, and a `[` whose attributes do not parse does not hide a later
+    /// span whose `]` and `}` lie past the ones it tried.
+    #[test]
+    fn a_long_line_of_closers_is_scanned_once_and_the_span_at_its_end_found() {
+        let noise = "]}".repeat(500_000);
+        let started = std::time::Instant::now();
+        let spans = scan(&format!(
+            "{noise}[a]{{.claim ref=C1}} [x]{{bad}} [b]{{.claim ref=C2}}\n"
+        ));
+        assert_eq!(
+            spans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            ["a", "b"],
+            "both well-formed spans, the malformed one skipped"
+        );
+        assert_eq!(spans[0].claim_ref.to_string(), "C1");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 }

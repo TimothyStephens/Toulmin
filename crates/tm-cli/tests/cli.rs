@@ -750,6 +750,74 @@ fn init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_
     }
 }
 
+/// A repository root that refuses the project file (read-only) ends `tm
+/// init --record` with an I/O error and nothing behind it: no record
+/// directory, no binding, no project file, so the next init starts clean
+/// (section 9's `project.init` row writes all or nothing).
+#[test]
+fn init_on_a_root_that_refuses_the_project_file_leaves_no_record_and_no_binding() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if running_as_root() {
+        eprintln!("skipped: running as root, whom no directory mode keeps out of the repository");
+        return;
+    }
+    let p = Project::empty();
+    let record = p.tmp.path().join("records").join("one");
+    let config = p.tmp.path().join("config");
+    std::fs::set_permissions(&p.repo, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = p
+        .tm()
+        .args(["init", "--record", record.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&p.repo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success(), "the init was refused");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Permission denied") || err.contains("Read-only"),
+        "looked for the I/O error; got {err}"
+    );
+    assert!(
+        !p.tmp.path().join("records").exists(),
+        "the record directory this init created is gone"
+    );
+    assert!(
+        !p.repo.join(".toulmin").exists(),
+        "no project file in the repository"
+    );
+    let bindings: Vec<_> = std::fs::read_dir(config.join("toulmin").join("projects"))
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert!(bindings.is_empty(), "no binding left behind: {bindings:?}");
+    // The same init then succeeds.
+    p.ok(&["init", "--record", record.to_str().unwrap()]);
+    assert!(record.join("record.json").is_file());
+}
+
+/// A lock file that does not read (a directory at `main/lock`) is a line
+/// of the doctor's report, `lock: unreadable (...)`, not the end of it.
+#[test]
+fn doctor_reports_a_lock_file_that_does_not_read() {
+    let p = Project::initialized();
+    let lock = p.tmp.path().join("record").join("main").join("lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    let out = p.tm().args(["doctor"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("lock: unreadable ("),
+        "looked for the lock line in the report; got {text}"
+    );
+    assert!(
+        text.contains("kernel:") || text.contains("DuckDB"),
+        "the rest of the report is printed: {text}"
+    );
+    let v = p.json(&["doctor"]);
+    assert!(
+        v["lock_holder"]["unreadable"].is_string(),
+        "the JSON report names the unreadable lock: {v}"
+    );
+}
+
 // ---------------------------------------------------------------- status
 
 #[test]
@@ -784,9 +852,29 @@ fn status_reads_in_scans_and_lists_flags() {
         json!(["F3@v2"]),
         "looked for F3@v2 changed outside a run; got {v}"
     );
-    // --flags is flags.list: the same list, no lock, with its filters.
+    // --flags is flags.list: the same list the locked status just printed,
+    // no lock, with its filters (section 9's `status` row).
     let flags = p.json(&["status", "--flags"]);
-    assert!(flags.is_array(), "{flags}");
+    let sorted = |list: &Value| -> Vec<String> {
+        let mut v: Vec<String> = list
+            .as_array()
+            .unwrap_or_else(|| panic!("looked for a flag list; got {list}"))
+            .iter()
+            .map(Value::to_string)
+            .collect();
+        v.sort();
+        v
+    };
+    assert!(
+        !sorted(&flags).is_empty(),
+        "looked for the fixture's open flags from tm status --flags; got {flags}"
+    );
+    assert_eq!(
+        sorted(&flags),
+        sorted(&v["flags"]),
+        "looked for tm status --flags to list what the locked tm status listed; got {flags} against {}",
+        v["flags"]
+    );
     let only = p.json(&["status", "--flags", "--name", "assertion fails"]);
     assert_eq!(only.as_array().unwrap().len(), 1, "{only}");
     assert_eq!(only[0]["subject"], "C2", "{only}");
@@ -1155,6 +1243,167 @@ fn restoring_the_cited_bytes_clears_evidence_moved_and_a_second_edit_raises_it_a
     assert!(
         names.contains(&moved_flag),
         "looked for evidence moved in C1's page after the second edit; got {names:?}"
+    );
+}
+
+/// 5.6's `evidence moved` row, clearing actions "a supersede, or a
+/// retract" (`read/flags.rs`, `evidence_moved`: live claims only): an edit
+/// to `de.tsv` recorded by `tm status` as F1@v2 raises the flag, reason
+/// "newer version exists", on every live claim citing F1@v1 (C1, C2, C3,
+/// C4, C5, C6); `tm claim supersede C1` with a replacement citing F1@v2
+/// clears it on C1 and raises none on the replacement, whose cited
+/// version is the latest; `tm claim retract C3` clears it on C3; the other
+/// citing claims keep it, read from `tm status --flags` and `tm claim
+/// show --json`.
+#[test]
+fn a_supersede_or_a_retract_clears_evidence_moved_on_the_claim() {
+    let p = Project::fixture();
+    let original = std::fs::read_to_string(p.repo.join("de.tsv")).unwrap();
+    std::fs::write(
+        p.repo.join("de.tsv"),
+        original.replace("G10\t-2.40", "G10\t-2.50"),
+    )
+    .unwrap();
+    let v = p.json(&["status"]);
+    assert_eq!(
+        v["scan"]["new_versions"],
+        json!(["F1@v2"]),
+        "looked for the edit versioned as F1@v2; got {v}"
+    );
+    let mut moved = evidence_moved_subjects(&p);
+    moved.sort();
+    assert_eq!(
+        moved,
+        ["C1", "C2", "C3", "C4", "C5", "C6"],
+        "looked for evidence moved on every live claim citing F1@v1; got {moved:?}"
+    );
+    let flags = p.json(&[
+        "status",
+        "--flags",
+        "--name",
+        "evidence moved",
+        "--subject",
+        "C1",
+    ]);
+    assert!(
+        flags[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("newer version exists")),
+        "looked for the one gate A reason on C1; got {flags}"
+    );
+
+    let s = p.json(&[
+        "claim",
+        "supersede",
+        "C1",
+        "--report",
+        "report.md",
+        "--sentence",
+        "G05 has the fifth highest fold change among significant genes",
+        "--cited",
+        "F1@v2",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(s["ref"], "C11", "{s}");
+    assert_eq!(
+        s["verdict"]["evidence"]["outcome"], "holds",
+        "the replacement cites the version on disk; got {s}"
+    );
+    let r = p.json(&["claim", "retract", "C3", "--reason", "withdrawn"]);
+    assert_eq!(r["reason"], "withdrawn", "{r}");
+
+    let mut moved = evidence_moved_subjects(&p);
+    moved.sort();
+    assert_eq!(
+        moved,
+        ["C2", "C4", "C5", "C6"],
+        "looked for evidence moved gone from the superseded C1 and the retracted C3, absent on C11, and kept on the other citing claims; got {moved:?}"
+    );
+    for claim_ref in ["C1", "C3", "C11"] {
+        let names = claim_flag_names(&p, claim_ref);
+        assert!(
+            !names.contains(&"evidence moved".to_owned()),
+            "looked for no evidence moved in tm claim show {claim_ref} --json; got {names:?}"
+        );
+    }
+    let names = claim_flag_names(&p, "C2");
+    assert!(
+        names.contains(&"evidence moved".to_owned()),
+        "looked for evidence moved still on the live C2; got {names:?}"
+    );
+}
+
+/// 5.6's `text drifted` row, clearing action "editing the span back"
+/// (`docs/user/claims.md`, "Claims in the report"): C3's span edited is
+/// `text drifted` at the next `tm status`, with the span named in the
+/// reason; the span edited back to the recorded sentence and the next
+/// `tm status` clear it, and no `claim.revised` was written (C3 keeps its
+/// one revision).
+#[test]
+fn editing_the_span_back_clears_text_drifted_at_the_next_status() {
+    let p = Project::fixture();
+    let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    let edited = report.replace(
+        "[Eight genes are upregulated]",
+        "[Eight genes are up-regulated]",
+    );
+    assert_ne!(edited, report, "the fixture's C3 span was found");
+    std::fs::write(p.repo.join("report.md"), &edited).unwrap();
+    let st = p.json(&["status"]);
+    let drifted: Vec<&Value> = st["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["name"] == "text drifted")
+        .collect();
+    assert_eq!(
+        drifted.len(),
+        1,
+        "looked for one text drifted flag from the locked status; got {}",
+        st["flags"]
+    );
+    assert_eq!(drifted[0]["subject"], "C3", "{:?}", drifted[0]);
+    assert!(
+        drifted[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("the span at T1:") && r.contains("recorded sentence")),
+        "the reason names the span (report handle, line, position) and the recorded sentence; got {:?}",
+        drifted[0]
+    );
+    let flags = p.json(&["status", "--flags", "--name", "text drifted"]);
+    assert_eq!(
+        flags.as_array().unwrap().len(),
+        1,
+        "the same flag from the unlocked list; got {flags}"
+    );
+
+    std::fs::write(p.repo.join("report.md"), &report).unwrap();
+    let st = p.json(&["status"]);
+    assert!(
+        !st["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "text drifted"),
+        "looked for no text drifted once the span is back; got {}",
+        st["flags"]
+    );
+    let flags = p.json(&["status", "--flags", "--name", "text drifted"]);
+    assert_eq!(
+        flags,
+        json!([]),
+        "looked for no text drifted in tm status --flags once the span is back; got {flags}"
+    );
+    let show = p.json(&["claim", "show", "C3"]);
+    assert_eq!(
+        show["revisions"].as_array().unwrap().len(),
+        1,
+        "editing the span back wrote no revision; got {show}"
+    );
+    assert_eq!(
+        show["current"]["sentence"], "Eight genes are upregulated",
+        "the recorded sentence is the original; got {show}"
     );
 }
 
@@ -2066,11 +2315,15 @@ fn a_deleted_unkept_version_is_missing_not_kept_and_a_cells_claim_over_it_is_ref
 /// `tm claim check` records evidence `not_checkable` with the detail
 /// "removable and deleted, not kept", the assertion absent for a
 /// qualitative claim, and after the next scan `tm status` labels the
-/// version `expected-missing`, the label the cell names.
+/// version `expected-missing`, the label the cell names. 5.6's clearing
+/// action for that flag, "the file back on disk, at the next `tm status`"
+/// (owner ruling R2, 2026-12-20): the same bytes put back and scanned
+/// clear it without a new version, and the check holds again.
 #[test]
 fn a_removable_and_deleted_version_is_not_checkable_with_its_7_3_detail() {
     let p = Project::fixture();
     assert_eq!(register_copy(&p, "extra.tsv"), "F6@v1");
+    let bytes = std::fs::read(p.repo.join("extra.tsv")).unwrap();
     let fp = p.json(&["file", "keep", "F6@v1", "--fingerprint-only"]);
     assert_eq!(fp["fingerprint_only"], true, "{fp}");
     let r = p.json(&["file", "removable", "F6"]);
@@ -2125,6 +2378,36 @@ fn a_removable_and_deleted_version_is_not_checkable_with_its_7_3_detail() {
             .as_array()
             .is_some_and(|l| l.iter().any(|f| f["subject"] == "F6@v1")),
         "the cell's label, expected-missing, on the version after the scan; got {labels}"
+    );
+    // The file back on disk: the next scan writes its snapshot, which
+    // clears the flag (5.6), records no version (the bytes are F6@v1's),
+    // and the check is in the first column again.
+    std::fs::write(p.repo.join("extra.tsv"), &bytes).unwrap();
+    let status = p.json(&["status"]);
+    assert_eq!(
+        status["scan"]["new_versions"],
+        json!([]),
+        "looked for no new version from the same bytes put back; got {status}"
+    );
+    assert_eq!(
+        status["scan"]["missing"],
+        json!([]),
+        "looked for nothing missing once the file is back; got {status}"
+    );
+    let labels = p.json(&["status", "--flags", "--name", "expected-missing"]);
+    assert_eq!(
+        labels,
+        json!([]),
+        "looked for no expected-missing once the file is back on disk and scanned; got {labels}"
+    );
+    let c = p.json(&["claim", "check", "C11"]);
+    assert_eq!(
+        (
+            &c["verdict"]["evidence"]["outcome"],
+            &c["verdict"]["evidence"]["detail"]
+        ),
+        (&json!("holds"), &Value::Null),
+        "on disk and matching again, the first column; got {c}"
     );
 }
 
@@ -3091,6 +3374,28 @@ fn file_register_hash_show_list_and_refusals() {
     assert!(v["version"].is_null(), "deferred: no version yet; {v}");
     let shown = p.json(&["file", "show", "F3"]);
     assert!(shown["latest_version"].is_null(), "{shown}");
+    // Section 9's `table.spec` precondition "registered and has a
+    // version": a spec on the deferred file is E6001 naming tm file hash.
+    let (exit, obj) = p.refused(&[
+        "table",
+        "spec",
+        "counts.tsv",
+        "--key",
+        "gene_id",
+        "--types",
+        "gene_id:str,S1:int,S2:int,S3:int,S4:int,S5:int,S6:int",
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E6001")),
+        "looked for E6001 from a spec on a file with no version yet; got {obj}"
+    );
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no version yet") && m.contains("tm file hash")),
+        "looked for the message to name the missing version and tm file hash; got {obj}"
+    );
     let sum = sha256_hex(&p.repo.join("counts.tsv"));
     std::fs::write(p.repo.join("counts.sha256"), format!("{sum}  counts.tsv\n")).unwrap();
     let h = p.json(&["file", "hash", "F3", "--checksums", "counts.sha256"]);
@@ -3137,6 +3442,37 @@ fn file_register_hash_show_list_and_refusals() {
             p.tmp.path().join("odd.txt").to_str().unwrap(),
         ]),
         "E3006"
+    );
+    // A list that is not there is unreadable too (section 9's
+    // `file.register` row, E3006), the message saying it cannot be read,
+    // and the file stays unregistered.
+    let absent = p.tmp.path().join("absent.sha256");
+    let (exit, obj) = p.refused(&[
+        "file",
+        "register",
+        "figure.pdf",
+        "--title",
+        "F",
+        "--description",
+        "F",
+        "--checksums",
+        absent.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E3006")),
+        "looked for E3006 from a checksum list that does not exist; got {obj}"
+    );
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("cannot be read")),
+        "looked for the message to say the list cannot be read; got {obj}"
+    );
+    assert_eq!(
+        p.code(&["file", "show", "figure.pdf"]),
+        "E3007",
+        "the refused registration registered nothing"
     );
     // Refusals: outside the project, an empty title, a registered path, an unknown file.
     assert_eq!(
@@ -3286,7 +3622,26 @@ fn file_rows_lineage_keep_removable_rename_panels_and_restore() {
     assert_eq!(r["path"], "raw_counts.tsv", "{r}");
     let shown = p.json(&["file", "show", "F3"]);
     assert_eq!(shown["versions"].as_array().unwrap().len(), 1, "{shown}");
-    assert_eq!(p.code(&["file", "rename", "F1", "raw_counts.tsv"]), "E3201");
+    // A rename onto a path another file holds is E3201 (section 9's
+    // `file.rename` row), the message naming the registered path, and F1
+    // keeps its own path.
+    let (exit, obj) = p.refused(&["file", "rename", "F1", "raw_counts.tsv"]);
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E3201")),
+        "looked for E3201 from a rename onto F3's path; got {obj}"
+    );
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("raw_counts.tsv is already registered")),
+        "looked for the message to say raw_counts.tsv is already registered; got {obj}"
+    );
+    let shown = p.json(&["file", "show", "F1"]);
+    assert_eq!(
+        shown["path"], "de.tsv",
+        "the refused rename left F1 at its path; got {shown}"
+    );
     // A keep over keep.budget_mib is refused (E3202): a 2 MiB file against a 1 MiB budget.
     std::fs::write(p.repo.join("big.bin"), vec![7u8; 2 * 1024 * 1024]).unwrap();
     let big = p.json(&[
@@ -3740,6 +4095,127 @@ fn claim_add_gives_the_fixture_its_ten_verdicts() {
     assert!(
         text.contains("step 3: take -> 5 rows"),
         "the per-step row counts; {text}"
+    );
+}
+
+/// 7.3's page and panel rows, first column, "fails otherwise", and the
+/// `E6003` sentence under the table (`docs/user/claims.md`, "Citations"):
+/// a page beyond the pinned version's page count (`figure.pdf` has two)
+/// and a panel not registered on the pinned image version are accepted by
+/// `tm claim add` and recorded with evidence `fails`, the detail naming
+/// the citation by its position from 0, with `promoted, not reviewed` as
+/// the claim's only flag; `tm claim check` records the same; a cells
+/// citation whose key is absent is refused at add time with `E6003` and
+/// records no claim.
+#[test]
+fn a_page_beyond_the_count_or_a_panel_not_registered_is_evidence_fails_and_an_absent_key_is_e6003()
+{
+    let p = Project::fixture();
+    let page = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "The ninth page of the figure shows the treated samples",
+        "--cited",
+        "F4@v1#page=9",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(page["ref"], "C11", "{page}");
+    assert_eq!(
+        (
+            &page["verdict"]["evidence"]["outcome"],
+            &page["verdict"]["evidence"]["detail"]
+        ),
+        (
+            &json!("fails"),
+            &json!("0 F4@v1: page beyond the page count")
+        ),
+        "7.3's page row, first column: page 9 of a two-page PDF fails with the documented detail; got {page}"
+    );
+    assert!(
+        page["verdict"]["assertion"].is_null(),
+        "a qualitative claim has no assertion check; got {page}"
+    );
+    let panel = p.json(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "Panel Z shows the treated samples",
+        "--cited",
+        "F5@v1#panel=Z",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(panel["ref"], "C12", "{panel}");
+    assert_eq!(
+        (
+            &panel["verdict"]["evidence"]["outcome"],
+            &panel["verdict"]["evidence"]["detail"]
+        ),
+        (&json!("fails"), &json!("0 F5@v1: panel not registered")),
+        "7.3's panel row, first column: a label not among F5@v1's panels fails with the documented detail; got {panel}"
+    );
+    for claim_ref in ["C11", "C12"] {
+        let flags = claim_flag_names(&p, claim_ref);
+        assert_eq!(
+            flags,
+            vec!["promoted, not reviewed".to_owned()],
+            "a failing evidence check raises no flag of its own on {claim_ref}; got {flags:?}"
+        );
+        let c = p.json(&["claim", "check", claim_ref]);
+        assert_eq!(
+            c["verdict"]["evidence"]["outcome"], "fails",
+            "{claim_ref}: the re-check records the same outcome; got {c}"
+        );
+    }
+    let names = p.json(&["status", "--flags"]);
+    let on_new: Vec<&Value> = names
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["subject"] == "C11" || f["subject"] == "C12")
+        .filter(|f| f["name"] != "promoted, not reviewed")
+        .collect();
+    assert_eq!(
+        on_new,
+        Vec::<&Value>::new(),
+        "tm status --flags lists nothing else on the two claims"
+    );
+    // A cells citation whose key is absent is the typo 7.3 names: E6003
+    // at add, the message naming the version and the key, no claim added.
+    let (exit, obj) = p.refused(&[
+        "claim",
+        "add",
+        "--report",
+        "report.md",
+        "--sentence",
+        "G99 is not in the table",
+        "--cited",
+        "F1@v1#gene_id=G99",
+        "--kind",
+        "qualitative",
+    ]);
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E6003")),
+        "looked for E6003 from a key absent at add time; got {obj}"
+    );
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("F1@v1 has no row with key") && m.contains("G99")),
+        "looked for the message to name the version and the key; got {obj}"
+    );
+    let list = p.json(&["claim", "list"]);
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        12,
+        "the refused add recorded no claim; got {list}"
     );
 }
 
@@ -4239,9 +4715,46 @@ fn claim_add_refusals_name_their_codes() {
     );
 }
 
+/// The claim lifecycle verbs of section 9 (CUJ 5a to 5c; `docs/user/
+/// claims.md`): a re-check, a review clearing `promoted, not reviewed`,
+/// drift and `tm claim update-text`, a retract and a supersede with their
+/// labels, and the refusals each verb names, `E6201` for a ref no claim
+/// has, `E6202` for a claim that is final, `E6301` for a ref with no
+/// span. 5.6's span flags, `points at a retracted claim` and `points at a
+/// superseded claim`, are raised by the retract and the supersede and
+/// cleared by editing the span, read from `tm status --flags`.
 #[test]
 fn claim_check_review_update_text_retract_and_supersede() {
     let p = Project::fixture();
+    // A ref no claim has: E6201 from every verb that takes one.
+    assert_eq!(p.code(&["claim", "check", "C99"]), "E6201");
+    assert_eq!(
+        p.code(&["claim", "review", "C99", "--outcome", "confirmed"]),
+        "E6201"
+    );
+    assert_eq!(p.code(&["claim", "update-text", "C99"]), "E6201");
+    assert_eq!(
+        p.code(&[
+            "claim",
+            "supersede",
+            "C99",
+            "--report",
+            "report.md",
+            "--sentence",
+            "s",
+            "--cited",
+            "F1@v1",
+            "--kind",
+            "qualitative",
+        ]),
+        "E6201"
+    );
+    let list = p.json(&["claim", "list"]);
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        10,
+        "the refused verbs added nothing; got {list}"
+    );
     // Re-check records a second verdict.
     let c = p.json(&["claim", "check", "C1"]);
     assert_eq!(c["verdict"]["assertion"]["outcome"], "holds", "{c}");
@@ -4327,6 +4840,35 @@ fn claim_check_review_update_text_retract_and_supersede() {
         1,
         "C2's span is flagged; {spans}"
     );
+    assert_eq!(spans[0]["subject_kind"], "span", "{spans}");
+    assert!(
+        spans[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("C2 is retracted") && r.contains("wrong contrast")),
+        "the reason names the ref and the retract's reason; got {spans}"
+    );
+    // 5.6's clearing action, "edit the span": the markup taken off C2's
+    // sentence leaves no span pointing at it, and the next tm status lists
+    // no such flag.
+    let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    let c2_span = "[G10 is downregulated 2.5-fold (log2) among the genes with padj below 0.01]{.claim ref=C2}";
+    assert!(report.contains(c2_span), "the fixture's C2 span");
+    std::fs::write(
+        p.repo.join("report.md"),
+        report.replace(
+            c2_span,
+            "G10 is downregulated 2.5-fold (log2) among the genes with padj below 0.01",
+        ),
+    )
+    .unwrap();
+    let st = p.json(&["status"]);
+    assert_eq!(st["spans"], 9, "one span fewer after the edit; got {st}");
+    let spans = p.json(&["status", "--flags", "--name", "points at a retracted claim"]);
+    assert_eq!(
+        spans,
+        json!([]),
+        "looked for no points-at-a-retracted-claim flag once the span is edited; got {spans}"
+    );
     // Supersede (CUJ 5c): a new ref pointing back; the old one is labeled.
     let mut args = vec!["claim".to_owned(), "supersede".to_owned(), "C6".to_owned()];
     let mut add = p.claim_args(6);
@@ -4346,6 +4888,60 @@ fn claim_check_review_update_text_retract_and_supersede() {
     let new = p.json(&["claim", "show", "C11"]);
     assert_eq!(new["supersedes"], "C6", "{new}");
     assert_eq!(p.code(&refs), "E6202", "C6 is already superseded");
+    assert_eq!(
+        p.code(&["claim", "update-text", "C6"]),
+        "E6202",
+        "a superseded claim's text is not updated"
+    );
+    // C6's span points at a superseded claim; edited to carry the
+    // replacement's ref and sentence, the flag is gone and no drift is
+    // raised on C11 (5.6, "edit the span").
+    let spans = p.json(&[
+        "status",
+        "--flags",
+        "--name",
+        "points at a superseded claim",
+    ]);
+    assert_eq!(
+        spans.as_array().unwrap().len(),
+        1,
+        "C6's span is flagged; {spans}"
+    );
+    assert!(
+        spans[0]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("C6 is superseded") && r.contains("C11")),
+        "the reason names the ref and its replacement; got {spans}"
+    );
+    let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
+    let c6_span = "[Three genes pass padj below 0.01]{.claim ref=C6}";
+    assert!(report.contains(c6_span), "the fixture's C6 span");
+    std::fs::write(
+        p.repo.join("report.md"),
+        report.replace(
+            c6_span,
+            "[Exactly three genes pass padj below 0.01]{.claim ref=C11}",
+        ),
+    )
+    .unwrap();
+    p.ok(&["status"]);
+    let spans = p.json(&[
+        "status",
+        "--flags",
+        "--name",
+        "points at a superseded claim",
+    ]);
+    assert_eq!(
+        spans,
+        json!([]),
+        "looked for no points-at-a-superseded-claim flag once the span carries C11; got {spans}"
+    );
+    let drifted = p.json(&["status", "--flags", "--name", "text drifted"]);
+    assert_eq!(
+        drifted,
+        json!([]),
+        "the span's text is C11's sentence, so nothing drifted; got {drifted}"
+    );
     // A span whose ref has no span in the report: E6301.
     let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
     std::fs::write(
@@ -4484,6 +5080,29 @@ fn apply_commits_a_review_from_an_action_file_after_confirmation() {
     assert_eq!(
         p.code(&["apply", out.join("not-json.json").to_str().unwrap()]),
         "E1003"
+    );
+    // An item naming a ref no claim has is E6201 at the plan (section 9's
+    // `apply` row), the message naming the item, and nothing is applied.
+    let mut unknown = actions.clone();
+    unknown["items"][0]["ref"] = json!("C99");
+    std::fs::write(out.join("unknown.json"), unknown.to_string()).unwrap();
+    let (exit, obj) = p.refused(&["apply", out.join("unknown.json").to_str().unwrap()]);
+    assert_eq!(
+        (exit, obj["code"].as_str()),
+        (1, Some("E6201")),
+        "looked for E6201 from an item naming C99; got {obj}"
+    );
+    assert!(
+        obj["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("item 0") && m.contains("no claim C99")),
+        "looked for the message to name the item and the ref; got {obj}"
+    );
+    let show = p.json(&["claim", "show", "C1"]);
+    assert_eq!(
+        show["reviews"].as_array().unwrap().len(),
+        1,
+        "the refused file applied no second review; got {show}"
     );
     // Revise C1's text, then the exported revision is stale: E8101.
     let report = std::fs::read_to_string(p.repo.join("report.md")).unwrap();
@@ -6030,6 +6649,66 @@ fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
         Path::new(v["json_path"].as_str().unwrap()).is_file(),
         "the report was written before the exit; {}",
         v["json_path"]
+    );
+}
+
+/// 11.12's exit 4 for the other integrity code (item 83; `main.rs`'s
+/// mapping): a `HEAD` whose `batch` contradicts the last batch on the
+/// chain is item 41's `head_field_mismatch`, a fork (`E2102`), which
+/// `tm audit` reports before any lock with exit 4, the finding and its
+/// code in the JSON report, no `audit.completed`, and `HEAD` left as the
+/// tamper wrote it.
+#[test]
+fn exit_code_4_when_the_audit_finds_a_head_whose_fields_contradict_the_chain() {
+    let p = Project::fixture();
+    let head_path = p.tmp.path().join("record/main/HEAD");
+    let mut head: Value =
+        serde_json::from_str(&std::fs::read_to_string(&head_path).unwrap()).unwrap();
+    let batch = head["batch"].as_u64().unwrap();
+    assert!(batch > 0, "the fixture wrote batches; got HEAD {head}");
+    head["batch"] = json!(batch + 1);
+    let tampered = head.to_string();
+    std::fs::write(&head_path, &tampered).unwrap();
+    let out = p.tm().args(["audit", "--json"]).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "a fork found is exit 4; stdout {} stderr {}",
+        excerpt(&String::from_utf8_lossy(&out.stdout)),
+        excerpt(&String::from_utf8_lossy(&out.stderr))
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["integrity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "head_field_mismatch"),
+        "looked for head_field_mismatch among the findings; got {}",
+        v["integrity"]
+    );
+    assert!(
+        v["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "E2102"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains(&format!("HEAD.batch {}", batch + 1)))),
+        "looked for an E2102 error naming HEAD.batch {}; got {}",
+        batch + 1,
+        v["errors"]
+    );
+    assert!(
+        v["event"].is_null(),
+        "no audit.completed on a forked record (item 80); got {}",
+        v["event"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&head_path).unwrap(),
+        tampered,
+        "the audit took no lock and left HEAD as the tamper wrote it"
     );
 }
 
