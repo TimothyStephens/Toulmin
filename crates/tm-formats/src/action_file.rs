@@ -353,6 +353,45 @@ mod tests {
         }
     }
 
+    // The limits are not in 11.15 and the Python reference does not hold
+    // them, so they are pinned here and not in conformance/formats (see
+    // docs/decisions.md, "2026-12-31 the action-file limits leave the
+    // conformance suite").
+    #[test]
+    fn the_limits_are_e8103_at_their_member_and_the_bounds_are_accepted() {
+        let review = |note: Option<&str>| {
+            let mut m =
+                json!({"op": "claim.review", "ref": "C3", "revision": ID, "outcome": "confirmed"});
+            if let Some(n) = note {
+                m["note"] = json!(n);
+            }
+            m
+        };
+        let at_cap = file(Value::Array(vec![review(None); MAX_ITEMS]));
+        assert_eq!(
+            ActionFile::from_json(&at_cap).unwrap().items.len(),
+            MAX_ITEMS
+        );
+        let over = file(Value::Array(vec![review(None); MAX_ITEMS + 1]));
+        assert_eq!(field_of(&over), (Code::E8103, "/items".to_owned()));
+
+        let longest = "\u{e9}".repeat(MAX_NOTE_CHARS);
+        let f = ActionFile::from_json(&file(json!([review(Some(&longest))]))).unwrap();
+        assert!(matches!(
+            &f.items[0],
+            Item::ClaimReview { note: Some(n), .. } if n.chars().count() == MAX_NOTE_CHARS
+        ));
+        let longer = "\u{e9}".repeat(MAX_NOTE_CHARS + 1);
+        assert_eq!(
+            field_of(&file(json!([review(Some(&longer))]))),
+            (Code::E8103, "/items/0/note".to_owned())
+        );
+
+        let mut v = file(json!([review(None)]));
+        v["exported_at"] = json!("2026-12-26T00:00:00Z\u{1b}[3A\u{1b}[J");
+        assert_eq!(field_of(&v), (Code::E8103, "/exported_at".to_owned()));
+    }
+
     #[test]
     fn bytes_that_are_not_i_json_keep_the_formats_codes() {
         let e = ActionFile::from_bytes(b"{\"actions\": 1,").unwrap_err();

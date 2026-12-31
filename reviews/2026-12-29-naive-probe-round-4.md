@@ -105,6 +105,17 @@ a pre-existing record directory on an `E2001` refusal, caught by
 `init_record_on_a_directory_holding_a_record_or_not_empty_is_e2001_and_writes_nothing`,
 and is now confined to a record this init created.
 
+CI over 1a44d4f failed in the "conformance suites" and "Python formats
+and checker cross-checks" jobs, both on `reference/formats/test_formats.py`:
+the three `conformance/formats/action_file/` cases round 2 added for the
+item, note and `exported_at` limits expect `E8103`, and the Python
+reference, which implements 11.15 as written, accepts all three. The
+chain of every round ran the Rust conformance test and `validate.py` but
+not `test_formats.py` or the `refcheck.py` loop, so the gap was not seen
+here. Fixed on 2026-12-31 by moving the three cases into a `tm-formats`
+unit test (docs/decisions.md, "2026-12-31 the action-file limits leave the
+conformance suite"); the chain script now runs the Python steps CI runs.
+
 Not run here, as on every sandbox run: the two `tm-record` lock tests that
 need `TM_NFS_DIR` (the CI NFS loopback mount) and the `tm-cli` error-code
 diff that CI runs afterwards with `-- --ignored`; both are `#[ignore]`d by
