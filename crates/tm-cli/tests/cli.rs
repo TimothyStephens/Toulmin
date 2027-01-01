@@ -6600,12 +6600,14 @@ fn a_writing_command_that_finds_the_lock_held_waits_and_says_who_holds_it() {
 #[test]
 fn exit_code_4_when_the_audit_finds_an_integrity_failure() {
     let p = Project::fixture();
-    // The year in the first event line (project.created, never re-read
-    // once folded) changes: its ID no longer matches.
+    // A digit of the first event line (project.created, never re-read
+    // once folded) changes: the first digit of its `at` year, whatever the
+    // calendar says, so its ID no longer matches.
     let seg = p.tmp.path().join("record/main/seg-000001.jsonl");
     let text = std::fs::read_to_string(&seg).unwrap();
-    let changed = text.replacen("\"at\":\"2026-", "\"at\":\"2027-", 1);
-    assert_ne!(changed, text, "the first event's year was found");
+    let at = text.find("\"at\":\"").expect("the first event's at") + "\"at\":\"".len();
+    let digit = if &text[at..=at] == "2" { "3" } else { "2" };
+    let changed = format!("{}{digit}{}", &text[..at], &text[at + 1..]);
     std::fs::write(&seg, changed).unwrap();
     let out = p.tm().args(["audit", "--json"]).output().unwrap();
     assert_eq!(

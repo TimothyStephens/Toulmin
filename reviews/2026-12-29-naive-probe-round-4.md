@@ -116,6 +116,17 @@ here. Fixed on 2026-12-31 by moving the three cases into a `tm-formats`
 unit test (docs/decisions.md, "2026-12-31 the action-file limits leave the
 conformance suite"); the chain script now runs the Python steps CI runs.
 
+CI's "cargo test --workspace" and "every gate A error code is produced"
+jobs failed on the year change: `exit_code_4_when_the_audit_finds_an_integrity_failure`
+(tm-cli, from 2026-12-03) found the first event's year by the literal
+`2026-` and, on 2027-01-01, found nothing. The error-code diff itself was
+not reached; reproduced in the sandbox on 2027-01-01 with `cargo test
+--workspace --locked --no-fail-fast` under `TM_ERROR_LOG` (the one failure)
+and the ignored diff run afterwards over the same log (passed: every gate
+A code was produced, the exemption list being empty). Fixed by changing
+the first digit of the event's `at` year whatever it is, so the test no
+longer depends on the calendar.
+
 Not run here, as on every sandbox run: the two `tm-record` lock tests that
 need `TM_NFS_DIR` (the CI NFS loopback mount) and the `tm-cli` error-code
 diff that CI runs afterwards with `-- --ignored`; both are `#[ignore]`d by
