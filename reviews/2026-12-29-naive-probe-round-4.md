@@ -127,6 +127,14 @@ A code was produced, the exemption list being empty). Fixed by changing
 the first digit of the event's `at` year whatever it is, so the test no
 longer depends on the calendar.
 
+CI's "cargo deny and cargo audit" job failed on 2027-01-01 on
+RUSTSEC-2026-0756, published 2026-12-31: ammonia 4.2.7, the view's HTML
+sanitizer, panics on deeply nested CSS in a `style` attribute; patched in
+4.2.9. The pin in the root Cargo.toml and the lock move to 4.2.9; no other
+lock entry changes, and the fuzz workspace's pins are untouched. Checked
+here with `cargo audit` on both lock files, `cargo deny check` (0.21 here,
+0.22.2 in CI), `check-fuzz-pins.py`, tm-core's clippy and its view tests.
+
 Not run here, as on every sandbox run: the two `tm-record` lock tests that
 need `TM_NFS_DIR` (the CI NFS loopback mount) and the `tm-cli` error-code
 diff that CI runs afterwards with `-- --ignored`; both are `#[ignore]`d by
