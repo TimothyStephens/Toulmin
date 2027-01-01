@@ -21,14 +21,15 @@ use crate::{Core, Result};
 
 /// One initialized project.
 pub(crate) struct Fixture {
-    /// Holds the directories; dropped last.
-    pub tmp: tempfile::TempDir,
-    /// The repository root (`<tmp>/repo`, with `.git`).
-    pub repo: PathBuf,
-    /// The open project after `tm init`.
+    /// The open project after `tm init`; declared first so it is dropped
+    /// before the directory it lives in (fields drop in declaration order).
     pub core: Core,
     /// The owner's capability.
     pub cap: OwnerCap,
+    /// The repository root (`<tmp>/repo`, with `.git`).
+    pub repo: PathBuf,
+    /// Holds the directories; dropped last.
+    pub tmp: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -49,10 +50,10 @@ impl Fixture {
         )
         .expect("tm init");
         Fixture {
-            tmp,
-            repo,
             core,
             cap,
+            repo,
+            tmp,
         }
     }
 

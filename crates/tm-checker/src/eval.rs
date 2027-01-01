@@ -412,7 +412,11 @@ fn binary(
                 Error::at(
                     Code::E6004,
                     at,
-                    format!("{:?} does not compare with {:?}", a.tag(), b.tag()),
+                    format!(
+                        "{} does not compare with {}",
+                        a.tag().as_str(),
+                        b.tag().as_str()
+                    ),
                 )
             })?;
             Ok(TypedValue::Bool(match op {
@@ -436,7 +440,7 @@ fn binary(
 }
 
 fn type_error(at: &str, what: &str, v: &TypedValue) -> Error {
-    Error::at(Code::E6004, at, format!("{what} on {:?}", v.tag()))
+    Error::at(Code::E6004, at, format!("{what} on {}", v.tag().as_str()))
 }
 
 /// `+`, `-`, `*`, `/` on two present numbers (11.18.2 Types, Precision,
@@ -461,7 +465,11 @@ pub fn arith(op: BinOp, a: &TypedValue, b: &TypedValue, at: &str) -> Result<Type
         return Err(Error::at(
             Code::E6004,
             at,
-            format!("arithmetic on {:?} and {:?}", a.tag(), b.tag()),
+            format!(
+                "arithmetic on {} and {}",
+                a.tag().as_str(),
+                b.tag().as_str()
+            ),
         ));
     };
     let r = match op {

@@ -148,3 +148,33 @@ fn a_failing_read_in_inside_lock_records_the_torn_tail() {
     assert!(!fx.core.project.record.main_dir().join("lock").exists());
     lock_failed_after_a_torn_tail(&mut fx, &e);
 }
+
+/// Two commits under one lock write the lock's queued event once: the
+/// second batch carries the command's events only.
+#[test]
+fn a_second_commit_under_the_same_lock_does_not_repeat_the_queued_events() {
+    use tm_formats::events::{EventType, KnownEvent};
+
+    let mut fx = Fixture::init();
+    fx.tear_tail(b"{\"torn\":true}\n");
+    let setting = |n: u64| {
+        KnownEvent::new(
+            EventType::SettingsChanged,
+            &serde_json::json!({"key": "view.rows_per_page", "value": {"t": "int", "v": n.to_string()}, "previous": null}),
+        )
+        .unwrap()
+    };
+    let mut locked = fx.core.lock(&fx.cap).unwrap();
+    let first = locked
+        .commit(&crate::ops::owner(&fx.cap), &[setting(3)])
+        .unwrap();
+    assert_eq!(first.queued, 1, "the torn tail's record goes first");
+    let second = locked
+        .commit(&crate::ops::owner(&fx.cap), &[setting(4)])
+        .unwrap();
+    assert_eq!(second.queued, 0, "{second:?}");
+    assert_eq!(second.ids.len(), 1);
+    locked.release().unwrap();
+    assert_eq!(fx.count_events("chain.torn_tail_truncated"), 1);
+    assert_eq!(fx.count_events("settings.changed"), 2);
+}

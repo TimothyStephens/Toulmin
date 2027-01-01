@@ -32,6 +32,14 @@ if [ ! -d docs/spec ]; then
 fi
 
 status=0
+# Item 93's four files, by name: a deleted one fails instead of leaving the
+# loop below one file shorter.
+for name in formats record checker claims; do
+  if [ ! -f "docs/spec/$name.md" ]; then
+    echo "FAIL: docs/spec/$name.md is absent; item 93 lists it" >&2
+    status=1
+  fi
+done
 for spec in docs/spec/*.md; do
   if ! python3 -I - "$design" "$spec" <<'PY'; then status=1; fi
 import re, sys, difflib

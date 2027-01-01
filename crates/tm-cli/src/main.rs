@@ -92,7 +92,7 @@ fn since(s: &str) -> Result<Since, String> {
 
 /// Toulmin links every claim in a report to the exact evidence behind it.
 #[derive(Parser)]
-#[command(name = "tm", version, about, long_about = None)]
+#[command(name = "tm", version, long_about = None)]
 struct Cli {
     /// Print the result as JSON. For a read verb this is the query's
     /// result, the same JSON a static page's tm-data entry holds for the
@@ -138,7 +138,7 @@ enum Command {
     #[command(subcommand)]
     Settings(SettingsCmd),
     /// The second process of the rename-visibility probe (item 30a), run
-    /// by `tm init` and `tm doctor` with this binary as the child
+    /// by tm init and tm doctor with this binary as the child
     #[command(hide = true, name = "probe-child")]
     ProbeChild,
 }
@@ -156,17 +156,18 @@ pub struct InitArgs {
 #[derive(Args)]
 pub struct StatusArgs {
     /// Ignore the stat cache's snapshots: every registered input is looked
-    /// at as if new
+    /// at as if new (one above the inline threshold is left unconfirmed
+    /// unless --hash is given too)
     #[arg(long)]
     pub refresh: bool,
     /// Hash stat-changed files above the inline threshold too
     #[arg(long)]
     pub hash: bool,
     /// List the open flags and labels (flags.list), a read that takes no
-    /// lock and reads nothing in
+    /// lock and reads nothing in; its span flags are the last scan's
     #[arg(long, conflicts_with_all = ["refresh", "hash"])]
     pub flags: bool,
-    /// With --flags: only this 5.6 name
+    /// With --flags: only the flags and labels of this name
     #[arg(long, requires = "flags")]
     pub name: Option<String>,
     /// With --flags: only this subject (a ref, a handle, a span)
@@ -192,16 +193,19 @@ pub enum FileCmd {
     Register {
         /// The path inside the repository
         path: PathBuf,
+        /// A short title for the file
         #[arg(long)]
         title: String,
+        /// What the file is, in a sentence
         #[arg(long)]
         description: String,
+        /// Where the file came from (free text, recorded with the identity)
         #[arg(long)]
         source: Option<String>,
-        /// A provider checksum list (GNU or BSD form) compared once
-        #[arg(long)]
+        /// A provider checksum list (GNU or BSD form) compared once (not with --defer-hash: the comparison needs the hash)
+        #[arg(long, conflicts_with = "defer_hash")]
         checksums: Option<PathBuf>,
-        /// Register the identity without hashing (`tm file hash` later)
+        /// Register the identity without hashing (hash it later with tm file hash)
         #[arg(long)]
         defer_hash: bool,
     },
@@ -209,8 +213,10 @@ pub enum FileCmd {
     Hash {
         /// F<n> or path
         handle: String,
+        /// Hash a file already hashed, recording a new version when its bytes changed
         #[arg(long)]
         again: bool,
+        /// A provider checksum list (GNU or BSD form) compared with the hash
         #[arg(long)]
         checksums: Option<PathBuf>,
     },
@@ -243,7 +249,7 @@ pub enum FileCmd {
         #[arg(long)]
         text: Option<String>,
     },
-    /// Rows of a table version (files.rows): a version handle for a row
+    /// Rows of a table version: a version handle for a row
     /// range, or F<n>@v<m>#<column>=<value> for rows by key
     Rows {
         #[arg(required = true, num_args = 1..)]
@@ -271,7 +277,7 @@ pub enum FileCmd {
         /// F<n>@v<m>, or F<n> for its latest version
         handle: String,
         /// Keep only the fingerprint (the claims citing it are labeled
-        /// `evidence not kept`)
+        /// "evidence not kept")
         #[arg(long)]
         fingerprint_only: bool,
     },
@@ -297,6 +303,7 @@ pub enum FileCmd {
     Panels {
         /// F<n>@v<m>, or F<n> for its latest version
         handle: String,
+        /// The panel names, in order (A B ...)
         #[arg(required = true, num_args = 1..)]
         names: Vec<String>,
     },
@@ -348,8 +355,8 @@ pub enum TableCmd {
         #[arg(long, value_enum)]
         format: Option<FormatArg>,
     },
-    /// Rows of a table (files.rows), or every step's output of a steps
-    /// file over its own tables (checker.preview_steps with --steps)
+    /// Rows of a table, or every step's output of a steps
+    /// file over its own tables (with --steps)
     Preview {
         /// A version handle for a row range, or F<n>@v<m>#<column>=<value>
         /// for rows by key
@@ -364,12 +371,12 @@ pub enum TableCmd {
         /// Columns to return, comma-separated
         #[arg(long, value_delimiter = ',', conflicts_with = "steps")]
         columns: Option<Vec<String>>,
-        /// A steps file (11.8); its `tables` name the versions read
+        /// A steps file (docs/user/claims.md); its "tables" member names the versions read
         #[arg(long)]
         steps: Option<PathBuf>,
     },
     /// Validate a steps file and describe each step in plain language
-    /// (checker.describe_steps); no table is read
+    ///; no table is read
     Describe {
         #[arg(long)]
         steps: PathBuf,
@@ -406,10 +413,10 @@ pub struct ClaimAddArgs {
     /// F<n>@v<m>#panel=<name>
     #[arg(long, required = true, action = clap::ArgAction::Append)]
     pub cited: Vec<String>,
-    /// The steps file (11.8)
+    /// The steps file (docs/user/claims.md)
     #[arg(long)]
     pub steps: Option<PathBuf>,
-    /// The assertion file (11.9)
+    /// The assertion file (docs/user/claims.md)
     #[arg(long = "assert", value_name = "FILE")]
     pub assert_file: Option<PathBuf>,
     #[arg(long, value_enum)]
@@ -423,7 +430,7 @@ pub struct ClaimAddArgs {
 pub enum ClaimCmd {
     /// Add an owner claim: allocate C<n>, run both checks, record the verdict
     Add(ClaimAddArgs),
-    /// The full claim: revisions, verdicts, reviews, flags, spans (claims.show)
+    /// The full claim: revisions, verdicts, reviews, flags, spans
     Show {
         #[arg(value_parser = claim_ref)]
         r#ref: ClaimRef,
@@ -435,7 +442,8 @@ pub enum ClaimCmd {
     List {
         #[arg(long)]
         ref_prefix: Option<String>,
-        /// added, reviewed, retracted, superseded
+        /// added (no review yet), reviewed (at least one review),
+        /// retracted, superseded
         #[arg(long, value_parser = claim_state)]
         state: Option<State>,
         /// quantitative, qualitative, mixed
@@ -485,6 +493,7 @@ pub enum ClaimCmd {
         r#ref: ClaimRef,
         #[arg(long, value_enum)]
         outcome: OutcomeArg,
+        /// A note recorded with the review
         #[arg(long)]
         note: Option<String>,
     },
@@ -497,6 +506,7 @@ pub enum ClaimCmd {
     Retract {
         #[arg(value_parser = claim_ref)]
         r#ref: ClaimRef,
+        /// Why the claim is withdrawn (recorded with it)
         #[arg(long)]
         reason: String,
     },
@@ -560,7 +570,7 @@ pub struct AuditArgs {
 
 #[derive(Subcommand)]
 pub enum AuditSub {
-    /// The last completed audit's summary (audit.last); a stopped audit
+    /// The last completed audit's summary; a stopped audit
     /// records no event and is not shown, its report being on disk only
     Last,
 }
@@ -580,7 +590,9 @@ pub enum SettingsCmd {
     /// Set a setting; a list-valued key takes repeated values and the
     /// whole list is replaced
     Set {
+        /// The setting's name (tm settings show lists them)
         key: String,
+        /// The new value, or the values of a list-valued setting
         #[arg(required = true, num_args = 1..)]
         values: Vec<String>,
     },
@@ -614,21 +626,43 @@ fn real_main() -> i32 {
     let json = cli.json;
     match dispatch(&cap, cli.command) {
         Ok(Outcome { output, exit }) => {
-            if json {
-                println!("{}", output.json);
-            } else if !output.text.is_empty() {
-                println!("{}", output.text);
+            let line = if json {
+                Some(output.json.to_string())
+            } else if output.text.is_empty() {
+                None
+            } else {
+                Some(output.text)
+            };
+            match line.map_or(Ok(()), |l| print_line(&l)) {
+                Ok(()) => exit,
+                // `tm ... | head`: the reader went away; the command itself
+                // did its work, so its own exit code stands and nothing is
+                // reported (a `println!` would panic here).
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => exit,
+                Err(e) => {
+                    eprintln!("tm: standard output: {e}");
+                    1
+                }
             }
-            exit
         }
         Err(e) => {
             eprintln!("tm: {e}");
             if json && let Some(f) = e.as_format() {
-                println!("{}", f.to_json());
+                let _ = print_line(&f.to_json().to_string());
             }
             exit_code(e.catalog_code())
         }
     }
+}
+
+/// One line to standard output, as an error rather than a panic when the
+/// output cannot be written.
+fn print_line(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 /// Item 83's exit code for a refusal: 3 when the lock was not acquired

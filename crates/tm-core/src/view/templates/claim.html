@@ -1,6 +1,6 @@
 {#- 11.20 `claims/<ref>.html`: sentence, kind, qualifiers; the steps from step 0, each collapsible; highlighting on the final step; assertion and verdict with version block; flags; reviews; other claims citing these rows; analysis tree; review tick boxes. -#}
 <h1>Claim {{ claim_ref }}</h1>
-<p class="sentence">{{ sentence_html|safe }}</p>
+<div class="sentence">{{ sentence_html|safe }}</div>
 <table>
 <tr><th>Kind</th><td>{{ kind }}</td></tr>
 <tr><th>State</th><td>{{ state }}</td></tr>
@@ -75,7 +75,7 @@
 <label><input type="radio" name="outcome" value="confirmed"> confirm</label>
 <label><input type="radio" name="outcome" value="disputed"> dispute</label>
 <label><input type="radio" name="outcome" value="question"> question</label>
-<br><label>Note <input type="text" name="note" maxlength="2000"></label>
+<br><label>Note <input type="text" name="note"></label>
 <p><button type="button" id="tm-download">Download actions.json (<span id="tm-count">0</span> items)</button> <button type="button" id="tm-clear">Clear every tick</button></p>
 <p class="muted">Then run <code>tm apply actions.json</code>.</p>
 </fieldset>

@@ -250,7 +250,7 @@ fn comparable_expected(v: &TypedValue, at: &str) -> Result<(), Error> {
         return Err(Error::at(
             Code::E6004,
             at,
-            format!("`expected` cannot be {:?}", v.tag()),
+            format!("`expected` cannot be {}", v.tag().as_str()),
         ));
     }
     Ok(())
@@ -289,25 +289,35 @@ fn is_numeric(t: Tag) -> bool {
     matches!(t, Tag::Int | Tag::Dec)
 }
 
-/// Static checks of operator and tolerance against the expected value's
-/// type (11.18.3).
-fn check_static(op: Cmp, exp: &Expected, tol: Option<&Tol>) -> Result<(), Error> {
-    let t = match exp {
+fn expected_tag(exp: &Expected) -> Tag {
+    match exp {
         Expected::One(v) | Expected::Range(v, _) => v.tag(),
-    };
-    // `/op` before `/tol` when both fail (11.9, ruling D6 of 2026-11-20).
+    }
+}
+
+/// The operator against the expected value's type (11.18.3). Run before
+/// `tol` is read at all: `/op` is reported before any `/tol` fault (11.9,
+/// ruling D6 of 2026-11-20).
+fn check_op(op: Cmp, exp: &Expected) -> Result<(), Error> {
+    let t = expected_tag(exp);
     if matches!(t, Tag::Str | Tag::Bool) && !matches!(op, Cmp::Eq | Cmp::Ne) {
         return Err(Error::at(
             Code::E6004,
             "/op",
-            format!("{t:?} values take only eq and ne"),
+            format!("{} values take only eq and ne", t.as_str()),
         ));
     }
+    Ok(())
+}
+
+/// The tolerance against the expected value's type (11.18.3).
+fn check_tol(exp: &Expected, tol: Option<&Tol>) -> Result<(), Error> {
+    let t = expected_tag(exp);
     if !is_numeric(t) && tol.is_some() {
         return Err(Error::at(
             Code::E6004,
             "/tol",
-            format!("`tol` does not apply to {t:?}"),
+            format!("`tol` does not apply to {}", t.as_str()),
         ));
     }
     Ok(())
@@ -372,8 +382,9 @@ impl Assertion {
                 let column = schema::string(m, "column", "", CODES)?.to_owned();
                 let op = Cmp::parse(schema::choice(m, "op", "", OPS, CODES)?);
                 let exp = expected(m, op)?;
+                check_op(op, &exp)?;
                 let t = tol(m)?;
-                check_static(op, &exp, t.as_ref())?;
+                check_tol(&exp, t.as_ref())?;
                 Assertion::Value {
                     cell: CellRef { row: r, column },
                     op,
@@ -875,6 +886,13 @@ mod tests {
         assert_eq!(
             e(
                 json!({"assert":1,"kind":"value","row":[{"t":"int","v":"1"}],"column":"g","op":"lt","expected":{"t":"str","v":"a"}})
+            ),
+            (Code::E6004, "/op".into())
+        );
+        // A malformed `tol` too: `/op` is still reported first (11.9).
+        assert_eq!(
+            e(
+                json!({"assert":1,"kind":"value","row":[{"t":"int","v":"1"}],"column":"g","op":"lt","expected":{"t":"str","v":"a"},"tol":{"abs":"-1","rel":"0"}})
             ),
             (Code::E6004, "/op".into())
         );

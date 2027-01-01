@@ -93,32 +93,57 @@ pub struct Candidate {
     pub snapshot: Snapshot,
     /// The 11.16 `manifest` object for a directory, `None` for a file.
     pub manifest: Option<Value>,
-    /// `sha256:` of the decompressed bytes, for a `.gz` or `.bgz` file.
+    /// `sha256:` of the decompressed bytes, for a `.gz` or `.bgz` file
+    /// whose bytes decode as gzip; `None` otherwise.
     pub decompressed: Option<EventId>,
 }
 
 impl Candidate {
-    /// Hash and snapshot a regular file (a symbolic link is followed).
+    /// Snapshot, then hash, a regular file (a symbolic link is followed);
+    /// a `.gz` or `.bgz` file carries its decompressed fingerprint when its
+    /// bytes decode as gzip, else `None`.
+    /// The snapshot is taken before the bytes are read: the caller caches
+    /// it as confirming the fingerprint, so a write during or after the
+    /// hash must leave the file's stat facts different from it, and the
+    /// next scan hashes the file again.
     ///
     /// # Errors
     /// `Error::Io`.
     pub fn of_file(path: &Path, settings: &HashSettings) -> Result<Candidate> {
+        let snapshot = Snapshot::take(path)?;
         let hashed = hash_file(path, settings)?;
+        // A `.gz` whose bytes do not decode has no decompressed bytes to
+        // compare, so the third equivalence does not apply to it, and the
+        // scan goes on. See docs/decisions.md, "2026-12-24 reader items".
         let decompressed = if is_compressed_name(path) {
-            Some(decompressed_fingerprint(path, settings)?)
+            match decompressed_fingerprint(path, settings) {
+                Ok(id) => Some(id),
+                Err(Error::Io { source, .. })
+                    if matches!(
+                        source.kind(),
+                        std::io::ErrorKind::InvalidData
+                            | std::io::ErrorKind::InvalidInput
+                            | std::io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    None
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
         Ok(Candidate {
             fingerprint: hashed.fingerprint,
             size: hashed.bytes,
-            snapshot: Snapshot::take(path)?,
+            snapshot,
             manifest: None,
             decompressed,
         })
     }
 
-    /// Walk, hash, and snapshot a directory (item 28).
+    /// Snapshot, then walk and hash, a directory (item 28); the snapshots
+    /// come before the reads, as in [`Candidate::of_file`].
     ///
     /// # Errors
     /// `E3003` for a non-UTF-8 entry; `Error::Io`.
@@ -127,11 +152,12 @@ impl Candidate {
         ignore: &[String],
         settings: &HashSettings,
     ) -> Result<Candidate> {
+        let snapshot = Snapshot::take(path)?;
         let manifest = Manifest::build(path, ignore, settings)?;
         Ok(Candidate {
             fingerprint: manifest.fingerprint()?,
             size: manifest.size(),
-            snapshot: Snapshot::take(path)?,
+            snapshot,
             manifest: Some(manifest.to_json()?),
             decompressed: None,
         })
@@ -157,7 +183,8 @@ pub struct Version {
     /// The directory manifest, for a directory version.
     pub manifest: Option<Value>,
     /// `sha256:` of the decompressed bytes, for a `.gz` or `.bgz` version
-    /// (`decompressed_fingerprint` of the `tv` 2 body, 11.16).
+    /// whose bytes decode as gzip (`decompressed_fingerprint` of the `tv` 2
+    /// body, 11.16); `None` otherwise.
     pub decompressed: Option<EventId>,
     /// Kept state.
     pub kept: Kept,

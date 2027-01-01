@@ -2,7 +2,9 @@
 //!
 //! Every format carries its own version. Readers accept any version they
 //! know; an unknown event type or a version above the highest known is read
-//! as opaque and never rewritten; writing an unknown version is refused.
+//! as opaque and never rewritten; writing an unknown version is refused
+//! where the value is built (an event through `KnownEvent`, whose
+//! constructors refuse a `tv` they do not know).
 
 /// `record.json` `format` and `HEAD` `format`.
 pub const RECORD_FORMAT: u64 = 1;
@@ -44,12 +46,6 @@ pub fn read_policy(known: &[u64], seen: u64) -> Read {
     }
 }
 
-/// The writer policy: only known versions may be written.
-#[must_use]
-pub fn may_write(known: &[u64], version: u64) -> bool {
-    known.contains(&version)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,7 +55,5 @@ mod tests {
         assert_eq!(read_policy(&[1], 1), Read::Known);
         assert_eq!(read_policy(&[1], 2), Read::Opaque);
         assert_eq!(read_policy(&[1], 0), Read::Invalid);
-        assert!(may_write(&[1], 1));
-        assert!(!may_write(&[1], 2));
     }
 }

@@ -4,22 +4,25 @@
 Every row count, final row, description sentence, and verdict in this file was
 worked by hand from checker.md. The script does no evaluation: it writes the
 case files, resolves the three hashes (`member_keys_hash`, `final_rows_hash`,
-`key_map_hash`) with the reference canonical JSON in ../reference-formats, and
-emits checker/cases/NOTES.md with the arithmetic behind every case.
+`key_map_hash`) with the reference canonical JSON in reference/formats, and
+emits conformance/checker/cases/NOTES.md with the arithmetic behind every case.
+It rewrites conformance/checker/cases/ and conformance/checker/assertions/eval/
+in place; CI runs it and fails on any difference from the committed files.
 
-Run: python3 -I tools/write_cases.py
+Run (from any directory): python3 -I conformance/checker/tools/write_cases.py
 """
 import json
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "reference-formats"))
+CHECKER = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(CHECKER))
+sys.path.insert(0, os.path.join(REPO, "reference", "formats"))
 from ids import id_of  # noqa: E402
 
-CASES_DIR = os.path.join(ROOT, "checker", "cases")
-EVAL_DIR = os.path.join(ROOT, "checker", "assertions", "eval")
+CASES_DIR = os.path.join(CHECKER, "cases")
+EVAL_DIR = os.path.join(CHECKER, "assertions", "eval")
 
 
 # ---- typed values ---------------------------------------------------------
@@ -1766,6 +1769,24 @@ case("int_cell_wider_than_38_digits", ["w39"], "w39", [],
            "has field null'. Item 92: the harness parses every table before the steps and the assertion, so this "
            "is the case's error whatever they hold; verdict error, row-level fields null. A 38-digit cell parses "
            "(log_of_int_beyond_double holds 10^37).")
+
+table(
+    "hd",
+    "id,n,n\na,1,2\nb,3,4\n",
+    spec([col("id", "str"), col("n", "int")], ["id"]),
+    ["id", "n"], ["id"],
+    {"a": [S("a"), I(1)], "b": [S("b"), I(3)]},
+)
+
+case("header_names_column_twice", ["hd"], "hd", [],
+     a_count("eq", I(2)), "error", error=("E3103", "/columns/1/name"),
+     notes="11.7: 'a column the file's header does not have or has more than once, is E3103, field "
+           "/columns/<i>/name ... (a header naming a spec column twice is refused, since neither occurrence "
+           "can be the one meant)'. The header is id,n,n and the spec's column 1 is n, so the file is refused "
+           "at parse with E3103 at /columns/1/name. Item 92: the harness parses every table before the steps "
+           "and the assertion, so this is the case's error whatever they hold; verdict error, row-level fields "
+           "null. The rows listed for the table are what a reader that took the first n would see; no case "
+           "reads them.")
 
 table(
     "sm",

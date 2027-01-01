@@ -30,7 +30,11 @@ ref in the claim's report and re-runs the checks; a span with other
 text, such as the same claim tagged in the abstract and in the results
 with different wording, stays drifted until edited to match. A span
 inside a fenced code block is not a span; a span whose text holds inline
-code is recorded but its drift is not checkable.
+code is recorded but its drift is not checkable (`tm report check`
+prints `not checkable`, `tm report spans` gives `drift:
+"not_checkable"` with `inline_code: true`, and `tm claim update-text`
+records the text with its backticks). Two spans with the same ref that
+both drift raise one `text drifted` flag each, naming the span.
 
 ## Citations: `--cited`
 
@@ -48,7 +52,14 @@ Repeat `--cited` to cite more rows or more files. Inside a value, `\#`,
 `\=`, and `\\` escape the three special characters. A cited key that is
 not in the table is refused at add time (`E6003`); a cited version must be
 registered and not retired, and a table cited by rows must have a parse
-spec.
+spec. A page beyond the page count or a panel not registered is accepted
+and recorded as evidence `fails`, the detail naming the citation by its
+position from 0 (`0 F4@v1: page beyond the page count`), and raises no
+flag. A file or version that does not exist is `E6001`; a key column
+named wrongly or out of key order, `#page=0`, or a `#<column>=` citation
+of a table without a parse spec is `E6007`; `#page=` on a file that is
+not a PDF is `E3302`. Two `cells` citations of one table cite two of its
+rows; `tm claim list` shows the version once in `cited`.
 
 ## The kind: `--kind`
 
@@ -58,7 +69,9 @@ spec.
 | `qualitative` | Neither | Evidence exists only; the page shows "no system check" for the assertion |
 | `mixed` | `--assert`, with `--steps` or, without them, a `cells` citation | Both, for the quantitative part |
 
-`--qualifiers "in this experiment"` records free text shown beside the
+A kind that does not match the inputs (`--kind qualitative` with
+`--assert`, `--steps` without `--assert`) is refused with `E6002`, exit
+1. `--qualifiers "in this experiment"` records free text shown beside the
 sentence ("likely", "in this dataset").
 
 ## The steps file: `--steps`
@@ -109,7 +122,11 @@ gives the same result on every machine, and the glibc build may differ
 in the last digit (`docs/user/getting-started.md`, Install).
 
 `tm table describe --steps claims/1/steps.json` validates a steps file
-and describes each step in a sentence without reading any table;
+and describes each step in a sentence without reading any table (a
+file that is JSON but does not validate is reported, not refused: the
+result says `valid: false` with the error's code and field, and the
+command exits 0, like every read; a file that is not JSON is `E1003`,
+exit 1, and one that cannot be read is an I/O error);
 `tm table preview --steps claims/1/steps.json` runs it and shows every
 step's output without recording anything.
 
@@ -157,8 +174,9 @@ fixture's claim 1 asserts the rank of `G05`:
 
 `row` lists the key values in key order as typed values
 (`{"t":"str","v":"G05"}`, `{"t":"int","v":"2"}`, `{"t":"dec","v":"0.0010"}`);
-`op` is one of `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `between` (with
-`expected` a two-element list); `tol` is `{"abs":"0.01","rel":"0"}` and
+`op` is one of `eq`, `ne`, `lt`, `le`, `gt`, `ge`, or, for `value` and
+`count` only, `between` (with `expected` a two-element list);
+`tol` is `{"abs":"0.01","rel":"0"}` and
 must be stated when a tolerance is meant, since an absent `tol` means
 exact. A decimal is written in positional notation, never with an
 exponent. A missing value never satisfies a comparison, so the assertion
@@ -167,7 +185,8 @@ fails rather than passing by accident.
 The fixture's claim 2 asserts that `G10`'s fold change is `-2.50` within
 `0.01`; the table says `-2.40`, so its assertion fails and the claim
 carries the `assertion fails` flag. That is the paper's error, left in the
-fixture so the view has something to show.
+fixture so the view has something to show. A review does not clear the
+flag; a revision, a supersede, or a retract does.
 
 ## Reading a claim page
 
@@ -241,10 +260,15 @@ fixture so the view has something to show.
   holds, with those claims; a claim with no assertion check, such as a
   qualitative claim citing a row by key, is never listed. For a claim
   whose steps group rows, the section says the query does not apply,
-  since a group's key is not a row key.
+  since a group's key is not a row key (`tm claim citing-rows` gives
+  `applies: false` and no rows for it, and `applies: true` and no rows
+  for a claim with no final table, such as a qualitative one).
 - **Analysis tree**: in gate A, the registered input itself; later gates
   add the runs and code versions that produced the cited version.
-- **History**: every event of the claim in order.
+- **History**: every event of the claim in order (`claim.added`,
+  `claim.checked`, `claim.revised`, `claim.reviewed`, `claim.retracted`,
+  `claim.superseded`); flags are computed, not recorded, so none is an
+  event here.
 - **Review**: tick boxes whose ticks the page's script assembles into
   `actions.json` for `tm apply`.
 

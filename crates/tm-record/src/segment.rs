@@ -3,7 +3,7 @@
 //! and verification share.
 
 use std::fmt::Write as _;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -34,6 +34,30 @@ pub fn plain_path(main: &Path, n: u64) -> PathBuf {
 #[must_use]
 pub fn packed_path(main: &Path, n: u64) -> PathBuf {
     main.join(format!("{}.jsonl.zst", segment_name(n)))
+}
+
+/// The highest segment number with a plain or packed file in `main`, 0
+/// when there is none.
+///
+/// # Errors
+/// `Error::Io` when `main` cannot be listed.
+pub fn highest_present(main: &Path) -> Result<u64> {
+    let mut highest = 0;
+    for entry in std::fs::read_dir(main).map_err(|e| Error::io(main, e))? {
+        let entry = entry.map_err(|e| Error::io(main, e))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix("seg-") else {
+            continue;
+        };
+        let digits = rest
+            .strip_suffix(".jsonl.zst")
+            .or_else(|| rest.strip_suffix(".jsonl"));
+        if let Some(n) = digits.and_then(|d| d.parse::<u64>().ok()) {
+            highest = highest.max(n);
+        }
+    }
+    Ok(highest)
 }
 
 /// The header line of a batch.
@@ -77,6 +101,13 @@ impl BatchHeader {
             h: EventId::parse(m.get("h")?.as_str()?)?,
             epoch: int("epoch")?,
         };
+        // 11.3: a batch holds `n` events, and the writer never writes an
+        // empty one, so a header of no events is not a header (a header
+        // whose `len` cannot hold its `n` lines is the verifier's
+        // `segment_line_removed`).
+        if header.n == 0 {
+            return None;
+        }
         // One encoding: the line must be the canonical form.
         (header.line().as_bytes() == [line, b"\n"].concat()).then_some(header)
     }
@@ -331,7 +362,7 @@ pub fn seal(main: &Path, n: u64) -> Result<()> {
     let tmp = main.join(format!("{}.jsonl.zst.tmp", segment_name(n)));
     let bytes = std::fs::read(&plain).map_err(|e| Error::io(&plain, e))?;
     {
-        let file = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+        let file = crate::create_fresh(&tmp)?;
         let mut enc =
             zstd::stream::write::Encoder::new(file, SEAL_LEVEL).map_err(|e| Error::io(&tmp, e))?;
         enc.include_checksum(true).map_err(|e| Error::io(&tmp, e))?;
@@ -381,16 +412,6 @@ pub fn resume_seal(main: &Path, n: u64) -> Result<()> {
     } else {
         seal(main, n)
     }
-}
-
-/// Decode a reader fully (used by tests and the object store).
-///
-/// # Errors
-/// `std::io::Error` from zstd.
-pub fn decode_all(mut r: impl Read) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    r.read_to_end(&mut buf)?;
-    zstd::decode_all(&buf[..])
 }
 
 #[cfg(test)]
@@ -462,5 +483,20 @@ mod tests {
         c[mid] ^= 0xff;
         std::fs::write(packed_path(main, 1), &c).unwrap();
         assert!(matches!(load(main, 1), Err(LoadError::PackedCorrupt(1, _))));
+    }
+
+    /// 11.3: a batch holds `n` events; a header of no events is not a
+    /// header (the verifier reports the line, not an empty batch), while
+    /// one whose `len` is short for its `n` parses and is the verifier's
+    /// `segment_line_removed`.
+    #[test]
+    fn a_header_of_no_events_is_not_a_header() {
+        let empty = payload_hash(b"");
+        let line = |n: u64, len: u64| {
+            format!("{{\"b\":4,\"epoch\":3,\"h\":\"{empty}\",\"len\":{len},\"n\":{n}}}")
+        };
+        assert!(BatchHeader::parse(line(0, 0).as_bytes()).is_none());
+        assert!(BatchHeader::parse(line(0, 8).as_bytes()).is_none());
+        assert!(BatchHeader::parse(line(1, 0).as_bytes()).is_some());
     }
 }

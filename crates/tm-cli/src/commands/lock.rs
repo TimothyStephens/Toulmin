@@ -13,6 +13,9 @@ pub fn run(cap: &OwnerCap, cmd: LockCmd) -> Run {
         LockCmd::Status => {
             let holder = lock::status(&core)?;
             let text = match &holder {
+                Some(h) if h.epoch == 0 => {
+                    "a lock file is present but names no holder (empty or malformed); a waiter takes it over after the takeover period".to_owned()
+                }
                 Some(h) => format!(
                     "held by {}:{} since {} (heartbeat {}, epoch {})",
                     h.host, h.pid, h.started, h.heartbeat, h.epoch

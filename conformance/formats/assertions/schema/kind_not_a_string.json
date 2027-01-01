@@ -1,0 +1,12 @@
+{
+  "description": "a kind that is not a string is a wrong JSON type (E6004), not an unknown kind",
+  "input": {
+    "assert": 1,
+    "kind": 3,
+    "op": "eq"
+  },
+  "expect": {
+    "code": "E6004",
+    "field": "/kind"
+  }
+}

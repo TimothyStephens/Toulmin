@@ -36,19 +36,30 @@ run; it needs glibc 2.17 or newer and takes `log` and `exp` from the
 host's maths library, so a verdict that depends on them may differ in its
 last digit between machines (the static binary carries its own).
 
-Every command accepts `--json`, which prints the result as JSON. For a
-read command that JSON is the query's result, and for the queries the
-static view's pages call (`show`, `list`, `evidence`, and others) it is
-the same data the pages embed.
+Every command accepts `--json`, which prints the result as JSON. A
+writing command prints text without it. The read commands that return a
+query's result print the same JSON either way: `file show`, `file list`,
+`file versions`, `file rows`, `file lineage`, `table preview`,
+`table describe`, `claim show`, `claim list`, `claim evidence`,
+`claim history`, `claim citing-rows`, `report list`, `report spans`,
+`status --flags`, and `audit last`; `lock status`, `settings show`,
+`report check`, and `doctor` print text without `--json`. For a read
+command that JSON is the query's result, and for the queries the static
+view's pages call (`show`, `list`, `evidence`, and others) it is the
+same data the pages embed.
 
 ## 1. Initialize the project
 
 Run `tm init` in the root of a git repository. The record directory holds
 the append-only event history and the kept files; put it outside the
-repository, on a filesystem every machine that will run `tm` can see:
+repository, on a filesystem every machine that will run `tm` can see.
+To follow along with the fixture, copy it and make the copy a repository
+first:
 
 ```sh
+cp -r fixtures cold-stress
 cd cold-stress
+git init
 tm init --record ~/toulmin-records/cold-stress
 ```
 
@@ -61,7 +72,7 @@ another machine, bind the same record with
 
 `tm doctor` checks the record directory (atomic create, rename visibility
 across two processes) and the local cache directory, and reports the
-engine version. It prints its full report either way, and exits 1 with
+DuckDB version it was built with. It prints its full report either way, and exits 1 with
 `E2003` when a directory is unsuitable:
 
 ```sh
@@ -88,7 +99,9 @@ tm file register figure.png --title "Figure 1 panels" --description "Panels A an
 Files get handles in registration order: `F1` is `de.tsv`, `F2` is
 `samples.tsv`, and so on; a version is `F1@v1`. A title and a description
 are required: leaving out `--title` or `--description` is a usage error
-(exit 2), and an empty or blank one is refused with `E3002`. For a large
+(exit 2), and an empty or blank one is refused with `E3002`. A path that
+does not exist or lies outside the repository is `E3001`, and a path
+already registered (`./de.tsv` names the same file) is `E3201`. For a large
 file or directory, register the identity now and hash later, inside a
 batch job if you like, and compare a provider's checksum list (GNU or BSD
 form, MD5 or SHA-256) once; had `counts.tsv` been registered that way:
@@ -107,7 +120,10 @@ tm file show F1
 tm file versions de.tsv
 ```
 
-Panels on an image version are registered by name, so a claim can cite one:
+Panels on an image version are registered by name, so a claim can cite
+one. The command sets the whole list: run again with other names it
+replaces the earlier ones, and a panel a claim cites can be dropped that
+way (the next `tm audit` then reports that claim's verdict as changed):
 
 ```sh
 tm file panels F5 A B
@@ -130,13 +146,19 @@ tm table spec counts.tsv --key gene_id \
   --types gene_id:str,S1:int,S2:int,S3:int,S4:int,S5:int,S6:int
 ```
 
-The format comes from the file's extension (`.tsv`, `.csv`, `.parquet`),
-or pass `--format`. `--missing padj:NA` lists the missing tokens of one
-column; `--missing NA` would list them for every column. A duplicate key
-is refused with the offending values (`E3101`); a cell that does not
-read as its column's type is refused naming the row and column
-(`E3102`), except an `int` or `dec` value wider than 38 digits, whose
-`E3102` names neither.
+The format comes from the file's extension (`.tsv` or `.tab`, `.csv`,
+`.parquet` or `.pq`), or pass `--format`; a wrong `--format` or
+`--delimiter` on a text table shows as `E3103`, the first spec column
+"not in the header", since the header then reads as one column.
+`--types` names the columns the spec covers, in file order; a header
+column it leaves out is not part of the table and is not mentioned.
+`--missing padj:NA` lists the missing tokens of one column; `--missing
+NA` would list them for every column. A duplicate key is refused with
+the offending values (`E3101`); a cell that does not read as its
+column's type, an `int` or `dec` value wider than 38 digits among them,
+is refused naming the row and column (`E3102`). `tm table preview` and
+`tm file rows` on a version with no parse spec are `E6001`, and a
+`--columns` name the table lacks is `E6005`.
 
 ### Column types: `dec` or `float64`
 
@@ -183,7 +205,9 @@ tm file rows F1@v1#gene_id=G10 --columns padj
 Claims live in a Markdown report as spans: `[sentence]{.claim ref=C1}`.
 Register the report, then add each claim with the same ref the span
 carries. The ref is allocated in order (`C1`, `C2`, ...), and `--ref` says
-which one you expect; a mismatch is refused.
+which one you expect; a mismatch is refused (`E6201`, the message
+naming the next ref; the same code refuses an unknown ref anywhere and a
+`--report` that is not registered).
 
 ```sh
 tm report add report.md
@@ -201,7 +225,7 @@ runs both checks (the evidence exists; the assertion holds), and prints
 the verdict with the row count after each step:
 
 ```text
-C1 added (1 spans in the report)
+C1 added (1 span(s) with its ref in the registered reports)
 kept F1@v1 (... bytes compressed)
 evidence exists: holds
 assertion: holds (observed {"position":5}, expected {"t":"int","v":"5"})
@@ -257,6 +281,18 @@ tm claim add --report report.md --ref C10 \
   --kind mixed --qualifiers "in this experiment"
 ```
 
+A citation of a file or version that does not exist is refused with
+`E6001`; a key column named wrongly or out of key order, a `#page=` that
+is not a positive integer, or a `#<column>=` citation of a table without
+a parse spec with `E6007`; a page citation of a file that is not a PDF
+with `E3302`; a kind that does not match the inputs (`--kind qualitative`
+with `--assert`, `--steps` without `--assert`) with `E6002`, exit 1. A
+page beyond the page count or a panel not registered is not refused: the
+claim is added with its evidence check `fails`, the detail naming the
+citation by its position from 0 (`0 F4@v1: page beyond the page count`),
+and no flag is raised for it, so it shows on the claim's own line and
+page, not in `tm status`.
+
 `docs/user/claims.md` describes the citation syntax, the steps file, and
 the assertion file. Before writing a steps file against real data, run it
 without recording anything:
@@ -278,7 +314,14 @@ tm claim history C2
 
 `tm claim list --flag "assertion fails"` lists the claims whose assertion
 failed; in the fixture that is `C2`, whose sentence overstates a fold
-change.
+change. `--state` takes `added` (no review yet), `reviewed` (at least
+one review, by `tm claim review` or `tm apply`), `retracted`, and
+`superseded`, so `--state added` leaves out the reviewed claims. A ref
+is written as `C1`: `c1` is a usage error (exit 2), not `E6201`.
+`tm claim history` lists the claim's own events (`claim.added`,
+`claim.checked`, `claim.revised`, `claim.reviewed`, `claim.retracted`,
+`claim.superseded`); flags are computed from the record, not recorded,
+so no line of it raises or clears one.
 
 ## 5. Spans, drift, and corrections
 
@@ -291,6 +334,12 @@ tm status
 tm status --flags
 tm status --flags --name "assertion fails"
 ```
+
+`tm status --flags` is a read of the last scan, so after editing a report
+run `tm status` (or `tm report check`) first; the span flags it lists
+otherwise are the previous scan's. `--name` and `--subject` match
+exactly: `--subject F9@v3` finds a version's flag, `--subject F9` does
+not.
 
 `tm report spans T1` lists each span with its recorded sentence, its
 text as of the last rescan of the reports (`tm status`,
@@ -305,12 +354,24 @@ tm report check
 tm report list
 ```
 
+`tm report add` on a report already registered rescans its spans and
+exits 0; a path that is not a file in the repository is `E3001`; an
+unknown report handle anywhere is `E6201`. A span whose ref names no
+claim is accepted: `tm report spans` lists it without a sentence and
+`tm report check` prints it as `unknown ref`, and no flag is raised. A claim whose
+report holds no span with its ref, because the span was removed, fenced,
+or never written, is not flagged: `tm report list` and `tm claim show`
+show the span count, and `tm claim update-text` on it is `E6301`.
+
 When you edit a sentence in the report, `tm status` flags that claim
-`text drifted`: every span carrying the claim's ref, in every registered
+`text drifted`, once per drifted span (the reason names the span's
+position): every span carrying the claim's ref, in every registered
 report, is compared with the recorded sentence. `tm claim update-text`
 records the text of the first span with the ref in the claim's report
 and re-runs the checks; a span with other text stays drifted until you
-edit it to match:
+edit it to match. It records a revision even when the span's text equals
+the recorded sentence, and a revision outdates every pending review
+export of the claim (`E8101`), so run it when the text has drifted:
 
 ```sh
 tm claim update-text C3
@@ -331,13 +392,23 @@ tm claim check C1
 ```
 
 Nothing is overwritten: every revision, verdict, and review is a new
-event, and `tm claim show` lists them all.
+event, and `tm claim show` lists them all. A retracted or superseded
+claim takes no further `retract`, `supersede`, or `update-text`
+(`E6202`); `tm claim check` and `tm claim review` still run on it, and
+the reading commands show it. A span whose ref is retracted or
+superseded is flagged `points at a retracted claim` or `points at a
+superseded claim` until you edit the span. A review does not clear
+`assertion fails` (a revision, a supersede, or a retract does), and a
+`disputed` review raises no flag.
 
 ## 6. The static view and the review round trip
 
 `tm view --out DIR` writes one page per claim, file, and report, plus an
-index, the open flags, and the last completed audit, into an empty
-directory:
+index, the open flags, and the last completed audit, into a directory
+that does not exist yet or is empty apart from an `audit/` subdirectory
+(`E8001` otherwise). The audit's report is copied from the record; an
+audit run with `--out DIR` wrote its report there instead, so the view
+then holds no copy and says so on standard error:
 
 ```sh
 tm view --out review/
@@ -351,20 +422,45 @@ flags, the reviews, the other claims citing the same rows, and the
 analysis tree. Each page embeds the data it was built from in a
 `tm-data` block, the same JSON `tm ... --json` prints.
 
-Tick "confirm", "dispute", or "question" on the claim pages; the page's
+Tick "confirm", "dispute", or "question" on the claim pages (recorded as
+the outcomes `confirmed`, `disputed`, and `question`, the values
+`tm claim review --outcome` takes); the page's
 script assembles an action file and offers it as a download. Save it and
-apply it; `tm apply` prints one line per item and asks before writing:
+apply it; `tm apply` prints one line per item, with its outcome and the
+start of its note, and asks before writing. A file with more than 1000
+items or a note over 4000 characters is refused (`E8103`), as is one longer
+than those caps allow (about 16 MiB). A claim retracted or superseded since
+the export, like one revised since, is refused (`E8101`): export again.
 
 ```sh
 tm apply review/actions.json
 ```
+
+The action file is `{"actions": 1, "exported_at": <time>, "chain_head":
+<the export's chain head>, "items": [...]}`, each item `{"op":
+"claim.review", "ref": "C3", "revision": <the claim's revision at the
+export>, "outcome": "confirmed" | "disputed" | "question", "note":
+<optional>}`; a claim page's `tm-review` block holds these values, so a
+file can be written by hand. A file that is not JSON is `E1003`; one of
+another shape is `E8103`, naming the member; a `chain_head` not on this
+chain is `E8104`; an unknown ref is `E6201`; a revision the claim never
+had is `E8101`. The item lines and the question go to standard error;
+the result (`applied N item(s): N event(s) written`, or with `--json` an
+object with `applied`, `items`, `chain_head`, and `confirmed`) goes to
+standard output; a `y` line on standard input confirms, as for a keep. A
+decline, or standard input ended, writes nothing and exits 0 with
+`confirmed: false`, as `tm file keep` does with `kept: false`; only a
+claim's first keep makes a decline an error (`E3204`, section 8). Every
+item applied is a review: a file applied twice records its reviews
+twice.
 
 ## 7. Audit
 
 `tm audit` re-hashes every registered file, verifies the chain and the
 kept files, re-runs every claim check, and compares each with its stored
 verdict. On an unchanged project it reports zero differences; run twice,
-the two reports differ only in their time:
+the two reports differ only in their time, and so in the hash that
+names them:
 
 ```sh
 tm audit
@@ -410,33 +506,59 @@ missing, once the file is back) copies the bytes of each cited version
 not yet kept into the record, compressed and content-addressed, in the
 claim's own batch, the way a promotion does, except for the versions
 listed below that it cannot keep. Above `keep.warn_mib` (1024 MiB by
-default) the command asks before copying, as `tm file keep` does; a
-decline, or no answer (standard input ended), refuses the add with
-`E3204` and records nothing: answer `y` (a `y` line on standard input
-confirms, terminal or not), keep the version as its fingerprint only
+default) the command asks once before copying, naming every cited
+version above the threshold, as `tm file keep` does; a decline, or no
+answer (standard input ended), refuses the add with `E3204` and records
+nothing: answer `y` (a `y` line on standard input confirms, terminal or
+not) to keep them all, keep each such version as its fingerprint only
 first, or raise `keep.warn_mib`. When the copy would pass
 `keep.budget_mib` the add is refused with `E3202`, and the message names
 the two ways on: keep the version as its fingerprint only first, or
 raise the budget. You can also keep a version before any claim cites it,
 or keep its fingerprint only; a fingerprint-only version stays so (no
 later add upgrades it, and the claims citing it carry
-`evidence not kept`). `F6` and `F7` below are files registered after the
-claims of section 4 (every version those claims cite is already kept,
-and keeping one again is refused): `F6@v1` is kept with its bytes, and
-`F7` as its fingerprint only.
+`evidence not kept`). Every version the claims of section 4 cite is
+already kept, and keeping one again is refused (`E3201`, as is keeping
+the bytes of a fingerprint-only version or a directory version), so the block registers
+two more files first: `F6@v1` is then kept with its bytes, and `F7` as
+its fingerprint only. Both settings take a whole number of MiB, 1 or
+more (`E7002` otherwise); `keep.budget_mib` is unset by default.
 
 ```sh
+printf 'id\tn\nx\t1\n' > extra.tsv
+tm file register extra.tsv --title "Extra table" --description "A table kept with its bytes"
+printf 'notes\n' > notes.txt
+tm file register notes.txt --title "Notes" --description "A file kept as its fingerprint"
 tm file keep F6@v1
 tm file keep F7 --fingerprint-only
 tm settings set keep.budget_mib 4096
+```
+
+A `tm status` line that starts with `flag` names something to act on
+and what clears it (a command, `Any review`, or `Edit the span`); one
+that starts with `label` records a state that stays until the owner
+changes it (`removable`, `restored`, `evidence not kept`, `metadata
+only`, `retracted`, `superseded`). Flags are on claims (`promoted, not
+reviewed`, `assertion fails`, `text drifted`, `evidence moved`, `cited
+file retired`), on spans (`points at a retracted claim`, `points at a
+superseded claim`), and on file versions (`possibly changed
+(unconfirmed)`, `expected-missing`); the lines are ordered by subject as
+text (`C1`, `C10`, `C2`). The table of every flag and label, with what
+raises and clears it, is section 5.6 of
+`docs/design/toulmin_v1_design.md`.
+
+A file you expect to delete is marked `removable` (its versions then
+carry the `expected-missing` flag while it is gone instead of counting
+as missing); a rename on disk is recorded with `tm file rename`, which
+moves nothing itself, so the block moves the file first; `tm file
+lineage` shows a version's ancestry.
+
+```sh
 tm file removable F3
 mv counts.tsv raw_counts.tsv
 tm file rename F3 raw_counts.tsv
 tm file lineage F1@v1
 ```
-
-`tm file rename` records a rename you make on disk and moves nothing
-itself, so the block moves the file first.
 
 A version that is not kept is held nowhere outside your working copy: no
 claim cites it yet; the owner kept only its fingerprint; it is a
@@ -447,7 +569,8 @@ goes `not checkable`, since a check never reads a table without its
 pinned bytes, and a `cells` or `page` citation of it goes
 `not checkable` in the evidence check too; the next `tm status` records
 the edit as a new version (for a file above `hashing.inline_threshold`,
-plain `tm status` lists it as `possibly changed (unconfirmed)`, and
+64 MiB by default, plain `tm status` lists it as `possibly changed
+(unconfirmed)`, and
 `tm status --hash` records the version; for a directory version
 `tm status` compares the directory's own stat, which changes when an
 entry is added, removed, or renamed directly in it, so a file rewritten
@@ -470,7 +593,11 @@ evidence check, and `tm status` lists the file as missing
 (`expected-missing` when the file is marked removable, a flag that lasts
 while the file is missing and goes at the first `tm status` that finds
 it back). A kept version keeps both checks running whatever happens to
-the file.
+the file. The record's copy is compared with its fingerprint every time
+it is read: one altered or truncated in the record is `E2103`, serves no
+check and no table, and `tm audit` names it; keeping the same bytes
+again (`tm file keep` of another file with the same content) replaces
+it.
 
 Settings are recorded as events, so every reader sees them:
 
@@ -481,11 +608,24 @@ tm settings set manifest.ignore "*.log" tmp/
 tm settings unset view.rows_per_page
 ```
 
+A negative value needs `--` before it (`tm settings set keep.budget_mib
+-- -5`, which is then `E7002`); without it the shell flag parser reads
+`-5` as an option and exits 2.
+
 Every writing command takes a lock on the record; `tm audit` holds it
 while it re-hashes the files and re-runs the checks. A command that
-finds the lock held waits and says who holds it; `tm lock status` shows
-the holder and `tm lock break` takes over a lock whose heartbeat has
-stopped (and refuses one that still beats):
+finds the lock held waits, printing who holds it and the time until a
+takeover is allowed, for as long as the holder's heartbeat keeps
+changing; once the heartbeat has not changed for `lock.takeover_seconds`
+(300 by default) it takes the lock over and records `lock.taken_over`.
+`tm lock status` shows the holder; `tm lock break` waits one takeover
+period and then takes over a lock whose heartbeat has stopped, and is
+the one command that exits 3 (`E2201`) when the heartbeat still beats;
+with no holder it exits 0 and says so. `lock.takeover_seconds` takes 30
+to 86400 and at least twice `lock.heartbeat_seconds` (1 to 60), so one
+late heartbeat never costs a live holder its lock (`E7002` for a pair
+that would). A writer displaced by a takeover fails its own commit with
+`E2102` (exit 4) and records nothing:
 
 ```sh
 tm lock status
@@ -499,7 +639,7 @@ tm lock break
 | 0 | Success |
 | 1 | Refused by a catalog error: the code (`E6201`, ...) is printed, and `--json` prints the error object; a value the command line accepted and `tm` refuses is one too (a malformed citation, `E6007`; a setting value outside its form, `E7002`). Also a failure that carries no catalog code (an I/O, index, or engine error): its message is printed, with no code and no error object |
 | 2 | Usage: an argument missing or not of its form, or arguments that do not go together (no code, no error object) |
-| 3 | The lock was not acquired (a live holder) |
+| 3 | `tm lock break` found a live holder (`E2201`); every other command waits for the lock instead |
 | 4 | An integrity failure was found (a fork, corruption, or an audit with integrity findings); a torn tail is not one: `tm audit` truncates it, records it, and reports it under `E2101` with exit 0 |
 
 The error catalog is `docs/errors.md`.

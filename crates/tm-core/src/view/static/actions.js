@@ -39,6 +39,9 @@
 
   var form = document.querySelector("form.tm-review");
   if (!form) { return; }
+  // Enter in the note field would submit the form as a GET and reload the
+  // page with the note in its URL; every tick is saved as it is made.
+  form.addEventListener("submit", function (e) { e.preventDefault(); });
   var radios = form.querySelectorAll("input[name=outcome]");
   var note = form.querySelector("input[name=note]");
   var count = document.getElementById("tm-count");
@@ -84,7 +87,12 @@
     });
   }
   if (clear) {
-    clear.addEventListener("click", function () { save({}); refresh(); });
+    clear.addEventListener("click", function () {
+      var n = Object.keys(load()).length;
+      if (n > 0 && !window.confirm("Clear every tick made against this export (" + n + ")?")) { return; }
+      save({});
+      refresh();
+    });
   }
   refresh();
 })();

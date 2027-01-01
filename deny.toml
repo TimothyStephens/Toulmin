@@ -23,6 +23,13 @@ feature-depth = 1
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
+# An unmaintained crate is reported only when a workspace crate depends on
+# it directly. This is cargo-deny 0.22's default; it is written out so the
+# result does not depend on the installed version (0.21 and earlier
+# default to "all", which fails on chrono and basic-toml, reached only
+# through arrow and askama). See docs/decisions.md, "2026-12-23 full
+# review row 33".
+unmaintained = "workspace"
 ignore = [
     # Owner decision 2026-11-23 (docs/decisions.md).
     { id = "RUSTSEC-2026-0595", reason = "parquet writes only the unencrypted parse cache (item 48) and never bloom filters; the vulnerable path (encrypted write with bloom filters) is unreachable; parquet is pinned with arrow by item 1; revisit at the next arrow upgrade" },
@@ -282,6 +289,7 @@ allow = [
     "siphasher",
     "slab",
     "smallvec",
+    "snap",
     "sqlite-wasm-rs",
     "stable_deref_trait",
     "string_cache",

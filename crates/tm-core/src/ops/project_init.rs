@@ -78,6 +78,46 @@ pub fn check_record_filesystem(
     }
 }
 
+/// The highest ancestor of `path` (or `path` itself) that does not exist
+/// yet: what `create_dir_all(path)` will create, and what a refusal
+/// removes again. `None` when `path` exists.
+/// Undo a record this init created: the ancestor it created, or, when the
+/// owner's empty directory was used, what `Record::create` put inside it.
+/// Called only after `Record::create` succeeded, which refused a directory
+/// holding anything, so nothing of the owner's is removed.
+fn clean_record(record_path: &Path, created: Option<&Path>) {
+    match created {
+        Some(dir) => {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        None => {
+            if let Ok(entries) = std::fs::read_dir(record_path) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let _ = if path.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                }
+            }
+        }
+    }
+}
+
+fn first_missing_ancestor(path: &Path) -> Option<std::path::PathBuf> {
+    let mut missing = None;
+    for p in path.ancestors() {
+        // A relative path's last ancestor is the empty path, which is the
+        // current directory, not something to create or remove.
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        missing = Some(p.to_path_buf());
+    }
+    missing
+}
+
 /// Section 9's `project.init` permission, for `--record` and `--attach`
 /// alike: the project root is a git repository.
 ///
@@ -101,7 +141,8 @@ fn require_git_repository(repo_root: &Path) -> Result<()> {
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository; `E2001` record
-/// exists; `E2002` path inside repository; `E2003` filesystem unsuitable;
+/// exists; `E2002` path inside repository; `E3003` a repository or record
+/// path that is not UTF-8; `E2003` filesystem unsuitable;
 /// `E2011` the repository already has a project file; `E2010` a malformed
 /// one; `E2006` binding conflicts or config directory unwritable;
 /// `Error::Io`.
@@ -119,40 +160,74 @@ pub fn init(
         return Err(Error::code(
             Code::E2011,
             format!(
-                "{} already belongs to project {}; use `tm init --attach`",
+                "{} already belongs to project {}; use `tm init --attach`, or, if that record is gone, remove {} and run `tm init --record` again",
                 repo_root.display(),
-                existing.project_id
+                existing.project_id,
+                ProjectFile::path(&repo_root).display()
             ),
         ));
     }
+    // The directories this call creates are removed again when a refusal
+    // follows (E2002, E2003, the record's or the binding's write), so a
+    // refused `tm init` leaves no record directory behind.
+    let record_path = std::path::absolute(record_path).map_err(|e| Error::io(record_path, e))?;
+    let record_path = record_path.as_path();
+    let created = first_missing_ancestor(record_path);
     std::fs::create_dir_all(record_path).map_err(|e| Error::io(record_path, e))?;
-    let record_abs = canonical_path(record_path)?;
-    if record_abs.starts_with(&repo_root) {
-        return Err(Error::code(
-            Code::E2002,
-            format!(
-                "the record path {} is inside the repository {}",
-                record_abs.display(),
-                repo_root.display()
-            ),
-        ));
-    }
-    let rename_probe = check_record_filesystem(&record_abs, probe_child)?;
-    let project_id = format!("p-{}", &random_hex()[..16]);
-    let owner_id = format!("o-{}", &random_hex()[..16]);
-    let at = crate::now_at();
-    let record = Record::create(&record_abs, &project_id, &owner_id, &at)?;
-    let binding = Binding {
-        project_id: project_id.clone(),
-        record: record_abs.clone(),
-        repos: vec![repo_root.clone()],
+    let prepared = (|| {
+        let record_abs = canonical_path(record_path)?;
+        if record_abs.starts_with(&repo_root) {
+            return Err(Error::code(
+                Code::E2002,
+                format!(
+                    "the record path {} is inside the repository {}",
+                    record_abs.display(),
+                    repo_root.display()
+                ),
+            ));
+        }
+        require_utf8(&repo_root)?;
+        require_utf8(&record_abs)?;
+        let rename_probe = check_record_filesystem(&record_abs, probe_child)?;
+        let project_id = format!("p-{}", &random_hex()[..16]);
+        let owner_id = format!("o-{}", &random_hex()[..16]);
+        let at = crate::now_at();
+        let record = Record::create(&record_abs, &project_id, &owner_id, &at)?;
+        let binding = Binding {
+            project_id: project_id.clone(),
+            record: record_abs.clone(),
+            repos: vec![repo_root.clone()],
+        };
+        // From here the record exists in a directory that was empty
+        // (`Record::create` refused anything else): a binding or project
+        // file that cannot be written (a read-only root) undoes it, so the
+        // next `tm init` starts clean.
+        let written = (|| {
+            binding.write(&dirs)?;
+            (ProjectFile {
+                project_id: project_id.clone(),
+            })
+            .write(&repo_root)
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(dirs.binding_path(&project_id));
+            })
+        })();
+        drop(record);
+        if let Err(e) = written {
+            clean_record(&record_abs, created.as_deref());
+            return Err(e);
+        }
+        Ok((record_abs, rename_probe, project_id, owner_id))
+    })();
+    let (record_abs, rename_probe, project_id, owner_id) = match prepared {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(dir) = created {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            return Err(e);
+        }
     };
-    binding.write(&dirs)?;
-    ProjectFile {
-        project_id: project_id.clone(),
-    }
-    .write(&repo_root)?;
-    drop(record);
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
     core.on_wait = on_wait;
@@ -187,9 +262,12 @@ pub fn init(
 ///
 /// # Errors
 /// `E2009` the project root is not a git repository (checked first, before
-/// anything is written); `E2007` no `record.json`; `E2004` the
-/// repository's project file names another project; `E2006` a binding for
-/// the project names another record; `Error::Io`.
+/// anything is written); `E2002` the record inside the repository; `E3003`
+/// a repository or record path that is not UTF-8; `E2007` no `record.json`; `E2010` the record's
+/// project ID is not of `tm init`'s form, so it would name no binding
+/// (checked before anything is written); `E2004` the repository's project
+/// file names another project; `E2006` a binding for the project names
+/// another record; `Error::Io`.
 pub fn attach(
     _cap: &OwnerCap,
     repo_root: &Path,
@@ -199,9 +277,30 @@ pub fn attach(
     let repo_root = canonical_path(repo_root)?;
     require_git_repository(&repo_root)?;
     let record_abs = canonical_path(record_path)?;
+    if record_abs.starts_with(&repo_root) {
+        return Err(Error::code(
+            Code::E2002,
+            format!(
+                "the record path {} is inside the repository {}",
+                record_abs.display(),
+                repo_root.display()
+            ),
+        ));
+    }
+    require_utf8(&repo_root)?;
+    require_utf8(&record_abs)?;
     let record = Record::open(&record_abs)?;
     let project_id = record.header().project_id.clone();
-    match ProjectFile::read(&repo_root)? {
+    if !crate::project::is_project_id(&project_id) {
+        return Err(Error::code(
+            Code::E2010,
+            format!(
+                "the record at {} names project ID {project_id:?}, which is not `p-` and 16 lowercase hex digits",
+                record_abs.display()
+            ),
+        ));
+    }
+    let project_file = match ProjectFile::read(&repo_root)? {
         Some(p) if p.project_id != project_id => {
             return Err(Error::code(
                 Code::E2004,
@@ -214,23 +313,37 @@ pub fn attach(
                 ),
             ));
         }
-        Some(_) => {}
-        None => ProjectFile {
+        Some(_) => None,
+        None => Some(ProjectFile {
             project_id: project_id.clone(),
-        }
-        .write(&repo_root)?,
-    }
+        }),
+    };
+    // The binding is checked before anything is written, so a refused
+    // attach (E2006) leaves no project file behind.
     let binding = match Binding::read(&dirs, &project_id)? {
         Some(mut b) => {
             if std::fs::canonicalize(&b.record).ok().as_deref() != Some(record_abs.as_path()) {
+                // A bound record that is not there any more (moved, deleted)
+                // is named as such, with the way out.
+                let gone = !b.record.join("record.json").is_file();
                 return Err(Error::code(
                     Code::E2006,
-                    format!(
-                        "project {} is already bound to {}, not {}",
-                        project_id,
-                        b.record.display(),
-                        record_abs.display()
-                    ),
+                    if gone {
+                        format!(
+                            "project {} is bound to {}, which holds no record now, not {}; remove the binding {} and attach again",
+                            project_id,
+                            b.record.display(),
+                            record_abs.display(),
+                            dirs.binding_path(&project_id).display()
+                        )
+                    } else {
+                        format!(
+                            "project {} is already bound to {}, not {}",
+                            project_id,
+                            b.record.display(),
+                            record_abs.display()
+                        )
+                    },
                 ));
             }
             if !b.repos.contains(&repo_root) {
@@ -244,7 +357,12 @@ pub fn attach(
             repos: vec![repo_root.clone()],
         },
     };
+    // The binding first: a refused binding write then leaves no project
+    // file behind.
     binding.write(&dirs)?;
+    if let Some(p) = project_file {
+        p.write(&repo_root)?;
+    }
     drop(record);
     let project = Project::open(&repo_root, dirs)?;
     let mut core = Core::with_project(project, SourceKind::Cli)?;
@@ -262,6 +380,20 @@ pub fn attach(
             rename_probe: None,
         },
     ))
+}
+
+/// The binding and the project file carry paths as UTF-8 text (11.3), so
+/// a repository or record path that is not UTF-8 is refused before
+/// anything is written (`E3003`), instead of being written lossily.
+fn require_utf8(path: &Path) -> Result<()> {
+    if path.to_str().is_some() {
+        Ok(())
+    } else {
+        Err(Error::code(
+            Code::E3003,
+            format!("{} is not a UTF-8 path", path.display()),
+        ))
+    }
 }
 
 #[cfg(test)]

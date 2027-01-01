@@ -100,8 +100,10 @@ pub struct Identity {
     pub agent_denied: bool,
 }
 
-/// Check and normalize an input path (item 44): repository-relative,
-/// `/`-separated, NFC, non-empty, with no empty, `.`, or `..` component.
+/// Check an input path (item 44): repository-relative, `/`-separated,
+/// NFC, non-empty, with no empty, `.`, or `..` component. The path is
+/// returned as given: a path not in NFC is refused, not rewritten, since
+/// the identity must be the spelling the file has on disk.
 ///
 /// # Errors
 /// `E3001` with `field` `null` for any other form.
@@ -123,7 +125,12 @@ pub fn check_input_path(path: &str) -> Result<String> {
             _ => {}
         }
     }
-    Ok(nfc(path))
+    if nfc(path) != path {
+        return Err(bad(
+            "is not in Unicode normalization form C; rename the file to its NFC spelling",
+        ));
+    }
+    Ok(path.to_owned())
 }
 
 impl Identity {

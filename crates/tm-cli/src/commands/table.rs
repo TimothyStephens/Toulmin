@@ -38,6 +38,18 @@ impl SpecialArg {
 }
 
 pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
+    // Usage errors exit 2 before the project is opened, so a bad flag is
+    // not reported as a missing project (exit 1).
+    if let TableCmd::Preview {
+        cited,
+        start,
+        limit,
+        steps: None,
+        ..
+    } = &cmd
+    {
+        super::range_flags_with_keys("table preview", cited, *start, *limit);
+    }
     let mut core = open()?;
     match cmd {
         TableCmd::Spec {
@@ -103,7 +115,6 @@ pub fn run(cap: &OwnerCap, cmd: TableCmd) -> Run {
                 let steps = claim_add::read_json_file(&file)?;
                 query(preview_steps(&mut core, &steps, limit)?)
             } else {
-                super::range_flags_with_keys("table preview", &cited, start, limit);
                 query(rows_from_spelling(
                     &mut core,
                     &cited,

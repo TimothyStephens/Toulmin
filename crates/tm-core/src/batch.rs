@@ -51,11 +51,17 @@ impl Committed {
     }
 }
 
-/// Build and append one batch: the queued events, then `events`.
+/// Build and append one batch: the queued events when `include_queued`
+/// (the lock's first batch; a later batch under the same lock must not
+/// write them again), then `events`.
 ///
 /// # Errors
 /// `E1002` from the envelope writer; the Record's `E2102` (fenced out),
 /// `E2103`, `E2008`, or `Error::Io`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call site, every argument distinct"
+)]
 pub fn commit(
     record: &Record,
     cap: &OwnerCap,
@@ -64,8 +70,13 @@ pub fn commit(
     actor: &Actor,
     src: &Source,
     events: &[KnownEvent],
+    include_queued: bool,
 ) -> Result<Committed> {
-    let mut all = queued(lock)?;
+    let mut all = if include_queued {
+        queued(lock)?
+    } else {
+        Vec::new()
+    };
     let queued = all.len();
     all.extend(events.iter().cloned());
     let head = record.head()?;
@@ -91,8 +102,13 @@ pub fn preview_ids(
     actor: &Actor,
     src: &Source,
     events: &[KnownEvent],
+    include_queued: bool,
 ) -> Result<Vec<EventId>> {
-    let mut all = queued(lock)?;
+    let mut all = if include_queued {
+        queued(lock)?
+    } else {
+        Vec::new()
+    };
     let queued = all.len();
     all.extend(events.iter().cloned());
     let head = record.head()?;

@@ -15,7 +15,7 @@
 #![allow(clippy::result_large_err)]
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub use tm_formats::{Code, Error as FormatError};
 
@@ -156,9 +156,4 @@ pub(crate) fn event(
     body: &serde_json::Value,
 ) -> Result<tm_formats::events::KnownEvent> {
     Ok(tm_formats::events::KnownEvent::new(ty, body)?)
-}
-
-/// Read a whole file.
-pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|e| Error::io(path, e))
 }

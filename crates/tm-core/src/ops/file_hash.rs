@@ -27,8 +27,9 @@ pub struct Hashed {
 ///
 /// # Errors
 /// `E3005` already hashed (without `--again`); `E3201` not registered;
-/// `E3007` unknown file; `E3004`, `E3006` for the list; the lock's and the
-/// append's.
+/// `E3001` the registered path resolves outside the repository;
+/// `E3007` unknown file; `E3203` when the file is not on disk; `E3004`,
+/// `E3006` for the list; the lock's and the append's.
 pub fn hash(
     core: &mut Core,
     cap: &OwnerCap,
@@ -39,12 +40,7 @@ pub fn hash(
     let row = file_by_handle_or_path(core, handle_or_path)?;
     let identity = row.identity.clone();
     let mut locked = core.lock(cap)?;
-    let latest = {
-        let mut tx = locked.core.tx()?;
-        let l = latest_version(&mut tx, identity.file)?;
-        tx.rollback()?;
-        l
-    };
+    let latest = locked.core.read(|tx| latest_version(tx, identity.file))?;
     let mut state = identity.state();
     state.latest = latest.as_ref().map(super::VersionRow::kept);
     state.apply(Action::Hash { again })?;
@@ -52,7 +48,7 @@ pub fn hash(
         Some(l) => Some(read_version(locked.core, l)?),
         None => None,
     };
-    let abs = locked.core.project.abs(&identity.path);
+    let abs = locked.core.project.abs_inside(&identity.path)?;
     if !abs.exists() {
         return Err(Error::code(
             Code::E3203,

@@ -20,9 +20,11 @@ optional `TM_ERROR_LOG` append when an error is constructed.
 | `version` | 11.11 | Version constants and the reader policy |
 | `sort_order` | 11.10 | Binary order of NFC bytes |
 
-`build.rs` generates the `Code` enum and `docs/errors.md` from
-`src/catalog.rs`; set `TM_ERRORS_OUT` to also write the Markdown where
-`scripts/ci/spec-drift.sh` can compare it with the committed file.
+`build.rs` generates the `Code` enum and the text of `docs/errors.md`
+from `src/catalog.rs` into `$OUT_DIR`; with `TM_ERRORS_OUT` set it also
+writes that text there. The committed `docs/errors.md` is updated by
+copying that file over it; `scripts/ci/spec-drift.sh` fails when the two
+differ.
 
 ## Tests
 
@@ -53,11 +55,11 @@ applies).
 | `citations/` | `case: "json"` with `input` an 11.23 object; or `case: "cli"` with `input` the CLI spelling and `spec` a parse spec or `null` | `json`: `{"valid": true}` (the object round-trips) or `{"code","field"}`; `cli`: `{"citation": <object>}` or `{"code": "E6007", "field": null}` |
 | `action_file/` | `input`: an 11.15 action file as parsed JSON (item 19a's gate A half) | `{"valid": true, "items"}` with `items` the ops read in order (a held-back op as its `op` alone), or `{"code","field"}`; `reference/formats/action_file.py` gives the same answer |
 | `assertions/schema/` | `input`: an assertion; optionally `table`: `{"columns": [[name, type], ...], "key": [names]}`, the final table's schema | `{"valid": true}` or `{"code","field"}`; with `table`, the 11.9 schema check runs after the shape check |
-| `conformance/checker/assertions/eval/<name>/` (item 92, not read by this crate's tests) | `case.json`: `description`, `input` (an assertion), `observed` | `observed.p1.json`: `{"outcome"}` or `{"code","field"}`, the P1 Rust outcome, kept for comparison only; `expected.json` is written at P4 by the independent session |
+| `conformance/checker/assertions/eval/<name>/` (item 92, not read by this crate's tests) | `case.json`: `description`, `input` (an assertion), `observed` | `expected.json`: `{"verdict","error"}`, `error` `null` or `{"code","field"}`, frozen at P4 by the independent session |
 
-The `eval/` cases are the 11.18.3 rules, a Checker fact frozen at P4 by
-`tm-checker`'s conformance test against `expected.json`, never against
-`observed.p1.json`. `observed` is what the Checker located: `{"cell": <typed value or null>}`
+The `eval/` cases are the 11.18.3 rules, a Checker fact checked by
+`tm-checker`'s conformance test against `expected.json`. `observed` is
+what the Checker located: `{"cell": <typed value or null>}`
 for `value`, `{"position": <int or null>}` for `rank`, `{"count": <int>}`
 for `count`, `{"left","right"}` (typed values or `null`) for
 `compare_rows`, `{"present": <bool>}` for `exists`; `null` means the row is

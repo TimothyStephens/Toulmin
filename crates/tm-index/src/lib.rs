@@ -9,6 +9,9 @@
 use std::path::{Path, PathBuf};
 
 pub use rusqlite::Error;
+/// SQLite's result codes, for callers that tell corruption from a busy or
+/// unreadable database (`Error::SqliteFailure`).
+pub use rusqlite::ErrorCode;
 use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, ToSql, Transaction};
 
@@ -31,6 +34,9 @@ impl From<i64> for Param {
     }
 }
 
+/// SQLite integers are `i64`: a `u64` above `i64::MAX` is stored as
+/// `i64::MAX`. Every value bound this way (a sequence number, an offset, a
+/// size in bytes) is far below it.
 impl From<u64> for Param {
     fn from(v: u64) -> Self {
         Param::Int(i64::try_from(v).unwrap_or(i64::MAX))
@@ -225,6 +231,22 @@ impl Index {
             tx: self.conn.transaction()?,
         })
     }
+
+    /// Begin one transaction that will write, taking SQLite's write lock at
+    /// the start (`BEGIN IMMEDIATE`). A deferred transaction that reads
+    /// and then writes, as a fold does, gets `SQLITE_BUSY` at once when
+    /// another connection is writing, without the busy timeout; an
+    /// immediate one waits for it.
+    ///
+    /// # Errors
+    /// Any `rusqlite` error, `SQLITE_BUSY` after the busy timeout included.
+    pub fn begin_write(&mut self) -> Result<IndexTx<'_>, Error> {
+        Ok(IndexTx {
+            tx: self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?,
+        })
+    }
 }
 
 /// One transaction over the index (11.17).
@@ -351,6 +373,39 @@ mod tests {
         let mut tx = index.begin().unwrap();
         assert!(tx.head("main").unwrap().is_some());
         tx.rollback().unwrap();
+    }
+
+    /// Two connections folding at once: the second, which reads before it
+    /// writes, waits for the first's commit instead of failing with
+    /// "database is locked".
+    #[test]
+    fn a_write_transaction_waits_for_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.sqlite");
+        let mut first = Index::open(&path).unwrap();
+        first
+            .execute_batch("CREATE TABLE t (n INTEGER); PRAGMA journal_mode = DELETE;")
+            .unwrap();
+        let (begun, wait) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let mut tx = first.begin_write().unwrap();
+            tx.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+            begun.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            tx.commit().unwrap();
+        });
+        wait.recv().unwrap();
+        let mut second = Index::open(&path).unwrap();
+        let mut tx = second.begin_write().unwrap();
+        let rows = tx.query_rows("SELECT count(*) FROM t", &[]).unwrap();
+        assert_eq!(
+            rows[0].int(0),
+            Some(1),
+            "the first writer's row is committed"
+        );
+        tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+        tx.commit().unwrap();
+        holder.join().unwrap();
     }
 
     #[test]

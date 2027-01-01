@@ -33,7 +33,9 @@ const NETWORK: &[(u64, &str)] = &[
 ];
 
 const LOCAL: &[(u64, &str)] = &[
-    (0xEF53, "ext4"),
+    // One magic number for ext2, ext3 and ext4: statfs cannot tell them
+    // apart, and all three are local.
+    (0xEF53, "ext2/3/4"),
     (0x5846_5342, "xfs"),
     (0x9123_683E, "btrfs"),
     (0x0102_1994, "tmpfs"),
@@ -166,12 +168,14 @@ pub const PROBE_TO: &str = "TM_PROBE_TO";
 /// Two-process rename visibility (3.1; 2.3): this process writes a file in
 /// `dir`, `child` (run with [`PROBE_FROM`] and [`PROBE_TO`] set) renames it,
 /// and this process must then see the new name with the same content and
-/// not the old one, after a directory refresh. `Ok(false)` when the rename
-/// is not visible within `timeout` or the child fails.
+/// not the old one, after a directory refresh. `Ok(false)` when the child
+/// fails, does not finish within `timeout`, or has finished and the rename
+/// is not visible; visibility is checked once, after the child exits. The
+/// probe's files are removed on every return, errors included.
 ///
 /// # Errors
-/// `Error::Io` when the probe files cannot be written or the child cannot
-/// be spawned.
+/// `Error::Io` when the probe file cannot be written, the child cannot be
+/// spawned, or its status cannot be read (the child is then killed).
 pub fn rename_visibility_probe(
     dir: &Path,
     child: &mut Command,
@@ -186,6 +190,10 @@ pub fn rename_visibility_probe(
         .create_new(true)
         .open(&from)
         .map_err(|e| Error::io(&from, e))?;
+    let _files = ProbeFiles {
+        from: from.clone(),
+        to: to.clone(),
+    };
     f.write_all(content.as_bytes())
         .map_err(|e| Error::io(&from, e))?;
     f.sync_all().map_err(|e| Error::io(&from, e))?;
@@ -197,8 +205,14 @@ pub fn rename_visibility_probe(
         .map_err(|e| Error::io(dir, e))?;
     let start = Instant::now();
     let status = loop {
-        if let Some(s) = proc.try_wait().map_err(|e| Error::io(dir, e))? {
-            break Some(s);
+        match proc.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = proc.kill();
+                let _ = proc.wait();
+                return Err(Error::io(dir, e));
+            }
         }
         if start.elapsed() > timeout {
             let _ = proc.kill();
@@ -214,11 +228,30 @@ pub fn rename_visibility_probe(
         let read_ok = std::fs::File::open(&to)
             .and_then(|mut f| f.read_to_string(&mut seen))
             .is_ok();
-        read_ok && seen == content && !from.exists()
+        // `Path::exists` is false on any stat error (EACCES, ESTALE), which
+        // would read as "renamed away": only a definite NotFound counts.
+        let from_gone = matches!(
+            std::fs::symlink_metadata(&from),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        read_ok && seen == content && from_gone
     };
-    let _ = std::fs::remove_file(&from);
-    let _ = std::fs::remove_file(&to);
     Ok(visible)
+}
+
+/// The rename probe's two files, removed when the probe returns: a file
+/// left in a record directory makes the next `tm init` there refuse it as
+/// not empty (`E2001`).
+struct ProbeFiles {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+impl Drop for ProbeFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.from);
+        let _ = std::fs::remove_file(&self.to);
+    }
 }
 
 /// The child's half of [`rename_visibility_probe`], for a binary that is
@@ -245,15 +278,12 @@ pub fn rename_probe_child() -> Result<(), Error> {
 #[must_use]
 pub fn is_writable(dir: &Path) -> bool {
     let path = dir.join(format!(".toulmin-probe-{}", random_hex()));
-    let ok = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .is_ok();
-    if ok {
-        let _ = std::fs::remove_file(&path);
-    }
-    ok
+        .is_ok()
+        && std::fs::remove_file(&path).is_ok()
 }
 
 /// `tm doctor`'s locality test for the index and stat cache (3.4): a local
@@ -265,9 +295,124 @@ pub fn is_local_writable_directory(dir: &Path) -> Result<bool, Error> {
     Ok(dir.is_dir() && !is_network(dir)? && is_writable(dir))
 }
 
+/// Make `dir` a directory only `uid` can enter, for the node-local cache
+/// (the design's "Security and privacy": the owner's 0700 directory).
+/// Missing parents are created as usual and `dir` itself with mode 0700.
+/// An existing `dir` must be a directory owned by `uid`, or a symbolic
+/// link owned by `uid` to one (a cache placed on another filesystem); its
+/// group and other permission bits are then cleared, which also tightens
+/// a directory an older `tm` created with the umask's mode. Returns
+/// `Ok(None)` when `dir` is ready, or `Ok(Some(reason))` when it exists in
+/// a form that must not be used: on a shared machine another user can
+/// create `/tmp/toulmin-<uid>` first, as a directory or as a link to one
+/// of theirs, and read or replace what `tm` writes there. A user cannot
+/// create a link owned by someone else, so a link of `uid`'s own is
+/// followed.
+///
+/// # Errors
+/// `Error::Io` when creating, inspecting, or changing `dir` fails.
+pub fn private_directory(dir: &Path, uid: u32) -> Result<Option<String>, Error> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(Error::io(dir, e)),
+    }
+    let link = std::fs::symlink_metadata(dir).map_err(|e| Error::io(dir, e))?;
+    if link.file_type().is_symlink() && link.uid() != uid {
+        return Ok(Some(format!(
+            "{} is a symbolic link owned by uid {}, not by this user (uid {uid})",
+            dir.display(),
+            link.uid()
+        )));
+    }
+    let meta = std::fs::metadata(dir).map_err(|e| Error::io(dir, e))?;
+    if !meta.is_dir() {
+        return Ok(Some(format!("{} is not a directory", dir.display())));
+    }
+    if meta.uid() != uid {
+        return Ok(Some(format!(
+            "{} is owned by uid {}, not by this user (uid {uid})",
+            dir.display(),
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| Error::io(dir, e))?;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing directory is created 0700; an existing one of this user
+    /// is tightened to 0700, also through a link of this user's; a link or
+    /// a directory of another uid, or a file, is refused with a reason and
+    /// left as it was.
+    #[test]
+    fn private_directory_creates_tightens_or_refuses() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        let me = std::fs::metadata(tmp).unwrap().uid();
+        let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().mode() & 0o777;
+
+        let fresh = tmp.join("parent").join("toulmin-1000");
+        assert_eq!(private_directory(&fresh, me).unwrap(), None);
+        assert_eq!(mode(&fresh), 0o700);
+
+        let open = tmp.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(private_directory(&open, me).unwrap(), None);
+        assert_eq!(mode(&open), 0o700);
+
+        let target = tmp.join("theirs");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let link = tmp.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let why = private_directory(&link, me.wrapping_add(1)).unwrap();
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("symbolic link owned by")),
+            "{why:?}"
+        );
+        assert_eq!(mode(&target), 0o777, "the link's target is left as it was");
+        assert_eq!(private_directory(&link, me).unwrap(), None);
+        assert_eq!(
+            mode(&target),
+            0o700,
+            "a link of this user's leads to the directory it names"
+        );
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let file = tmp.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let why = private_directory(&file, me).unwrap();
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("not a directory")),
+            "{why:?}"
+        );
+
+        let why = private_directory(&target, me.wrapping_add(1)).unwrap();
+        assert!(
+            why.as_deref().is_some_and(|w| w.contains("owned by uid")),
+            "{why:?}"
+        );
+        assert_eq!(
+            mode(&target),
+            0o777,
+            "another user's directory is left as it was"
+        );
+    }
 
     #[test]
     fn probes_on_tmp() {
@@ -287,6 +432,20 @@ mod tests {
         assert_eq!(unescape("/mnt/with\\040space"), "/mnt/with space");
         assert_eq!(unescape("plain"), "plain");
         assert_eq!(unescape("x\\"), "x\\");
+    }
+
+    /// A probe whose child cannot be spawned returns the error and leaves
+    /// no probe file behind.
+    #[test]
+    fn a_failed_rename_probe_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut missing = Command::new(dir.path().join("no-such-program"));
+        assert!(rename_visibility_probe(dir.path(), &mut missing, Duration::from_secs(5)).is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "looked for no probe file; got {left:?}");
     }
 
     #[test]

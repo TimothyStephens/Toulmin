@@ -1,0 +1,21 @@
+{
+  "description": "a form feed is not whitespace between tokens (11.18.1: space, tab, CR, LF only)",
+  "input": "a\f< 1",
+  "columns": {
+    "a": "int",
+    "b": "int",
+    "c": "int",
+    "d": "dec",
+    "s": "str",
+    "flag": "bool",
+    "day": "date",
+    "at": "datetime",
+    "log": "dec",
+    "log2 FC": "dec",
+    "and": "bool"
+  },
+  "expect": {
+    "code": "E6006",
+    "field": ""
+  }
+}

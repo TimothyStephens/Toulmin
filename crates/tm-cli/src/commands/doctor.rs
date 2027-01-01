@@ -7,13 +7,13 @@
 use tm_core::ops::doctor;
 use tm_owner_cap::OwnerCap;
 
-use super::{Outcome, Output, Run, open};
+use super::{Outcome, Output, Run, open_for_doctor};
 use crate::doctor_report;
 
 pub fn run(_cap: &OwnerCap) -> Run {
-    let core = open()?;
+    let core = open_for_doctor()?;
     let mut probe = super::init::probe_command()?;
-    let report = doctor::doctor(&core, Some(&mut probe))?;
+    let report = doctor::doctor(&core, Some(&mut probe));
     let exit = match report.refusal() {
         Some(e) => {
             eprintln!("tm: {e}");

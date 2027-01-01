@@ -90,7 +90,7 @@ fn findings(record: &Record) -> Vec<String> {
 
 /// `tm audit` after a tamper (item 80): the report names the finding with
 /// its code in `findings`, in `audit.json`'s `integrity`, on the page, and
-/// in `errors`; `files`, `verdicts`, and `open` are empty; no lock was
+/// in `errors`; `files`, `verdicts`, and `open` are null (not run); no lock was
 /// taken (`HEAD` is byte-for-byte what the tamper left) and no
 /// `audit.completed` was recorded.
 fn audit_names(fx: &mut Fx, name: &str) -> audit::Report {
@@ -495,16 +495,19 @@ fn forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result() {
         let rows = tx
             .query_rows("SELECT body FROM verdicts WHERE ref = 'C1'", &[])
             .unwrap();
+        // The rows come in no stated order: the one to forge is found by
+        // its content.
         let body = rows
             .iter()
             .filter_map(|r| r.text(0))
-            .next_back()
-            .unwrap()
+            .find(|b| b.contains("\"outcome\":\"holds\""))
+            .unwrap_or_else(|| {
+                panic!(
+                    "looked for C1's stored evidence outcome holds in an index row; got {} rows",
+                    rows.len()
+                )
+            })
             .to_owned();
-        assert!(
-            body.contains("\"outcome\":\"holds\""),
-            "looked for C1's stored evidence outcome holds in the index row; got {body}"
-        );
         let forged_body = body.replacen("\"outcome\":\"holds\"", "\"outcome\":\"fails\"", 1);
         let n = tx
             .execute(
@@ -523,11 +526,12 @@ fn forged_verdicts_and_claim_revisions_rows_do_not_change_the_audit_result() {
             )
             .unwrap();
         tx.commit().unwrap();
-        (n, m)
+        (n, m, rows.len())
     };
-    assert!(
-        forged.0 >= 1 && forged.1 >= 1,
-        "looked for C1's verdicts rows and C2's claim_revisions row forged; got {forged:?}"
+    assert_eq!(
+        (forged.0, forged.1),
+        (forged.2, 1),
+        "every verdicts row of C1 and C2's one claim_revisions row forged; got (verdicts updated, revisions updated, verdicts rows) {forged:?}"
     );
     let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap();
     assert!(
@@ -637,9 +641,9 @@ fn forged_latest_fingerprint_changes_no_audit_result() {
     let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
         panic!("looked for the audit to complete on a sound chain with no claims; got {e}")
     });
-    assert!(
-        report.counts.files_rehashed >= 1,
-        "looked for de.tsv among the files re-hashed; got {:?}",
+    assert_eq!(
+        report.counts.files_rehashed, 5,
+        "every registered file on disk is re-hashed, the fixture's five; got {:?}",
         report.counts
     );
     no_change(&report, &real, "re-hash, no claims");
@@ -719,7 +723,7 @@ fn forged_cited_fingerprint_and_spec_rows_do_not_change_the_audit_result() {
     assert_eq!(clean.counts.verdicts_changed, 0, "{:?}", clean.counts);
     let forged = EventId::parse(&format!("sha256:{}", "cd".repeat(32))).unwrap();
     let real = forge_fingerprint(&mut fx, "F1@v1", &forged);
-    let (real_spec, real_spec_fp) = {
+    let real_spec_fp = {
         let mut tx = fx.core.tx().unwrap();
         let rows = tx
             .query_rows(
@@ -747,7 +751,7 @@ fn forged_cited_fingerprint_and_spec_rows_do_not_change_the_audit_result() {
             .unwrap();
         tx.commit().unwrap();
         assert_eq!(n, 1, "looked for one parse_specs row of F1 forged; got {n}");
-        (spec, fp)
+        fp
     };
     let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
         panic!("looked for the audit to complete after F1@v1's fingerprint and F1's spec row were forged; got {e}")
@@ -794,18 +798,20 @@ fn forged_cited_fingerprint_and_spec_rows_do_not_change_the_audit_result() {
         json!(real_spec_fp),
         "the recorded spec fingerprint is the chain's, not the forged row's; got {body:?}"
     );
-    let _ = real_spec;
 }
 
 /// Item 80's binding of each chain event to the row that names it (review
 /// m1, 2026-12-12): a `parse_specs.event_id` or `file_versions.event_id`
-/// pointing at another file's real event is `E2103`, from the audit and
-/// from a claim check, rather than read as this file's spec or
-/// fingerprint. Two halves on fresh fixtures: F1's `parse_specs` row made
-/// to name F2's `file.parse_spec_set`, and F1@v1's `file_versions` row
-/// made to name F2@v1's `file.version_added`.
+/// pointing at another file's real event is `E2103` from a claim check,
+/// rather than read as this file's spec or fingerprint; the audit, whose
+/// chain verified clean, takes the same `E2103` as the index's, rebuilds
+/// it under its lock and completes (decisions, 2026-12-30), after which
+/// the check runs. Two halves on fresh fixtures: F1's `parse_specs` row
+/// made to name F2's `file.parse_spec_set`, and F1@v1's `file_versions`
+/// row made to name F2@v1's `file.version_added`.
 #[test]
-fn a_file_versions_or_parse_specs_event_id_naming_another_files_event_is_e2103() {
+fn a_file_versions_or_parse_specs_event_id_naming_another_files_event_is_e2103_at_the_check_and_rebuilt_by_the_audit()
+ {
     fn rebind(fx: &mut Fx, update: &str, what: &str) {
         let mut tx = fx.core.tx().unwrap();
         let n = tx.execute(update, &[]).unwrap();
@@ -813,17 +819,6 @@ fn a_file_versions_or_parse_specs_event_id_naming_another_files_event_is_e2103()
         assert_eq!(n, 1, "looked for one {what} row rebound; got {n}");
     }
     fn expect_e2103(fx: &mut Fx, what: &str) {
-        match audit::audit(&mut fx.core, &fx.cap, &Args::default()) {
-            Ok(r) => panic!(
-                "{what}: looked for E2103 from the audit; got a report with {} changed verdicts, {} mismatches, and errors {:?}",
-                r.counts.verdicts_changed, r.counts.mismatches, r.errors
-            ),
-            Err(e) => assert_eq!(
-                e.catalog_code(),
-                Some(Code::E2103),
-                "{what}: looked for E2103 from the audit, the event being another file's; got {e}"
-            ),
-        }
         match tm_core::ops::claim_check::recheck(
             &mut fx.core,
             &fx.cap,
@@ -839,6 +834,29 @@ fn a_file_versions_or_parse_specs_event_id_naming_another_files_event_is_e2103()
                 "{what}: looked for E2103 from the re-check of C1, the event being another file's; got {e}"
             ),
         }
+        let report = audit::audit(&mut fx.core, &fx.cap, &Args::default()).unwrap_or_else(|e| {
+            panic!("{what}: looked for the audit to rebuild the index and complete; got {e}")
+        });
+        assert_eq!(
+            (report.counts.verdicts_changed, report.counts.mismatches),
+            (0, 0),
+            "{what}: the chain's verdicts and bytes stand; got {:?}",
+            report.counts
+        );
+        assert!(report.event.is_some(), "{what}: audit.completed recorded");
+        let rechecked = tm_core::ops::claim_check::recheck(
+            &mut fx.core,
+            &fx.cap,
+            ClaimRef::parse("C1").unwrap(),
+        )
+        .unwrap_or_else(|e| {
+            panic!("{what}: looked for C1 re-checked over the rebuilt index; got {e}")
+        });
+        assert_eq!(
+            rechecked.checked.event.body()["assertion"]["outcome"],
+            json!("holds"),
+            "{what}: C1 holds over the chain's spec and bytes"
+        );
     }
 
     let mut fx = Fx::with_claims();

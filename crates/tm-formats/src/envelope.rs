@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::canonical;
 use crate::errors::{Code, Error, ptr};
 use crate::events::{Event, EventType, KnownEvent, OpaqueEvent, is_at, nested_version_above};
-use crate::id::{EventId, id_of, is_sha256, positive};
+use crate::id::{EventId, derive_id, is_sha256, positive};
 use crate::version;
 
 /// `actor.kind`.
@@ -155,7 +155,7 @@ fn int_at_least(m: &Map<String, Value>, key: &str, min: u64) -> Result<u64, Erro
 /// `E1001` if the envelope cannot be canonicalized.
 pub fn line_of(envelope: &Value) -> Result<(String, EventId), Error> {
     let mut text = canonical::canonical(envelope)?;
-    let id = id_of(envelope)?;
+    let id = derive_id(text.as_bytes());
     if text.pop() != Some('}') {
         return Err(e("", "an envelope is an object"));
     }

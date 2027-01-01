@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
+use std::io::Read as _;
 use std::path::Path;
 
 use crate::Error;
@@ -59,14 +60,16 @@ pub fn random_hex() -> String {
         match rustix::rand::getrandom(&mut buf[filled..], rustix::rand::GetRandomFlags::empty()) {
             Ok(n) => filled += n,
             Err(rustix::io::Errno::INTR) => {}
-            // Before the random pool is ready, or on a kernel without
-            // getrandom: fall back to time and address entropy.
+            // On a kernel without getrandom, or where a seccomp filter
+            // refuses it: the device, then time and address entropy.
             Err(_) => {
-                let t = Time::now();
-                let seed = t.secs.cast_unsigned()
-                    ^ (u64::from(t.nanos) << 32)
-                    ^ ((&raw const buf) as usize as u64);
-                buf = seed.to_le_bytes();
+                if !fill_from_urandom(&mut buf[filled..]) {
+                    let t = Time::now();
+                    let seed = t.secs.cast_unsigned()
+                        ^ (u64::from(t.nanos) << 32)
+                        ^ ((&raw const buf) as usize as u64);
+                    buf = seed.to_le_bytes();
+                }
                 break;
             }
         }
@@ -77,9 +80,23 @@ pub fn random_hex() -> String {
     })
 }
 
+/// Fill `buf` from `/dev/urandom`; false when it cannot be read whole.
+fn fill_from_urandom(buf: &mut [u8]) -> bool {
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_fallback_fills_the_buffer() {
+        let mut buf = [0u8; 16];
+        assert!(fill_from_urandom(&mut buf));
+        assert!(buf.iter().any(|b| *b != 0));
+    }
 
     #[test]
     fn marker_and_rule() {

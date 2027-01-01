@@ -73,13 +73,17 @@ pub fn tm_data_text(calls: &[Call]) -> String {
     script_json(&list)
 }
 
-/// JSON text safe inside a `<script type="application/json">` element.
+/// JSON text safe inside a `<script type="application/json">` element:
+/// `<`, `>`, `&`, and the separators U+2028 and U+2029 (line ends to a
+/// script parser that predates ES2019) as `\u` escapes.
 #[must_use]
 pub fn script_json(v: &Value) -> String {
     v.to_string()
         .replace('&', "\\u0026")
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// The Markdown sanitizer for owner- and agent-written strings (11.20;
@@ -105,14 +109,18 @@ pub fn markdown(text: &str) -> String {
 /// element (`title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`,
 /// `plaintext`, `noscript`, `style`, `script`), which a test holds them to.
 #[must_use]
-pub fn sanitizer() -> ammonia::Builder<'static> {
-    let mut builder = ammonia::Builder::default();
-    builder
-        .rm_tags(&["img"])
-        .link_rel(Some("noopener noreferrer"))
-        .url_schemes(["http", "https", "mailto"].into_iter().collect())
-        .url_relative(ammonia::UrlRelative::Deny);
-    builder
+pub fn sanitizer() -> &'static ammonia::Builder<'static> {
+    static SANITIZER: std::sync::LazyLock<ammonia::Builder<'static>> =
+        std::sync::LazyLock::new(|| {
+            let mut builder = ammonia::Builder::default();
+            builder
+                .rm_tags(&["img"])
+                .link_rel(Some("noopener noreferrer"))
+                .url_schemes(["http", "https", "mailto"].into_iter().collect())
+                .url_relative(ammonia::UrlRelative::Deny);
+            builder
+        });
+    &SANITIZER
 }
 
 /// [`markdown`] for a string shown inline (a title, a sentence in a table
@@ -364,8 +372,9 @@ pub fn outcome_html(check: &str, outcome: Option<&str>, error_code: Option<&str>
     }
 }
 
-/// One cell listing a claim's checks (the index, a report page, a file
-/// page; 11.20): a check that does not hold is listed first, and the cell's
+/// One cell listing a claim's checks (a claim link on the index, a claim
+/// page, or a file page; 11.20; a report page shows the two outcomes in
+/// columns of their own, through `outcome_html`): a check that does not hold is listed first, and the cell's
 /// class is `checks all-hold` only when every check holds (a qualitative
 /// claim's one check is its evidence: `assertion` is the shown outcome,
 /// `crate::read::claims::shown_assertion`, `None` only for a claim with no

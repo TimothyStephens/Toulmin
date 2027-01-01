@@ -5,7 +5,7 @@
 <tr><th>Description</th><td>{{ description_html|safe }}</td></tr>
 <tr><th>Source</th><td>{{ source_html|safe }}</td></tr>
 {% for a in attributes %}<tr><th>{{ a.name }}</th><td>{{ a.value }}</td></tr>{% endfor %}
-<tr><th>Flags and labels</th><td>{% for f in flags %}<span class="flag{% if f.kind == "label" %} label{% endif %}" title="{{ f.reason }}; next: {{ f.next }}">{{ f.name }}</span> on {{ f.subject }} {% endfor %}</td></tr>
+<tr><th>Flags and labels</th><td>{% for f in flags %}<span class="flag{% if f.kind == "label" %} label{% endif %}" title="{{ f.reason }}; next: {{ f.next }}">{{ f.name }}</span> on {{ f.subject }} <span class="muted">({{ f.reason }}; next: {{ f.next }})</span> {% endfor %}</td></tr>
 </table>
 <h2>Versions</h2>
 {% if versions.is_empty() %}<p>No version yet (registered with <code>--defer-hash</code>; <code>tm file hash</code> adds the first).</p>{% endif %}

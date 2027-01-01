@@ -31,8 +31,10 @@ pub struct Output {
     pub text: String,
 }
 
-/// A command's outcome: what to print and the exit code (0, or 4 for an
-/// audit that found an integrity failure).
+/// A command's outcome: what to print and the exit code: 0; 4 for an
+/// audit that found an integrity failure; or, for `tm doctor`, the code of
+/// the refusal its report names (1 for a catalog error), with the report
+/// still printed.
 pub struct Outcome {
     /// What to print.
     pub output: Output,
@@ -121,6 +123,18 @@ pub fn open_unsynced() -> Result<Core> {
     let cwd = cwd()?;
     let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
     let mut core = Core::open_unsynced(&root, Dirs::from_env(), SourceKind::Cli)?;
+    core.cwd = Some(cwd);
+    core.on_wait = on_wait;
+    Ok(core)
+}
+
+/// As [`open`] for `tm doctor`: no index catch-up, and an in-memory index
+/// when the real one cannot be opened, so the report is printed where
+/// the open would have failed (`Core::open_for_doctor`).
+pub fn open_for_doctor() -> Result<Core> {
+    let cwd = cwd()?;
+    let root = tm_core::project::find_repo_root(&cwd).unwrap_or_else(|| cwd.clone());
+    let mut core = Core::open_for_doctor(&root, Dirs::from_env(), SourceKind::Cli)?;
     core.cwd = Some(cwd);
     core.on_wait = on_wait;
     Ok(core)

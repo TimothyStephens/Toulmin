@@ -123,12 +123,38 @@ fn no_check_is_shown_as_holds_with_another_outcome_in_the_record() {
             paired += 1;
         }
     }
+    // A listing of every claim shows one evidence span per claim and one
+    // assertion span per claim whose record has an assertion outcome
+    // (`outcome_html` renders no span for a check that did not run), so
+    // the index and the report page, whose ten spans cite the ten claims,
+    // each show exactly that many; every claim page shows at least its own.
+    let listing: usize = recorded
+        .values()
+        .map(|(_, assertion)| 1 + usize::from(assertion.is_some()))
+        .sum();
+    assert_eq!(
+        listing, 17,
+        "ten evidence checks and seven assertions; got {recorded:?}"
+    );
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert_eq!(
+        outcome_spans(&index).len(),
+        listing,
+        "the index shows every claim's checks once; {}",
+        crate::common::excerpt(&index)
+    );
+    let report = std::fs::read_to_string(out.join("reports/T1.html")).unwrap();
+    assert_eq!(
+        outcome_spans(&report).len(),
+        listing,
+        "the report page shows every span's claim's checks once; {}",
+        crate::common::excerpt(&report)
+    );
     assert!(
-        paired >= 40,
-        "looked for an outcome span per claim and check on every page; paired only {paired}"
+        paired >= 3 * listing,
+        "looked for the index's, the report page's, and the claim pages' own spans at least; paired only {paired}"
     );
     // The failing check is shown as fails wherever C2 appears.
-    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
     let c2_row = outcome_spans(&index)
         .into_iter()
         .filter(|(at, _, _)| ref_before(&index, *at).as_deref() == Some("C2"))

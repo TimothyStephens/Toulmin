@@ -1,0 +1,38 @@
+{
+  "verdict": "holds",
+  "steps": [
+    {
+      "rows": 2,
+      "description": "Keep rows where `café` > 1 (missing values excluded); 2 of 3 rows remain."
+    }
+  ],
+  "columns": [
+    "id",
+    "café"
+  ],
+  "final_rows": [
+    {
+      "id": {
+        "t": "str",
+        "v": "b"
+      },
+      "café": {
+        "t": "int",
+        "v": "2"
+      }
+    },
+    {
+      "id": {
+        "t": "str",
+        "v": "c"
+      },
+      "café": {
+        "t": "int",
+        "v": "3"
+      }
+    }
+  ],
+  "final_rows_hash": "sha256:53b7c42e23754b98eb5e43bddf5da72c26c5e044f35b28458937053a700cecbc",
+  "key_map_hash": "sha256:8781397e830c6bdbe95d61d7d8a0b7cd130d6ad5d6d789d297885874e817beb1",
+  "error": null
+}

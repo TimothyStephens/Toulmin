@@ -51,7 +51,11 @@ pub fn render(r: &Report) -> String {
     let _ = writeln!(
         out,
         "glibc: {}",
-        r.glibc.as_deref().unwrap_or("unknown (static binary)")
+        r.glibc.as_deref().unwrap_or(if r.build == "musl" {
+            "none (static musl binary)"
+        } else {
+            "unknown (getconf GNU_LIBC_VERSION failed)"
+        })
     );
     match &r.duckdb {
         Some((v, ext, build)) => {
@@ -68,10 +72,23 @@ pub fn render(r: &Report) -> String {
         None => out.push_str("DuckDB: did not open\n"),
     }
     match &r.lock_holder {
+        Some(h) if h.get("unreadable").is_some() => {
+            let _ = writeln!(
+                out,
+                "lock: unreadable ({})",
+                h["unreadable"].as_str().unwrap_or_default()
+            );
+        }
         Some(h) => {
             let _ = writeln!(out, "lock: held ({h})");
         }
         None => out.push_str("lock: not held\n"),
+    }
+    if let Some(why) = &r.index_open_error {
+        let _ = writeln!(
+            out,
+            "index: cannot be opened ({why}); this report ran on an in-memory index with default settings"
+        );
     }
     if let Some(e) = r.refusal() {
         let _ = writeln!(out, "refused: {} {}", e.code, e.message);

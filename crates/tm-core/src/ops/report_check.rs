@@ -4,15 +4,17 @@
 //! claim's current sentence. `tm report add` and `tm status` run the same
 //! rescan.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use tm_claims::drift::{Drift, drift};
 use tm_claims::spans::scan;
 use tm_formats::id::{ClaimRef, ReportHandle};
 use tm_index::Param;
 
+use crate::Result;
 use crate::ops::{Core, reports};
 use crate::read::claims::{claim_row, revision_content};
-use crate::{Code, Error, Result};
 
 /// One scanned span as the `spans` table holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,9 +48,10 @@ impl SpanRow {
 /// Scan one registered report's file now.
 ///
 /// # Errors
-/// `Error::Io` when the file does not read.
+/// `E3001` when the path resolves outside the repository; `Error::Io` when
+/// the file does not read.
 pub fn spans_of_report(core: &Core, rel: &str) -> Result<Vec<tm_claims::Span>> {
-    let text = crate::read_text(&core.project.abs(rel))?;
+    let text = crate::read_text(&core.project.abs_inside(rel)?)?;
     Ok(scan(&text))
 }
 
@@ -77,22 +80,40 @@ fn rows_of(report: ReportHandle, spans: &[tm_claims::Span]) -> Vec<SpanRow> {
     out
 }
 
+/// Scan every registered report, and `also` (a repository-relative path
+/// about to be registered), without writing anything: the check a command
+/// makes before its commit, so a report that does not read refuses the
+/// command with nothing recorded, instead of failing the rescan after the
+/// commit (full review row 27). A missing report file is skipped, as the
+/// rescan skips it.
+///
+/// # Errors
+/// `Error::Index`; `E3001` for a report path that resolves outside the
+/// repository; `Error::Io` for a report file that exists but does not
+/// read.
+pub fn preflight(core: &mut Core, also: Option<&str>) -> Result<()> {
+    let list = core.read(reports)?;
+    let paths = list.iter().map(|r| r.path.as_str()).chain(also);
+    for rel in paths {
+        if core.project.abs(rel).is_file() {
+            spans_of_report(core, rel)?;
+        }
+    }
+    Ok(())
+}
+
 /// Rescan every registered report and rewrite `spans` (11.17). A report
 /// whose file is missing keeps no rows. Returns every span.
 ///
 /// # Errors
-/// `Error::Index`; `Error::Io` for a report file that exists but does not
+/// `Error::Index`; `E3001` for a report path that resolves outside the
+/// repository; `Error::Io` for a report file that exists but does not
 /// read.
 pub fn rescan(core: &mut Core) -> Result<Vec<SpanRow>> {
-    let list = {
-        let mut tx = core.tx()?;
-        let r = reports(&mut tx)?;
-        tx.rollback()?;
-        r
-    };
+    let list = core.read(reports)?;
     let mut all = Vec::new();
     for r in list {
-        let path = core.project.abs(&r.path);
+        let path = core.project.abs_inside(&r.path)?;
         if !path.is_file() {
             continue;
         }
@@ -137,7 +158,7 @@ pub fn stored_spans(
             vec![Param::from(r.to_string())],
         ),
         None => (
-            "SELECT report, ref, line, pos, sentence, inline_code, section_kind, attributes FROM spans ORDER BY report, line, pos",
+            "SELECT report, ref, line, pos, sentence, inline_code, section_kind, attributes FROM spans ORDER BY CAST(substr(report, 2) AS INTEGER), line, pos",
             Vec::new(),
         ),
     };
@@ -215,14 +236,22 @@ pub fn drifts(core: &mut Core, report: Option<ReportHandle>) -> Result<Vec<SpanD
     let mut tx = core.index.begin()?;
     let spans = stored_spans(&mut tx, report)?;
     let mut out = Vec::new();
+    // A ref cited by many spans is looked up once.
+    let mut current: BTreeMap<ClaimRef, (Option<String>, Option<tm_claims::State>)> =
+        BTreeMap::new();
     for s in spans {
-        let row = claim_row(&mut tx, s.claim_ref)?;
-        let (sentence, state) = match &row {
-            Some(r) => (
-                Some(revision_content(&mut tx, &r.current_revision)?.sentence),
-                Some(r.state),
-            ),
-            None => (None, None),
+        let (sentence, state) = if let Some(found) = current.get(&s.claim_ref) {
+            found.clone()
+        } else {
+            let found = match claim_row(&mut tx, s.claim_ref)? {
+                Some(r) => (
+                    Some(revision_content(&mut tx, &r.current_revision)?.sentence),
+                    Some(r.state),
+                ),
+                None => (None, None),
+            };
+            current.insert(s.claim_ref, found.clone());
+            found
         };
         let span = tm_claims::Span {
             claim_ref: s.claim_ref,
@@ -254,13 +283,5 @@ pub fn check(core: &mut Core, report: Option<&str>) -> Result<Vec<SpanDrift>> {
         None => None,
     };
     rescan(core)?;
-    if let Some(h) = handle {
-        let mut tx = core.tx()?;
-        let known = reports(&mut tx)?.iter().any(|r| r.report == h);
-        tx.rollback()?;
-        if !known {
-            return Err(Error::code(Code::E6201, format!("no report {h}")));
-        }
-    }
     drifts(core, handle)
 }

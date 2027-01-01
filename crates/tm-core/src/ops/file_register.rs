@@ -100,7 +100,9 @@ fn entries(abs: &Path, rel: &str, cand: &Candidate) -> Vec<Entry> {
 /// `file.checksum_checked`; item 50).
 ///
 /// # Errors
-/// `E3006` list unreadable; `E3004` mismatch; `Error::Io`.
+/// `E3006` list unreadable (a list that cannot be opened or read, an
+/// empty list, a line in neither form, mixed algorithms); `E3004`
+/// mismatch; `Error::Io` for an MD5 list whose entry cannot be read.
 pub fn compare_checksums(
     list: &Path,
     abs: &Path,
@@ -109,7 +111,12 @@ pub fn compare_checksums(
     file: FileHandle,
     version: &VersionHandle,
 ) -> Result<(Compared, KnownEvent)> {
-    let text = crate::read_text(list)?;
+    let text = crate::read_text(list).map_err(|e| {
+        Error::code(
+            Code::E3006,
+            format!("the checksum list {} cannot be read: {e}", list.display()),
+        )
+    })?;
     let lines = checksum::parse_checksums(&text)?;
     let compared = checksum::compare(&lines, &entries(abs, rel, cand))?;
     if let Some(e) = compared.refusal() {
@@ -134,19 +141,27 @@ pub fn register(core: &mut Core, cap: &OwnerCap, args: &Args<'_>) -> Result<Regi
             format!("{} does not exist", abs.display()),
         ));
     }
+    let already = || {
+        Error::code(
+            Code::E3201,
+            format!("cannot register this file: {rel} is already registered"),
+        )
+    };
     {
         let mut tx = core.tx()?;
         if file_by_path(&mut tx, &rel)?.is_some() {
-            return Err(Error::code(
-                Code::E3201,
-                format!("cannot register this file: {rel} is already registered"),
-            ));
+            return Err(already());
         }
         tx.rollback()?;
     }
     let mut locked = core.lock(cap)?;
+    // Again under the lock: another `tm file register` of the same path
+    // may have committed while this one waited for it.
     let handle = {
         let mut tx = locked.core.tx()?;
+        if file_by_path(&mut tx, &rel)?.is_some() {
+            return Err(already());
+        }
         let h = next_file_handle(&mut tx)?;
         tx.rollback()?;
         h

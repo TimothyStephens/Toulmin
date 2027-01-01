@@ -101,6 +101,9 @@ pub enum NextScan {
 /// `None` when they are unavailable (item 48's trust model: the parse
 /// cache is then not read).
 struct Cited {
+    /// The table once loaded ([`cited_table`]): every citation of the
+    /// version and the Checker's run share one load.
+    table: std::cell::OnceCell<(RecordBatch, ParseSpec)>,
     file: FileRow,
     row: VersionRow,
     facts: VersionFacts,
@@ -118,8 +121,13 @@ fn locate(
     file: &FileRow,
     row: &VersionRow,
 ) -> (VersionFacts, Option<Bytes>, Option<EventId>) {
-    let path = env.project.abs(&file.identity.path);
-    let on_disk = path.is_file() || path.is_dir();
+    // A path that resolves outside the repository is not on disk for a
+    // check: its bytes are never read (the kept copy serves, if any).
+    let (path, inside) = match env.project.abs_inside(&file.identity.path) {
+        Ok(p) => (p, true),
+        Err(_) => (env.project.abs(&file.identity.path), false),
+    };
+    let on_disk = inside && (path.is_file() || path.is_dir());
     let disk = if on_disk {
         super::file_register::candidate(env, &path)
             .ok()
@@ -180,6 +188,7 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
         out.insert(
             key,
             Cited {
+                table: std::cell::OnceCell::new(),
                 file,
                 row,
                 facts,
@@ -195,12 +204,16 @@ fn cited_versions(core: &mut Core, content: &Content) -> Result<BTreeMap<String,
 /// A cited version's table from its pinned bytes ([`table_of`]): `E6001`
 /// without a parse spec, `E3203` when the bytes are unavailable.
 fn cited_table(env: Env<'_>, cv: &Cited) -> Result<(RecordBatch, ParseSpec)> {
+    if let Some(loaded) = cv.table.get() {
+        return Ok(loaded.clone());
+    }
     let (spec, spec_fp) = cv.spec.clone().ok_or_else(|| no_spec(&cv.file.identity))?;
     let bytes = cv
         .bytes
         .as_ref()
         .ok_or_else(|| bytes_missing(env, &cv.file.identity, &cv.row))?;
     let batch = table_of(env, &cv.file.identity, &cv.row, bytes, &spec, &spec_fp)?;
+    let _ = cv.table.set((batch.clone(), spec.clone()));
     Ok((batch, spec))
 }
 
@@ -574,7 +587,10 @@ pub struct Rechecked {
 /// `claim.check` row).
 ///
 /// # Errors
-/// `E6201` unknown ref; the checks' codes; the lock's and the append's.
+/// `E6201` unknown ref; the checks' codes; `E6202` when another command
+/// revised the claim between this one's read and its lock (the check ran
+/// on the earlier revision; nothing recorded; run again); the lock's and
+/// the append's.
 pub fn recheck(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Result<Rechecked> {
     let (row, content) = {
         let mut tx = core.tx()?;
@@ -589,6 +605,14 @@ pub fn recheck(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Result<R
         .ok_or_else(|| Error::code(Code::E2103, "claims.current_revision is not an ID"))?;
     let checked = check(core, claim_ref, &revision, row.kind, &content, limit)?;
     let mut locked = core.lock(cap)?;
+    let now = crate::ops::claim_row_under_lock(&mut locked, claim_ref)?;
+    if now.current_revision != row.current_revision {
+        return Err(crate::ops::revision_moved(
+            claim_ref,
+            &row.current_revision,
+            &now.current_revision,
+        ));
+    }
     let committed = locked.commit(&owner(cap), std::slice::from_ref(&checked.event))?;
     locked.release()?;
     Ok(Rechecked {
@@ -603,6 +627,6 @@ pub fn recheck(core: &mut Core, cap: &OwnerCap, claim_ref: ClaimRef) -> Result<R
 /// # Errors
 /// `Error::Io` when the file does not read.
 pub fn report_fingerprint(core: &Core, rel: &str) -> Result<EventId> {
-    let path = core.project.abs(rel);
+    let path = core.project.abs_inside(rel)?;
     Ok(tm_fsfacts::hash::hash_file(&path, &core.settings.hash_settings())?.fingerprint)
 }

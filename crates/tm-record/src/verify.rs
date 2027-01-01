@@ -12,7 +12,7 @@ use tm_formats::id::EventId;
 use crate::head::Head;
 use crate::scan::{Position, StoredEvent, parse_stored};
 use crate::segment::{self, FrameError, LoadError, id_from_digest, payload_hash, split_lines};
-use crate::{Record, Result};
+use crate::{Error, Record, Result};
 
 /// What verification found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -158,40 +158,121 @@ impl Record {
             epoch: 0,
         };
         let mut open_clean = true;
-        for n in 1..=head.segment {
+        // The walk goes one past the last segment present at most: a HEAD
+        // claiming a segment far beyond them is one finding, not billions
+        // of "segment is missing" findings.
+        let present = segment::highest_present(&main)?;
+        let reach = head.segment.min(present.saturating_add(1));
+        for n in 1..=reach {
             let before = findings.len();
             self.verify_segment(n, &head, &mut link, &mut findings)?;
             if n == head.segment {
                 open_clean = findings.len() == before;
             }
         }
-        let next = segment::forms(&main, head.segment + 1);
+        if reach < head.segment {
+            findings.push(Finding {
+                kind: FindingKind::HeadFieldMismatch,
+                segment: Some(head.segment),
+                offset: None,
+                object: None,
+                message: format!(
+                    "HEAD.segment {} but the last segment present is {present}",
+                    head.segment
+                ),
+            });
+        }
+        self.head_findings(&head, &link, present, open_clean, &mut findings)?;
+        self.verify_objects(&mut findings)?;
+        Ok(findings)
+    }
+
+    /// Load segment `n` for verification; `None` (after a finding) when it
+    /// is missing or does not decode.
+    fn load_for_verify(
+        &self,
+        n: u64,
+        head: &Head,
+        link: &mut Link,
+        findings: &mut Vec<Finding>,
+    ) -> Result<Option<segment::Loaded>> {
+        match segment::load(&self.main_dir(), n) {
+            Ok(Some(l)) => Ok(Some(l)),
+            Ok(None) => {
+                if !(n == head.segment && head.offset == 0) {
+                    findings.push(at(
+                        FindingKind::SegmentLineRemoved,
+                        n,
+                        0,
+                        format!("segment {n} is missing"),
+                    ));
+                    link.prev_id = None;
+                }
+                Ok(None)
+            }
+            Err(LoadError::PackedCorrupt(_, why)) => {
+                findings.push(at(FindingKind::PackedSegmentCorrupt, n, 0, why));
+                link.prev_id = None;
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The findings about `HEAD` itself and the segments around it, once
+    /// the walk is done: a segment beyond `HEAD.segment`, and HEAD's
+    /// `last_id`, `seq`, `batch` and `epoch` against the last event read
+    /// (only when the chain linked up to it).
+    fn head_findings(
+        &self,
+        head: &Head,
+        link: &Link,
+        present: u64,
+        open_clean: bool,
+        findings: &mut Vec<Finding>,
+    ) -> Result<()> {
+        let main = self.main_dir();
+        let next = segment::forms(&main, head.segment.saturating_add(1));
         if next == (true, false)
             && segment::forms(&main, head.segment) == (false, true)
             && open_clean
         {
             // 3.1: the uncommitted segment a crash after a completed sealing
             // leaves behind; the next lock removes it.
-            let len = segment::plain_len(&main, head.segment + 1)?;
+            let len = segment::plain_len(&main, head.segment.saturating_add(1))?;
             findings.push(at(
                 FindingKind::TornTailBeyondHead,
-                head.segment + 1,
+                head.segment.saturating_add(1),
                 0,
                 format!(
                     "{len} bytes in segment {} after the sealed HEAD.segment {}",
-                    head.segment + 1,
+                    head.segment.saturating_add(1),
                     head.segment
                 ),
             ));
         } else if next != (false, false) {
             findings.push(Finding {
                 kind: FindingKind::HeadFieldMismatch,
-                segment: Some(head.segment + 1),
+                segment: Some(head.segment.saturating_add(1)),
                 offset: None,
                 object: None,
                 message: format!(
                     "segment {} exists beyond HEAD.segment {}",
-                    head.segment + 1,
+                    head.segment.saturating_add(1),
+                    head.segment
+                ),
+            });
+        }
+        if present > head.segment.saturating_add(1) {
+            // The writer refuses to roll into a segment that exists, so a
+            // stray one is reported before the chain reaches it.
+            findings.push(Finding {
+                kind: FindingKind::HeadFieldMismatch,
+                segment: Some(present),
+                offset: None,
+                object: None,
+                message: format!(
+                    "segment {present} exists beyond HEAD.segment {}",
                     head.segment
                 ),
             });
@@ -230,41 +311,23 @@ impl Record {
                     ),
                 });
             }
-        }
-        self.verify_objects(&mut findings)?;
-        Ok(findings)
-    }
-
-    /// Load segment `n` for verification; `None` (after a finding) when it
-    /// is missing or does not decode.
-    fn load_for_verify(
-        &self,
-        n: u64,
-        head: &Head,
-        link: &mut Link,
-        findings: &mut Vec<Finding>,
-    ) -> Result<Option<segment::Loaded>> {
-        match segment::load(&self.main_dir(), n) {
-            Ok(Some(l)) => Ok(Some(l)),
-            Ok(None) => {
-                if !(n == head.segment && head.offset == 0) {
-                    findings.push(at(
-                        FindingKind::SegmentLineRemoved,
-                        n,
-                        0,
-                        format!("segment {n} is missing"),
-                    ));
-                    link.prev_id = None;
-                }
-                Ok(None)
+            // 3.1: the next taker's epoch is HEAD.epoch + 1, so a HEAD
+            // whose epoch fell below the last batch's would let a new
+            // epoch repeat one already on the chain.
+            if head.epoch < link.epoch {
+                findings.push(Finding {
+                    kind: FindingKind::HeadFieldMismatch,
+                    segment: None,
+                    offset: None,
+                    object: None,
+                    message: format!(
+                        "HEAD.epoch {} is below the last batch's epoch {}",
+                        head.epoch, link.epoch
+                    ),
+                });
             }
-            Err(LoadError::PackedCorrupt(_, why)) => {
-                findings.push(at(FindingKind::PackedSegmentCorrupt, n, 0, why));
-                link.prev_id = None;
-                Ok(None)
-            }
-            Err(e) => Err(e.into()),
         }
+        Ok(())
     }
 
     fn verify_segment(
@@ -279,7 +342,6 @@ impl Record {
         };
         let len = loaded.bytes.len() as u64;
         let mut end = len;
-        let mut offset_checked = false;
         if n == head.segment {
             if head.offset > len {
                 findings.push(at(
@@ -291,14 +353,27 @@ impl Record {
                         head.offset
                     ),
                 ));
-                offset_checked = true;
             } else {
                 end = head.offset;
             }
         }
-        let mut walked_to = 0u64;
         let mut broke = false;
+        let mut head_inside = false;
         for frame in segment::frames(&loaded.bytes, 0, end) {
+            // HEAD.offset cut into a batch that is whole in the file: that is
+            // a wrong HEAD.offset (3.1), not a removed line or changed byte.
+            if let Err(FrameError::BadHeader { offset } | FrameError::Short { offset, .. }) = &frame
+                && n == head.segment
+                && end < len
+                && let Some(batch_end) = batch_past(&loaded.bytes, *offset, end)
+            {
+                let msg =
+                    format!("HEAD.offset {end} is inside the batch from {offset} to {batch_end}");
+                findings.push(at(FindingKind::HeadOffsetMismatch, n, end, msg));
+                head_inside = true;
+                broke = true;
+                break;
+            }
             match frame {
                 Err(FrameError::BadHeader { offset }) => {
                     findings.push(at(
@@ -327,26 +402,13 @@ impl Record {
                     broke = true;
                     break;
                 }
-                Ok(frame) => {
-                    walked_to = frame.end;
-                    verify_batch(n, &frame, link, findings);
-                }
+                Ok(frame) => verify_batch(n, &frame, link, findings),
             }
         }
         if broke {
             link.prev_id = None;
-        } else if n == head.segment && !offset_checked && walked_to != end {
-            findings.push(at(
-                FindingKind::HeadOffsetMismatch,
-                n,
-                head.offset,
-                format!(
-                    "HEAD.offset {} is inside a batch (batches end at {walked_to})",
-                    head.offset
-                ),
-            ));
         }
-        if n == head.segment && len > head.offset {
+        if n == head.segment && len > head.offset && !head_inside {
             if loaded.form == segment::Form::Packed {
                 // 3.1: the writer never seals past HEAD.offset, and nothing
                 // truncates a packed segment; the lock refuses it the same way.
@@ -371,6 +433,10 @@ impl Record {
         Ok(())
     }
 
+    /// Each kept object decoded and hashed as a stream, so an object of
+    /// any size costs one buffer: an object that does not decode, whose
+    /// bytes hash to another fingerprint, or that cannot be opened or read
+    /// is `kept_byte_changed`.
     fn verify_objects(&self, findings: &mut Vec<Finding>) -> Result<()> {
         for fp in self.objects()? {
             let path = self.object_path(&fp);
@@ -381,21 +447,86 @@ impl Record {
                 object: Some(fp.clone()),
                 message: msg,
             };
-            let compressed = match std::fs::read(&path) {
-                Ok(b) => b,
-                Err(e) => return Err(crate::Error::io(&path, e)),
-            };
-            match zstd::decode_all(&compressed[..]) {
-                Ok(bytes) => {
-                    let computed = id_from_digest(&Sha256::digest(&bytes));
-                    if computed != fp {
-                        findings.push(finding(format!("bytes hash to {computed}")));
-                    }
+            // An object that cannot be opened or read (a directory, a
+            // permission, a bad block) is this object's finding, not the
+            // end of the audit.
+            let file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    findings.push(finding(format!("cannot be read: {e}")));
+                    continue;
                 }
-                Err(e) => findings.push(finding(format!("does not decode: {e}"))),
+            };
+            let mut source = Recorded {
+                inner: file,
+                error: None,
+            };
+            match hash_decoded(&mut source) {
+                Ok(computed) if computed == fp => {}
+                Ok(computed) => findings.push(finding(format!("bytes hash to {computed}"))),
+                Err(e) => match source.error.take() {
+                    Some(read) => findings.push(finding(format!("cannot be read: {read}"))),
+                    None => findings.push(finding(format!("does not decode: {e}"))),
+                },
             }
         }
         Ok(())
+    }
+}
+
+/// A reader that keeps the first error its inner reader returned, so a
+/// failure reading the object's file can be told apart from a zstd frame
+/// that does not decode, which the decoder reports through the same
+/// `io::Error` type.
+struct Recorded<R> {
+    inner: R,
+    error: Option<std::io::Error>,
+}
+
+impl<R: std::io::Read> std::io::Read for Recorded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|e| {
+            if self.error.is_none() && e.kind() != std::io::ErrorKind::Interrupted {
+                self.error = Some(std::io::Error::new(e.kind(), e.to_string()));
+            }
+        })
+    }
+}
+
+/// The fingerprint of the bytes a zstd stream decodes to, read in 1 MiB
+/// pieces.
+pub(crate) fn hash_decoded(compressed: &mut dyn std::io::Read) -> std::io::Result<EventId> {
+    use std::io::Read as _;
+    let mut decoder = zstd::stream::read::Decoder::new(compressed)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match decoder.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(id_from_digest(&hasher.finalize()))
+}
+
+/// Where the batch starting at `offset` ends, when it is whole in `bytes`
+/// and ends past `end`.
+fn batch_past(bytes: &[u8], offset: u64, end: u64) -> Option<u64> {
+    match segment::frames(bytes, offset, bytes.len() as u64).next() {
+        Some(Ok(f)) if f.end > end => Some(f.end),
+        _ => None,
+    }
+}
+
+/// An error's text without its code: the finding carries `E2103` itself,
+/// so the audit's line reads `E2103: segment_byte_changed: segment 1
+/// offset 41634: E1002: ...` and not with the code twice.
+fn plain_message(e: &Error) -> String {
+    match e {
+        Error::Format(f) => f.message.clone(),
+        Error::Io { .. } => e.to_string(),
     }
 }
 
@@ -438,7 +569,7 @@ fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &
                     FindingKind::SegmentByteChanged,
                     n,
                     offset,
-                    e.to_string(),
+                    plain_message(&e),
                 ));
                 link.prev_id = None;
                 return;
@@ -446,7 +577,8 @@ fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &
         }
         offset += l.len() as u64 + 1;
     }
-    // 3. The payload against `h`.
+    // 3. The payload against `h`. The first failure is the batch's finding,
+    // as for 1 and 2: its links are not checked as well.
     if payload_hash(frame.payload) != header.h {
         findings.push(at(
             FindingKind::BatchHashMismatch,
@@ -454,6 +586,8 @@ fn verify_batch(n: u64, frame: &segment::Frame<'_>, link: &mut Link, findings: &
             frame.header_offset,
             format!("batch {} payload does not hash to its header's h", header.b),
         ));
+        link.prev_id = None;
+        return;
     }
     // 4. Links.
     if let Some((o, msg)) = check_links(frame, &events, link) {
@@ -565,6 +699,68 @@ mod tests {
         }
     }
 
+    /// A HEAD whose `segment` is far beyond the segments present: the
+    /// audit reports it once and returns, instead of walking to it.
+    #[test]
+    fn a_head_segment_beyond_the_files_is_one_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT).unwrap();
+        let main = r.main_dir();
+        let mut head = r.head().unwrap();
+        // The largest integer canonical JSON carries (11.1).
+        head.segment = (1 << 53) - 1;
+        head.write(&main).unwrap();
+        let started = std::time::Instant::now();
+        let findings = r.verify().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let mismatches: Vec<&str> = findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::HeadFieldMismatch)
+            .map(|f| f.message.as_str())
+            .collect();
+        assert!(
+            mismatches
+                .iter()
+                .any(|m| m.starts_with("HEAD.segment 9007199254740991 but")),
+            "{findings:?}"
+        );
+        assert!(findings.len() < 10, "{findings:?}");
+    }
+
+    /// The object check reads each kept object as a stream: an intact
+    /// object gives no finding, one replaced by the compression of other
+    /// bytes gives `kept_byte_changed` naming the bytes' hash, and one that
+    /// is not a zstd frame gives `kept_byte_changed` "does not decode".
+    #[test]
+    fn kept_objects_are_checked_as_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT).unwrap();
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let fp = id_from_digest(&Sha256::digest(&bytes));
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        let kept = |findings: &[Finding]| -> Vec<String> {
+            findings
+                .iter()
+                .filter(|f| f.kind == FindingKind::KeptByteChanged)
+                .map(|f| f.message.clone())
+                .collect()
+        };
+        assert_eq!(kept(&r.verify().unwrap()), Vec::<String>::new());
+        let path = r.object_path(&fp);
+        std::fs::write(&path, zstd::encode_all(&b"other bytes"[..], 3).unwrap()).unwrap();
+        let other = id_from_digest(&Sha256::digest(b"other bytes"));
+        assert_eq!(
+            kept(&r.verify().unwrap()),
+            vec![format!("bytes hash to {other}")]
+        );
+        std::fs::write(&path, b"not a zstd frame").unwrap();
+        let messages = kept(&r.verify().unwrap());
+        assert!(
+            messages.len() == 1 && messages[0].starts_with("does not decode: "),
+            "looked for one does-not-decode finding; got {messages:?}"
+        );
+    }
+
     /// 3.1: a packed open segment longer than `HEAD.offset` is tamper-only
     /// and is `head_offset_mismatch` for audit and for the lock alike.
     #[test]
@@ -626,5 +822,148 @@ mod tests {
         };
         assert_eq!(err.catalog_code(), Some(Code::E2103));
         assert!(err.to_string().contains("head_offset_mismatch"), "{err}");
+    }
+
+    /// A record with two batches of one event each in its plain open
+    /// segment 1; returns the record and the second batch's frame start.
+    fn two_batches(dir: &std::path::Path) -> (Record, u64) {
+        let r = Record::create(dir, "p", "o", AT).unwrap();
+        let lock = r.lock(&opts(), |_, _| {}).unwrap();
+        let mut head = lock.head_at_lock().clone();
+        let mut starts = Vec::new();
+        for _ in 0..2 {
+            starts.push(head.offset);
+            let b = Batch::build(
+                &head,
+                lock.epoch(),
+                AT,
+                &actor(),
+                Some(&src()),
+                &[event(head.seq + 1)],
+            )
+            .unwrap();
+            head = r.append_locked(&lock, &b).unwrap();
+        }
+        lock.release().unwrap();
+        assert_eq!(head.segment, 1);
+        (r, starts[1])
+    }
+
+    /// 3.1: `HEAD.offset` inside a batch that is whole in the file is
+    /// `head_offset_mismatch`, and the only finding: not the cut batch's
+    /// `segment_line_removed`, nor a torn tail.
+    #[test]
+    fn head_offset_inside_a_batch_is_head_offset_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, second) = two_batches(dir.path());
+        let main = r.main_dir();
+        let mut head = Head::read(&main).unwrap();
+        let end = head.offset;
+        head.offset = second + 5;
+        head.write(&main).unwrap();
+        let findings = r.verify().unwrap();
+        assert_eq!(
+            findings.iter().map(|f| f.kind).collect::<Vec<_>>(),
+            vec![FindingKind::HeadOffsetMismatch],
+            "{findings:?}"
+        );
+        assert!(
+            findings[0]
+                .message
+                .contains(&format!("inside the batch from {second} to {end}")),
+            "{findings:?}"
+        );
+    }
+
+    /// A batch whose payload hash and links both fail gives one finding,
+    /// its first: `batch_hash_mismatch`.
+    #[test]
+    fn a_batch_gives_one_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, second) = two_batches(dir.path());
+        let path = segment::plain_path(&r.main_dir(), 1);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let start = usize::try_from(second).unwrap();
+        let nl = start + bytes[start..].iter().position(|b| *b == b'\n').unwrap();
+        let mut header = segment::BatchHeader::parse(&bytes[start..nl]).unwrap();
+        // Batch 3 after batch 1 breaks the links; a changed `h` the hash.
+        // Both keep the header line's length.
+        header.b = 3;
+        let flipped = header.h.as_str().replace("sha256:", "");
+        let first = if flipped.starts_with('0') { "1" } else { "0" };
+        header.h = EventId::parse(&format!("sha256:{first}{}", &flipped[1..])).unwrap();
+        let line = header.line();
+        assert_eq!(line.len(), nl + 1 - start);
+        bytes.splice(start..=nl, line.into_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let findings = r.verify().unwrap();
+        assert_eq!(
+            findings.iter().map(|f| f.kind).collect::<Vec<_>>(),
+            vec![FindingKind::BatchHashMismatch],
+            "{findings:?}"
+        );
+    }
+
+    /// `HEAD.epoch` below the last batch's epoch is `head_field_mismatch`:
+    /// the next taker's epoch (`HEAD.epoch + 1`) could repeat one on the chain.
+    #[test]
+    fn a_head_epoch_below_the_last_batch_is_a_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _) = two_batches(dir.path());
+        let main = r.main_dir();
+        let head = r.head().unwrap();
+        assert!(head.epoch >= 1);
+        Head { epoch: 0, ..head }.write(&main).unwrap();
+        let findings = r.verify().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == FindingKind::HeadFieldMismatch
+                    && f.message.starts_with("HEAD.epoch 0 is below")),
+            "{findings:?}"
+        );
+    }
+
+    /// A segment file beyond `HEAD.segment + 1` is one `head_field_mismatch`
+    /// (the writer would refuse to roll into it).
+    #[test]
+    fn a_stray_segment_beyond_head_plus_one_is_a_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _) = two_batches(dir.path());
+        let main = r.main_dir();
+        std::fs::write(segment::plain_path(&main, 3), b"").unwrap();
+        let findings = r.verify().unwrap();
+        let stray: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.message == "segment 3 exists beyond HEAD.segment 1")
+            .collect();
+        assert_eq!(stray.len(), 1, "{findings:?}");
+        assert_eq!(stray[0].kind, FindingKind::HeadFieldMismatch);
+    }
+
+    /// A kept object that cannot be read (a directory at its path) is that
+    /// object's finding, not the end of the audit.
+    #[test]
+    fn an_unreadable_kept_object_is_a_finding_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Record::create(dir.path(), "p", "o", AT).unwrap();
+        let bytes = b"kept bytes".to_vec();
+        let fp = id_from_digest(&Sha256::digest(&bytes));
+        r.keep(&mut &bytes[..], &fp).unwrap();
+        let path = r.object_path(&fp);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let findings = r.verify().unwrap();
+        let kept: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::KeptByteChanged)
+            .collect();
+        assert_eq!(kept.len(), 1, "{findings:?}");
+        assert!(
+            kept[0].message.starts_with("cannot be read"),
+            "{}",
+            kept[0].message
+        );
+        assert_eq!(kept[0].object.as_ref(), Some(&fp));
     }
 }

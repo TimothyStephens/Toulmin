@@ -9,8 +9,9 @@
 #![allow(clippy::result_large_err, reason = "errors are the cold path")]
 
 pub mod append;
-/// Item 40's generator, behind the `gen-chain` feature the crate's own
-/// tests and example enable; not part of the library's API.
+/// Item 40's generator, behind the `gen-chain` feature that this crate's
+/// tests and example and `tm-core`'s dev-dependency enable; not part of
+/// the library's API, and in no build of the binary.
 #[cfg(feature = "gen-chain")]
 pub mod gen_chain;
 pub mod head;
@@ -110,6 +111,9 @@ pub struct Record {
     header: RecordHeader,
     segment_limit: u64,
     read_only: bool,
+    /// The last packed segment `read_at` decoded. A packed segment is
+    /// written once, when it is sealed, so its bytes never change.
+    packed: std::sync::Mutex<Option<(u64, std::sync::Arc<[u8]>)>>,
 }
 
 impl Record {
@@ -188,22 +192,59 @@ impl Record {
 }
 
 /// Write `value` as canonical JSON plus one newline at `path` (11.3's small
-/// files), creating or truncating.
+/// files), creating it fresh: a file left at the path is replaced, a
+/// symbolic link there is refused (`E2103`), so the write never lands
+/// through a planted link.
 pub(crate) fn write_small_json(path: &Path, value: &serde_json::Value) -> Result<()> {
     use std::io::Write as _;
     let mut text = tm_formats::canonical::canonical(value)?;
     text.push('\n');
-    let mut f = std::fs::File::create(path).map_err(|e| Error::io(path, e))?;
+    let mut f = create_fresh(path)?;
     f.write_all(text.as_bytes())
         .map_err(|e| Error::io(path, e))?;
     f.sync_all().map_err(|e| Error::io(path, e))?;
     Ok(())
 }
 
-/// Read a small JSON file written by [`write_small_json`].
-pub(crate) fn read_small_json(path: &Path) -> Result<serde_json::Value> {
+/// Create `path` exclusively; a plain file already there is removed and
+/// the creation tried once more, a symbolic link is `E2103`.
+pub(crate) fn create_fresh(path: &Path) -> Result<std::fs::File> {
+    let create = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    };
+    match create() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let md = std::fs::symlink_metadata(path).map_err(|e| Error::io(path, e))?;
+            if md.file_type().is_symlink() {
+                return Err(Error::code(
+                    Code::E2103,
+                    format!("{} is a symbolic link", path.display()),
+                ));
+            }
+            std::fs::remove_file(path).map_err(|e| Error::io(path, e))?;
+            create().map_err(|e| Error::io(path, e))
+        }
+        r => r.map_err(|e| Error::io(path, e)),
+    }
+}
+
+/// Read a small JSON file written by [`write_small_json`]; `name` is how a
+/// message names it (`main/HEAD`, `record.json`).
+///
+/// # Errors
+/// `E2103` when the file is not canonical JSON (record corruption, 3.1);
+/// `Error::Io`, a missing file included, which the caller maps.
+pub(crate) fn read_small_json(path: &Path, name: &str) -> Result<serde_json::Value> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-    Ok(tm_formats::canonical::parse_bytes(&bytes)?)
+    tm_formats::canonical::parse_bytes(&bytes).map_err(|e| {
+        Error::code(
+            Code::E2103,
+            format!("{name} ({}) is not canonical JSON: {e}", path.display()),
+        )
+    })
 }
 
 /// `fsync` a directory.

@@ -13,6 +13,14 @@ use crate::id::{ClaimRef, EventId};
 use crate::schema::{self, Codes};
 use crate::{canonical, version};
 
+/// The most items one action file holds, and the longest `note`: a review
+/// round's size, so one file cannot become one giant batch or event (see
+/// docs/decisions.md, "2026-12-26 security findings of the probe
+/// campaign").
+pub const MAX_ITEMS: usize = 1000;
+/// See [`MAX_ITEMS`].
+pub const MAX_NOTE_CHARS: usize = 4000;
+
 /// Every shape fault is `E8103` malformed action file, with `field` at the
 /// member (11.15).
 const CODES: Codes = Codes {
@@ -119,8 +127,22 @@ impl ActionFile {
             }
         }
         let exported_at = schema::nonempty_string(m, "exported_at", "", CODES)?.to_owned();
+        if !crate::events::is_at(&exported_at) {
+            return Err(Error::at(
+                Code::E8103,
+                "/exported_at",
+                "`exported_at` is a time YYYY-MM-DDTHH:MM:SSZ",
+            ));
+        }
         let chain_head = EventId::parse(schema::string(m, "chain_head", "", CODES)?)
             .ok_or_else(|| Error::at(Code::E8103, "/chain_head", "`chain_head` is an event ID"))?;
+        if m["items"].as_array().is_some_and(|l| l.len() > MAX_ITEMS) {
+            return Err(Error::at(
+                Code::E8103,
+                "/items",
+                format!("an action file holds at most {MAX_ITEMS} items"),
+            ));
+        }
         let Some(list) = m["items"].as_array() else {
             return Err(Error::at(Code::E8103, "/items", "`items` is a list"));
         };
@@ -174,6 +196,16 @@ fn read_review(m: &Map<String, Value>, at: &str) -> Result<Item, Error> {
             ));
         }
     };
+    if note
+        .as_ref()
+        .is_some_and(|n| n.chars().count() > MAX_NOTE_CHARS)
+    {
+        return Err(Error::at(
+            Code::E8103,
+            ptr(at, "note"),
+            format!("`note` is at most {MAX_NOTE_CHARS} characters"),
+        ));
+    }
     Ok(Item::ClaimReview {
         claim_ref,
         revision,
@@ -191,9 +223,10 @@ mod tests {
     use super::*;
 
     const ID: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+    const AT: &str = "2026-11-28T10:00:00Z";
 
     fn file(items: Value) -> Value {
-        let mut v = json!({"actions": 1, "exported_at": "2026-11-28T10:00:00Z", "chain_head": ID});
+        let mut v = json!({"actions": 1, "exported_at": AT, "chain_head": ID});
         v["items"] = items;
         v
     }
@@ -210,7 +243,7 @@ mod tests {
             {"op": "claim.review", "ref": "S4.12", "revision": ID, "outcome": "confirmed"}
         ])))
         .unwrap();
-        assert_eq!(f.exported_at, "2026-11-28T10:00:00Z");
+        assert_eq!(f.exported_at, AT);
         assert_eq!(f.chain_head.as_str(), ID);
         assert_eq!(f.items.len(), 2);
         assert_eq!(
@@ -250,11 +283,11 @@ mod tests {
         let cases: Vec<(Value, &str)> = vec![
             (json!([]), ""),
             (
-                json!({"exported_at": "x", "chain_head": ID, "items": []}),
+                json!({"exported_at": AT, "chain_head": ID, "items": []}),
                 "/actions",
             ),
             (
-                json!({"actions": 2, "exported_at": "x", "chain_head": ID, "items": []}),
+                json!({"actions": 2, "exported_at": AT, "chain_head": ID, "items": []}),
                 "/actions",
             ),
             (
@@ -262,15 +295,19 @@ mod tests {
                 "/exported_at",
             ),
             (
-                json!({"actions": 1, "exported_at": "x", "chain_head": "abc", "items": []}),
+                json!({"actions": 1, "exported_at": "x", "chain_head": ID, "items": []}),
+                "/exported_at",
+            ),
+            (
+                json!({"actions": 1, "exported_at": AT, "chain_head": "abc", "items": []}),
                 "/chain_head",
             ),
             (
-                json!({"actions": 1, "exported_at": "x", "chain_head": ID, "items": {}}),
+                json!({"actions": 1, "exported_at": AT, "chain_head": ID, "items": {}}),
                 "/items",
             ),
             (
-                json!({"actions": 1, "exported_at": "x", "chain_head": ID, "items": [], "extra": 1}),
+                json!({"actions": 1, "exported_at": AT, "chain_head": ID, "items": [], "extra": 1}),
                 "/extra",
             ),
             (file(json!([{"op": "session.start"}])), "/items/0/op"),
@@ -314,6 +351,45 @@ mod tests {
         for (v, field) in cases {
             assert_eq!(field_of(&v), (Code::E8103, field.to_owned()), "{v}");
         }
+    }
+
+    // The limits are not in 11.15 and the Python reference does not hold
+    // them, so they are pinned here and not in conformance/formats (see
+    // docs/decisions.md, "2026-12-31 the action-file limits leave the
+    // conformance suite").
+    #[test]
+    fn the_limits_are_e8103_at_their_member_and_the_bounds_are_accepted() {
+        let review = |note: Option<&str>| {
+            let mut m =
+                json!({"op": "claim.review", "ref": "C3", "revision": ID, "outcome": "confirmed"});
+            if let Some(n) = note {
+                m["note"] = json!(n);
+            }
+            m
+        };
+        let at_cap = file(Value::Array(vec![review(None); MAX_ITEMS]));
+        assert_eq!(
+            ActionFile::from_json(&at_cap).unwrap().items.len(),
+            MAX_ITEMS
+        );
+        let over = file(Value::Array(vec![review(None); MAX_ITEMS + 1]));
+        assert_eq!(field_of(&over), (Code::E8103, "/items".to_owned()));
+
+        let longest = "\u{e9}".repeat(MAX_NOTE_CHARS);
+        let f = ActionFile::from_json(&file(json!([review(Some(&longest))]))).unwrap();
+        assert!(matches!(
+            &f.items[0],
+            Item::ClaimReview { note: Some(n), .. } if n.chars().count() == MAX_NOTE_CHARS
+        ));
+        let longer = "\u{e9}".repeat(MAX_NOTE_CHARS + 1);
+        assert_eq!(
+            field_of(&file(json!([review(Some(&longer))]))),
+            (Code::E8103, "/items/0/note".to_owned())
+        );
+
+        let mut v = file(json!([review(None)]));
+        v["exported_at"] = json!("2026-12-26T00:00:00Z\u{1b}[3A\u{1b}[J");
+        assert_eq!(field_of(&v), (Code::E8103, "/exported_at".to_owned()));
     }
 
     #[test]

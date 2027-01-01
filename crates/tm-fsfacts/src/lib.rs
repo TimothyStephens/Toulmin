@@ -1,8 +1,13 @@
 //! Toulmin filesystem facts (design 4.1, D19, D25, items 26 to 31).
 //!
-//! Pure and stateless: paths, exclude lists, settings, and previous
-//! snapshots in; snapshots, fingerprints, manifests, and "needs re-hash"
-//! decisions out. Nothing here touches the record directory.
+//! Stateless: paths, exclude lists, settings, and previous snapshots in;
+//! snapshots, fingerprints, manifests, and "needs re-hash" decisions out.
+//! Everything reads the filesystem except two writers: the `probes`
+//! module's filesystem probes create, rename and remove short-lived
+//! `.toulmin-probe-*` files in the directory they test (the record
+//! directory, for `tm init` and `tm doctor`), and
+//! `probes::private_directory` creates the cache root or clears its group
+//! and other permission bits.
 
 // The 11.12 error shape is fixed and errors are the cold path; boxing it
 // would buy nothing measurable (as in tm-formats).

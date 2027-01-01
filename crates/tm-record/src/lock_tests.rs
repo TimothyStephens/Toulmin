@@ -406,6 +406,37 @@ fn two_processes_contend_local() {
     two_processes_contend(dir.path());
 }
 
+/// A lock file a killed writer left empty is broken after the takeover
+/// timeout like any stale lock, but names no holder, so the acquisition
+/// records no takeover and the next batch commits (3.1).
+#[test]
+fn an_empty_stale_lock_is_broken_without_a_takeover_record() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let record = new_record(dir.path());
+    std::fs::write(dir.path().join("main").join("lock"), b"").expect("empty lock");
+    let lock = record
+        .lock(&opts(200, Some(2000)), |_, _| {})
+        .expect("takeover");
+    assert!(
+        lock.taken_over().is_none() && lock.taken_over_body().is_none(),
+        "an empty lock file names no displaced holder"
+    );
+    record
+        .append_locked(&lock, &batch(&lock, 1))
+        .expect("append after breaking the empty lock");
+    lock.release().expect("release");
+    let types: Vec<String> = record
+        .events()
+        .expect("scan")
+        .map(|e| e.expect("event").type_name().to_owned())
+        .collect();
+    assert_eq!(
+        types,
+        vec!["settings.changed".to_owned()],
+        "no lock.taken_over"
+    );
+}
+
 #[test]
 fn paused_holder_is_fenced_out_local() {
     let dir = tempfile::tempdir().expect("tmp");
@@ -430,4 +461,387 @@ fn two_processes_contend_nfs() {
 #[ignore = "needs TM_NFS_DIR on the CI NFS loopback mount"]
 fn paused_holder_is_fenced_out_nfs() {
     paused_holder_is_fenced_out(&nfs_dir().join("fenced"));
+}
+
+/// A `main/lock` that is a symbolic link to nothing: the exclusive create
+/// fails on it and a read finds nothing, so the lock reports it instead
+/// of spinning.
+#[test]
+fn a_dangling_lock_symlink_is_an_error_not_a_spin() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = dir.path().join("main");
+    std::os::unix::fs::symlink("nowhere", main.join("lock")).unwrap();
+    let started = Instant::now();
+    let r = record.lock(&opts(300, Some(5000)), |_, _| {});
+    assert!(
+        matches!(r, Err(crate::Error::Io { .. })),
+        "wanted an I/O error on the link; got {r:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A holder killed after writing its lock file but before its lock-time
+/// HEAD write leaves HEAD's epoch below its own; the taker's epoch is
+/// above both, so a batch the displaced holder still writes cannot share
+/// it (full review of 2026-12-22, "Possible issues": epoch reused when a
+/// paused holder is taken over).
+#[test]
+fn a_takeover_epoch_passes_the_displaced_holders_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = dir.path().join("main");
+    let displaced = crate::LockHolder {
+        host: "elsewhere".to_owned(),
+        pid: 4242,
+        started: "2026-12-24T00:00:00Z".to_owned(),
+        heartbeat: "2026-12-24T00:00:00Z".to_owned(),
+        epoch: 7,
+    };
+    let mut text = tm_formats::canonical::canonical(&displaced.to_json()).expect("canonical");
+    text.push('\n');
+    std::fs::write(main.join("lock"), text).expect("stale lock file");
+    let taker = record
+        .break_lock(&opts(300, None), |_, _| {})
+        .expect("takeover of a holder HEAD never saw");
+    assert_eq!(taker.taken_over().map(|h| h.epoch), Some(7));
+    assert_eq!(taker.epoch(), 8, "above HEAD's 0 and the displaced 7");
+}
+
+/// 3.1: a `HEAD.offset` inside a committed batch is corruption and nothing
+/// truncates it; the lock refuses instead of cutting the batch in two.
+#[test]
+fn a_head_offset_inside_a_batch_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let len = std::fs::metadata(&seg).unwrap().len();
+    Head {
+        offset: head.offset - 5,
+        ..head
+    }
+    .write(&main)
+    .unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103));
+    assert!(e.to_string().contains("head_offset_mismatch"), "{e}");
+    assert_eq!(
+        std::fs::metadata(&seg).unwrap().len(),
+        len,
+        "nothing was truncated"
+    );
+    assert!(!main.join("lock").exists(), "the lock file was cleaned up");
+}
+
+/// 3.1: a HEAD whose `seq`, `batch`, `last_id` or `epoch` contradicts the
+/// last batch before it is corruption (`head_field_mismatch`), refused at
+/// lock time before a batch built on it would fork the chain; the true
+/// HEAD put back, the record locks and appends.
+#[test]
+fn a_head_contradicting_the_last_batch_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let first = append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let bytes = std::fs::read(&seg).unwrap();
+    let edits = [
+        (
+            Head {
+                seq: head.seq + 1,
+                ..head.clone()
+            },
+            "HEAD.seq",
+        ),
+        (
+            Head {
+                seq: head.seq - 1,
+                ..head.clone()
+            },
+            "HEAD.seq",
+        ),
+        (
+            Head {
+                batch: head.batch - 1,
+                ..head.clone()
+            },
+            "HEAD.batch",
+        ),
+        (
+            Head {
+                batch: head.batch + 1,
+                ..head.clone()
+            },
+            "HEAD.batch",
+        ),
+        (
+            Head {
+                last_id: first.last_id.clone(),
+                ..head.clone()
+            },
+            "HEAD.last_id",
+        ),
+        (
+            Head {
+                epoch: 0,
+                ..head.clone()
+            },
+            "HEAD.epoch",
+        ),
+    ];
+    for (edited, what) in edits {
+        edited.write(&main).unwrap();
+        let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+            panic!("the lock was granted over a wrong {what}")
+        };
+        assert_eq!(e.catalog_code(), Some(Code::E2103), "{what}: {e}");
+        let text = e.to_string();
+        assert!(
+            text.contains(what) && text.contains("head_field_mismatch"),
+            "{what}: {e}"
+        );
+        assert_eq!(
+            std::fs::read(&seg).unwrap(),
+            bytes,
+            "{what}: nothing was written"
+        );
+        assert_eq!(
+            Head::read(&main).unwrap(),
+            edited,
+            "{what}: HEAD was left as found"
+        );
+        assert!(
+            !main.join("lock").exists(),
+            "{what}: the lock file was cleaned up"
+        );
+    }
+    head.write(&main).unwrap();
+    let after = append_one(&record, 3);
+    assert_eq!(after.seq, head.seq + 1);
+    assert_eq!(
+        record.verify().unwrap(),
+        Vec::new(),
+        "the chain verifies clean"
+    );
+}
+
+/// A byte changed inside the last committed batch is refused at lock time
+/// (`E2103`, the payload against its header's `h`), since the lock reads
+/// that payload anyway; a byte changed in an earlier batch is the
+/// verifier's finding (`segment_byte_changed` at the line, or
+/// `batch_hash_mismatch`) and not the lock's. The bytes put back, the
+/// record appends.
+#[test]
+fn a_byte_changed_inside_the_last_batch_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let first = append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let bytes = std::fs::read(&seg).unwrap();
+    // The last line is the last event: its third-to-last byte is inside
+    // the JSON, before the closing `}` and the newline.
+    let mut edited = bytes.clone();
+    let k = edited.len() - 3;
+    edited[k] = if edited[k] == b'X' { b'Y' } else { b'X' };
+    std::fs::write(&seg, &edited).unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted over an edited last batch")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+    assert!(e.to_string().contains("does not hash to its header"), "{e}");
+    assert_eq!(std::fs::read(&seg).unwrap(), edited, "nothing was written");
+    assert!(!main.join("lock").exists(), "the lock file was cleaned up");
+    std::fs::write(&seg, &bytes).unwrap();
+    let after = append_one(&record, 3);
+    assert_eq!(after.seq, head.seq + 1);
+    assert_eq!(
+        record.verify().unwrap(),
+        Vec::new(),
+        "the chain verifies clean"
+    );
+    // An earlier batch edited: not the lock's check. The first batch's
+    // last byte inside its JSON lies at `first`'s offset minus 3.
+    let mut earlier = std::fs::read(&seg).unwrap();
+    let j = usize::try_from(first.offset).unwrap() - 3;
+    earlier[j] = if earlier[j] == b'X' { b'Y' } else { b'X' };
+    std::fs::write(&seg, &earlier).unwrap();
+    append_one(&record, 4);
+    let findings = record.verify().unwrap();
+    assert!(
+        findings.iter().any(|f| matches!(
+            f.kind,
+            crate::FindingKind::SegmentByteChanged | crate::FindingKind::BatchHashMismatch
+        )),
+        "the verifier, not the lock, finds a byte changed in an earlier batch: {findings:?}"
+    );
+}
+
+/// A fresh record's HEAD claiming a committed event is refused the same
+/// way: before the first batch, HEAD is `seq` 0, `batch` 0 and the genesis.
+#[test]
+fn a_fresh_head_claiming_a_committed_event_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let head = record.head().unwrap();
+    Head {
+        seq: 1,
+        ..head.clone()
+    }
+    .write(&main)
+    .unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103), "{e}");
+    assert!(e.to_string().contains("head_field_mismatch"), "{e}");
+    head.write(&main).unwrap();
+    append_one(&record, 1);
+    assert_eq!(
+        record.verify().unwrap(),
+        Vec::new(),
+        "the chain verifies clean"
+    );
+}
+
+/// A `HEAD.segment` past the segments present is refused at lock time
+/// (`head_field_mismatch`), before the append would walk to it.
+#[test]
+fn a_head_segment_beyond_the_files_is_refused_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let head = record.head().unwrap();
+    Head {
+        segment: (1 << 53) - 1,
+        offset: 0,
+        ..head
+    }
+    .write(&main)
+    .unwrap();
+    let started = Instant::now();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(e.catalog_code(), Some(Code::E2103));
+    assert!(e.to_string().contains("head_field_mismatch"), "{e}");
+    assert!(!main.join("lock").exists());
+}
+
+/// 3.1: the inode created with `O_EXCL` is the lock. A holder whose file
+/// was moved aside and replaced by a copy (same epoch) fails its own
+/// commit instead of writing under a lock it no longer holds.
+#[test]
+fn a_lock_moved_aside_fails_its_own_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let before = record.head().unwrap();
+    let mut lock = record.lock(&opts(300, Some(500)), |_, _| {}).unwrap();
+    let b = batch(&lock, 1);
+    // No heartbeat rewrite while the file is copied: a torn copy would
+    // parse as epoch 0 and fail the epoch re-read instead of the inode check.
+    lock.suspend_heartbeat();
+    std::fs::rename(main.join("lock"), main.join("lock.moved")).unwrap();
+    std::fs::copy(main.join("lock.moved"), main.join("lock")).unwrap();
+    let Err(e) = record.append_locked(&lock, &b) else {
+        panic!("the append was accepted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2102));
+    let after = record.head().unwrap();
+    assert_eq!(
+        (after.batch, after.seq),
+        (before.batch, before.seq),
+        "nothing committed"
+    );
+    drop(lock);
+    assert!(
+        main.join("lock").exists(),
+        "the other file at the path is left alone"
+    );
+}
+
+/// A taker that died between renaming a stale holder aside and writing
+/// its own holder leaves an empty lock beside `lock.stale`. The next
+/// waiter removes the empty file instead of renaming it over the record,
+/// so the displaced holder is still recorded and its epoch passed.
+#[test]
+fn an_empty_lock_beside_a_recorded_stale_holder_keeps_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    let ghost = crate::lock::LockHolder {
+        host: "ghost".into(),
+        pid: 4242,
+        started: AT.into(),
+        heartbeat: AT.into(),
+        epoch: 7,
+    };
+    let mut text = tm_formats::canonical::canonical(&ghost.to_json()).unwrap();
+    text.push('\n');
+    std::fs::write(main.join("lock.stale"), text).unwrap();
+    std::fs::write(main.join("lock"), b"").unwrap();
+    let lock = record.lock(&opts(50, Some(3000)), |_, _| {}).unwrap();
+    assert_eq!(lock.epoch(), 8, "above the displaced holder's epoch");
+    let displaced = lock.taken_over().expect("the displaced holder is recorded");
+    assert_eq!((displaced.host.as_str(), displaced.pid), ("ghost", 4242));
+    assert!(!main.join("lock.stale").exists());
+}
+
+/// 3.1: the boundary check runs on every lock, not only when a torn tail
+/// exists: a segment cut to exactly a `HEAD.offset` inside a batch is
+/// refused too.
+#[test]
+fn a_segment_ending_inside_a_batch_at_head_offset_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    append_one(&record, 1);
+    let head = append_one(&record, 2);
+    let main = record.main_dir();
+    let seg = segment::plain_path(&main, head.segment);
+    let cut = head.offset - 5;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&seg)
+        .unwrap()
+        .set_len(cut)
+        .unwrap();
+    Head {
+        offset: cut,
+        ..head
+    }
+    .write(&main)
+    .unwrap();
+    let Err(e) = record.lock(&opts(300, Some(500)), |_, _| {}) else {
+        panic!("the lock was granted")
+    };
+    assert_eq!(e.catalog_code(), Some(Code::E2103));
+    assert!(e.to_string().contains("head_offset_mismatch"), "{e}");
+}
+
+/// A `HEAD.tmp*` left by a crash is removed when the lock is taken.
+#[test]
+fn head_temporaries_are_removed_at_lock_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = new_record(dir.path());
+    let main = record.main_dir();
+    std::fs::write(main.join("HEAD.tmp"), b"{").unwrap();
+    std::fs::write(main.join("HEAD.tmp.7"), b"{").unwrap();
+    let lock = record.lock(&opts(300, Some(500)), |_, _| {}).unwrap();
+    assert!(!main.join("HEAD.tmp").exists());
+    assert!(!main.join("HEAD.tmp.7").exists());
+    lock.release().unwrap();
 }

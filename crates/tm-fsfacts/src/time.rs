@@ -35,24 +35,7 @@ impl Time {
     /// Now, from the system clock.
     #[must_use]
     pub fn now() -> Time {
-        match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(d) => Time {
-                secs: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
-                nanos: d.subsec_nanos(),
-            },
-            Err(e) => {
-                let d = e.duration();
-                let (secs, nanos) = if d.subsec_nanos() == 0 {
-                    (-i64::try_from(d.as_secs()).unwrap_or(i64::MAX), 0)
-                } else {
-                    (
-                        -i64::try_from(d.as_secs()).unwrap_or(i64::MAX) - 1,
-                        1_000_000_000 - d.subsec_nanos(),
-                    )
-                };
-                Time { secs, nanos }
-            }
-        }
+        Time::from_system(SystemTime::now())
     }
 
     /// From a `SystemTime`.

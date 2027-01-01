@@ -472,3 +472,30 @@ fn a_row_value_missing_names_the_missing_group() {
         checked_body(&r);
     }
 }
+
+/// Two `tables` names the engine would fold together are `E6002` before any
+/// statement runs (the engine folds ASCII case in quoted identifiers).
+#[test]
+fn tables_whose_names_differ_only_in_case_are_refused() {
+    let mut t = tables();
+    let twin = t["de"].clone();
+    t.insert("DE".to_owned(), twin);
+    let assertion = json!({"assert":1,"kind":"count","op":"eq","expected":{"t":"int","v":"3"}});
+    let steps = json!({"steps":1,"tables":{"de":"F1@v1","DE":"F1@v1"},"from":"de","ops":[
+        {"op":"join","v":1,"right":"DE","on":[{"left":"gene","right":"gene"}],"kind":"inner"}
+    ]});
+    let settings = case::settings();
+    let r = tm_checker::run(&Request {
+        tables: &t,
+        steps: Some(&steps),
+        assertion: &assertion,
+        citations: &[],
+        settings: &settings,
+        limit: 100,
+    });
+    assert_eq!(r.verdict.outcome, Outcome::Error);
+    let e = r.verdict.error.expect("an error verdict carries its error");
+    assert_eq!(e.code.as_str(), "E6002", "{e:?}");
+    assert_eq!(e.field.as_deref(), Some("/tables/de"), "{e:?}");
+    assert!(r.verdict.sql.is_empty(), "nothing ran: {}", r.verdict.sql);
+}

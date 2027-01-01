@@ -1,0 +1,25 @@
+{
+  "description": "an op that is not a string is a wrong JSON type (E6004), not an unknown op",
+  "input": {
+    "assert": 1,
+    "kind": "value",
+    "row": [
+      {
+        "t": "str",
+        "v": "TP53"
+      }
+    ],
+    "column": "padj",
+    "op": [
+      "eq"
+    ],
+    "expected": {
+      "t": "dec",
+      "v": "1"
+    }
+  },
+  "expect": {
+    "code": "E6004",
+    "field": "/op"
+  }
+}

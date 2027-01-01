@@ -29,7 +29,10 @@ pub struct ListFilter {
     pub retired: Option<bool>,
     /// An analysis handle (gate C; matches nothing in gate A).
     pub analysis: Option<String>,
-    /// `LIKE` over title, description, and path.
+    /// A case-insensitive substring of the title, description, or path
+    /// (Unicode lowercase on both sides; `%` and `_` are ordinary
+    /// characters, not SQL `LIKE` wildcards). See docs/decisions.md,
+    /// "2026-12-23 full review row 80".
     pub text: Option<String>,
 }
 

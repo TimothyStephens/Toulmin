@@ -199,6 +199,18 @@ enum Tok {
     Op(&'static str),
 }
 
+impl Tok {
+    /// The token as the expression spells it, for a message.
+    fn text(&self) -> String {
+        match self {
+            Tok::Int(s) | Tok::Dec(s) | Tok::Ident(s) => s.clone(),
+            Tok::Str(s) => format!("{s:?}"),
+            Tok::Quoted(s) => format!("`{s}`"),
+            Tok::Op(o) => (*o).to_owned(),
+        }
+    }
+}
+
 /// The decimal context's exponent range, IEEE 754-2008 decimal128's
 /// (11.6, 11.18.2; rulings 35 and 56).
 pub const EMAX: i64 = 6144;
@@ -253,7 +265,9 @@ fn lex(src: &str, at: &str) -> Result<Vec<Tok>, Error> {
     let mut out = Vec::new();
     while i < b.len() {
         let c = b[i];
-        if c.is_ascii_whitespace() {
+        // 11.18.1: whitespace is a space, tab, CR or LF; a form feed is
+        // not (`is_ascii_whitespace` would take it).
+        if matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
             i += 1;
             continue;
         }
@@ -384,13 +398,37 @@ fn lex(src: &str, at: &str) -> Result<Vec<Tok>, Error> {
     Ok(out)
 }
 
+/// The most tokens an expression may hold. The parse tree is no deeper
+/// than its token count, and checking, rendering and dropping it recurse
+/// once per level, so this bounds that recursion for any input. See
+/// docs/decisions.md, "2026-12-23 full review row 13".
+pub const MAX_TOKENS: usize = 512;
+
+/// The deepest nesting an expression may have: parentheses, unary minus,
+/// `not`, and function-call arguments, each a level. The parser recurses
+/// several frames per level.
+pub const MAX_NESTING: usize = 64;
+
 struct P<'a> {
     toks: Vec<Tok>,
     i: usize,
     at: &'a str,
+    depth: usize,
 }
 
 impl P<'_> {
+    /// One more level of nesting, refused past [`MAX_NESTING`].
+    fn enter(&mut self) -> Result<(), Error> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(syntax(
+                self.at,
+                format!("the expression nests deeper than {MAX_NESTING} levels"),
+            ));
+        }
+        Ok(())
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.i)
     }
@@ -404,10 +442,9 @@ impl P<'_> {
     }
 
     fn err(&self, msg: &str) -> Error {
-        let near = match self.peek() {
-            None => "end of expression".to_owned(),
-            Some(t) => format!("{t:?}"),
-        };
+        let near = self
+            .peek()
+            .map_or("end of expression".to_owned(), Tok::text);
         syntax(self.at, format!("{msg} (at {near})"))
     }
 
@@ -434,7 +471,10 @@ impl P<'_> {
     fn not(&mut self) -> Result<Expr, Error> {
         if self.peek_kw("not") {
             self.i += 1;
-            return Ok(Expr::Not(Box::new(self.not()?)));
+            self.enter()?;
+            let inner = self.not()?;
+            self.depth -= 1;
+            return Ok(Expr::Not(Box::new(inner)));
         }
         self.cmp()
     }
@@ -499,7 +539,10 @@ impl P<'_> {
     fn unary(&mut self) -> Result<Expr, Error> {
         if self.peek_op("-") {
             self.i += 1;
-            return Ok(Expr::Neg(Box::new(self.unary()?)));
+            self.enter()?;
+            let inner = self.unary()?;
+            self.depth -= 1;
+            return Ok(Expr::Neg(Box::new(inner)));
         }
         self.primary()
     }
@@ -517,11 +560,13 @@ impl P<'_> {
             Tok::Str(s) => Ok(Expr::Lit(Lit::Str(s))),
             Tok::Quoted(s) => Ok(Expr::Col(s)),
             Tok::Op("(") => {
+                self.enter()?;
                 let e = self.or()?;
                 if !self.peek_op(")") {
                     return Err(self.err("expected ')'"));
                 }
                 self.i += 1;
+                self.depth -= 1;
                 Ok(e)
             }
             Tok::Ident(s) => match s.as_str() {
@@ -547,6 +592,7 @@ impl P<'_> {
             return Err(syntax(self.at, format!("unknown function {name:?}")));
         };
         self.i += 1; // "("
+        self.enter()?;
         let mut args = vec![self.or()?];
         while self.peek_op(",") {
             self.i += 1;
@@ -556,6 +602,7 @@ impl P<'_> {
             return Err(self.err("expected ',' or ')'"));
         }
         self.i += 1;
+        self.depth -= 1;
         let ok = if f == Func::Coalesce {
             args.len() >= 2
         } else {
@@ -583,13 +630,29 @@ impl P<'_> {
 /// Parse an expression. `at` is the pointer of the expression string.
 ///
 /// # Errors
-/// `E6006` for anything 11.18.1 does not derive; `E6004` for a numeric
-/// literal outside the context's range, checked as the parser reaches it
+/// `E6006` for anything 11.18.1 does not derive, for more than
+/// [`MAX_TOKENS`] tokens (checked after the tokens, before the parse), and
+/// for nesting deeper than [`MAX_NESTING`]; `E6004` for a numeric literal
+/// outside the context's range, checked as the parser reaches it
 /// (11.18.1: a token error anywhere, or a syntax error before the
 /// literal, comes first).
 pub fn parse(src: &str, at: &str) -> Result<Expr, Error> {
     let toks = lex(src, at)?;
-    let mut p = P { toks, i: 0, at };
+    if toks.len() > MAX_TOKENS {
+        return Err(syntax(
+            at,
+            format!(
+                "the expression has {} tokens; at most {MAX_TOKENS} are read",
+                toks.len()
+            ),
+        ));
+    }
+    let mut p = P {
+        toks,
+        i: 0,
+        at,
+        depth: 0,
+    };
     let e = p.or()?;
     if p.i != p.toks.len() {
         return Err(p.err("unexpected token after the expression"));
@@ -727,37 +790,41 @@ impl Expr {
             Expr::Lit(Lit::Missing) => None,
             Expr::Col(c) => Some(
                 column_type(c)
-                    .ok_or_else(|| Error::at(Code::E6005, at, format!("unknown column {c:?}")))?,
+                    .ok_or_else(|| Error::at(Code::E6005, at, format!("unknown column `{c}`")))?,
             ),
             Expr::Neg(x) => {
                 let t = x.type_of(column_type, at)?;
                 if !numeric(t) {
-                    return Err(mismatch(format!("unary minus on {t:?}")));
+                    return Err(mismatch(format!("unary minus on {}", type_name(t))));
                 }
                 t
             }
             Expr::Not(x) => {
                 let t = x.type_of(column_type, at)?;
                 if !matches!(t, None | Some(Tag::Bool)) {
-                    return Err(mismatch(format!("not on {t:?}")));
+                    return Err(mismatch(format!("not on {}", type_name(t))));
                 }
                 Some(Tag::Bool)
             }
             Expr::Bin(op, l, r) => {
                 let lt = l.type_of(column_type, at)?;
                 let rt = r.type_of(column_type, at)?;
+                let operands = || {
+                    let (l, r) = (type_name(lt), type_name(rt));
+                    mismatch(format!("{} on {l} and {r}", op.text()))
+                };
                 match op {
                     BinOp::And | BinOp::Or => {
                         if !matches!(lt, None | Some(Tag::Bool))
                             || !matches!(rt, None | Some(Tag::Bool))
                         {
-                            return Err(mismatch(format!("{} on {lt:?} and {rt:?}", op.text())));
+                            return Err(operands());
                         }
                         Some(Tag::Bool)
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                         if !numeric(lt) || !numeric(rt) {
-                            return Err(mismatch(format!("{} on {lt:?} and {rt:?}", op.text())));
+                            return Err(operands());
                         }
                         if *op == BinOp::Div {
                             Some(Tag::Dec)
@@ -772,7 +839,7 @@ impl Expr {
                     }
                     _ => {
                         if !comparable(lt, rt, matches!(op, BinOp::Eq | BinOp::Ne)) {
-                            return Err(mismatch(format!("{} on {lt:?} and {rt:?}", op.text())));
+                            return Err(operands());
                         }
                         Some(Tag::Bool)
                     }
@@ -784,17 +851,16 @@ impl Expr {
                     types.push(a.type_of(column_type, at)?);
                 }
                 match f {
-                    Func::Abs => {
+                    Func::Abs | Func::Log | Func::Log2 | Func::Log10 | Func::Exp => {
                         if !numeric(types[0]) {
-                            return Err(mismatch(format!("abs of {:?}", types[0])));
+                            let t = type_name(types[0]);
+                            return Err(mismatch(format!("{} of {t}", f.name())));
                         }
-                        types[0]
-                    }
-                    Func::Log | Func::Log2 | Func::Log10 | Func::Exp => {
-                        if !numeric(types[0]) {
-                            return Err(mismatch(format!("{} of {:?}", f.name(), types[0])));
+                        if *f == Func::Abs {
+                            types[0]
+                        } else {
+                            Some(Tag::Dec)
                         }
-                        Some(Tag::Dec)
                     }
                     Func::Coalesce => {
                         let mut common: Option<Tag> = None;
@@ -804,7 +870,8 @@ impl Expr {
                                 (Some(a), b) if a == b => a,
                                 (Some(Tag::Int | Tag::Dec), Tag::Int | Tag::Dec) => Tag::Dec,
                                 (Some(a), b) => {
-                                    return Err(mismatch(format!("coalesce of {a:?} and {b:?}")));
+                                    let (a, b) = (a.as_str(), b.as_str());
+                                    return Err(mismatch(format!("coalesce of {a} and {b}")));
                                 }
                             });
                         }
@@ -814,6 +881,13 @@ impl Expr {
             }
         })
     }
+}
+
+/// The 11.6 name of an operand type for a message; `None` is an untyped
+/// `missing`.
+#[must_use]
+pub fn type_name(t: Option<Tag>) -> &'static str {
+    t.map_or("untyped missing", Tag::as_str)
 }
 
 /// Whether two operand types compare under 11.18.2 (`eq_ne` for `=` and
@@ -836,6 +910,23 @@ pub fn comparable(a: Option<Tag>, b: Option<Tag>, eq_ne: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inputs that would recurse past the stack are refused with `E6006`:
+    /// 100,000 unary minus signs or parentheses (the token limit), a long
+    /// chain (the token limit), and 65 nested `not` (the nesting limit).
+    #[test]
+    fn deep_or_long_expressions_are_e6006_not_a_stack_overflow() {
+        let minus = format!("{}x", "-".repeat(100_000));
+        let parens = format!("{}x{}", "(".repeat(50_000), ")".repeat(50_000));
+        let chain = format!("x{}", " or x".repeat(20_000));
+        let nots = format!("{}x", "not ".repeat(MAX_NESTING + 1));
+        for src in [&minus, &parens, &chain, &nots] {
+            let e = parse(src, "/where").unwrap_err();
+            assert_eq!((e.code, e.field.as_deref()), (Code::E6006, Some("/where")));
+        }
+        let at_limit = format!("{}x", "not ".repeat(MAX_NESTING));
+        assert!(parse(&at_limit, "/where").is_ok());
+    }
 
     fn r(s: &str) -> String {
         parse(s, "/x").unwrap().render()

@@ -12,8 +12,13 @@ use tm_formats::id::VersionHandle;
 use crate::attributes::{Action, State};
 use crate::{Error, Result, event};
 
+/// The bytes [`is_image_bytes`] needs: the BMP file header (14 bytes) and
+/// the size field of the DIB header after it.
+pub const SNIFF_BYTES: usize = 18;
+
 /// True when `bytes` start with the PNG, JPEG, GIF, TIFF, BMP, or WebP
-/// signature (item 49).
+/// signature (item 49). A BMP is its two letters, the four reserved zero
+/// bytes and a known DIB header size: "BM" alone begins many a text file.
 #[must_use]
 pub fn is_image_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -22,8 +27,18 @@ pub fn is_image_bytes(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"GIF89a")
         || bytes.starts_with(b"II*\0")
         || bytes.starts_with(b"MM\0*")
-        || bytes.starts_with(b"BM")
+        || is_bmp(bytes)
         || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+fn is_bmp(bytes: &[u8]) -> bool {
+    bytes.len() >= SNIFF_BYTES
+        && bytes.starts_with(b"BM")
+        && bytes[6..10] == [0, 0, 0, 0]
+        && matches!(
+            u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]),
+            12 | 40 | 52 | 56 | 64 | 108 | 124
+        )
 }
 
 /// True when the file at `path` starts with an image signature.
@@ -32,7 +47,7 @@ pub fn is_image_bytes(bytes: &[u8]) -> bool {
 /// `Error::Io`.
 pub fn is_image(path: &Path) -> Result<bool> {
     let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
-    let mut head = [0u8; 16];
+    let mut head = [0u8; SNIFF_BYTES];
     let mut n = 0;
     while n < head.len() {
         match f.read(&mut head[n..]) {
@@ -75,7 +90,14 @@ mod tests {
         assert!(is_image_bytes(b"GIF89a\x01\0"));
         assert!(is_image_bytes(b"II*\0\x08\0\0\0"));
         assert!(is_image_bytes(b"MM\0*\0\0\0\x08"));
-        assert!(is_image_bytes(b"BM\x36\0\0\0"));
+        assert!(is_image_bytes(
+            b"BM\x36\x10\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x10\0"
+        ));
+        assert!(!is_image_bytes(b"BM\x36\0\0\0"), "a header cut short");
+        assert!(
+            !is_image_bytes(b"BMI_group,count,mean_bmi\nunder,12,17.9\n"),
+            "text beginning with the two letters"
+        );
         assert!(is_image_bytes(b"RIFF\x24\0\0\0WEBPVP8 "));
         assert!(!is_image_bytes(b"%PDF-1.4"));
         assert!(!is_image_bytes(b"gene_id\tlog2FoldChange"));

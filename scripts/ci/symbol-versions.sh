@@ -35,14 +35,21 @@ if [ ! -f "$bin" ]; then
   echo "symbol-versions: $bin does not exist" >&2; exit 2
 fi
 
+# readelf on BIN; its failure (not an ELF file, unreadable) fails the check
+# with exit 2 instead of reading as "no interpreter, nothing needed". A
+# section that is absent is not a failure: readelf exits 0 for it.
+elf() {
+  readelf "$@" "$bin" || { echo "symbol-versions: readelf $* failed on $bin" >&2; exit 2; }
+}
+
 echo "binary: $bin"
 echo "size_bytes: $(stat -c %s "$bin")"
-interp=$(readelf -lW "$bin" | sed -n 's/.*Requesting program interpreter: \(.*\)\]/\1/p' || true)
+interp=$(elf -lW | sed -n 's/.*Requesting program interpreter: \(.*\)\]/\1/p')
 echo "interpreter: ${interp:-none}"
-needed=$(readelf -dW "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ' || true)
+needed=$(elf -dW | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
 echo "needed: ${needed:-none}"
 # Version requirements, one per line: "GLIBC_2.17", "GLIBCXX_3.4.21", ...
-versions=$(readelf -VW "$bin" | sed -n 's/.*Name: \([A-Za-z0-9_.]*\)\s*Flags:.*/\1/p' | sort -u | tr '\n' ' ' || true)
+versions=$(elf -VW | sed -n 's/.*Name: \([A-Za-z0-9_.]*\)\s*Flags:.*/\1/p' | sort -u | tr '\n' ' ')
 echo "version_needs: ${versions:-none}"
 
 case "$mode" in

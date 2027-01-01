@@ -50,7 +50,9 @@ pub fn q(name: &str) -> String {
 pub struct Statement {
     /// The SQL, a header comment naming the columns, then one `SELECT`.
     pub sql: String,
-    /// Extra columns the encoded input needs.
+    /// Whether the encoded input table needs its key-JSON column: true when
+    /// the steps hold a `group`, whose `member_keys_hash` is computed over
+    /// the members' input keys.
     pub key_json: bool,
     /// Columns that need a double for `mean`.
     pub doubles: Vec<usize>,
@@ -71,6 +73,14 @@ fn tag_name(t: Tag) -> &'static str {
     t.as_str()
 }
 
+/// `name` as comment text: line breaks and other control characters
+/// escaped. A `--` comment ends at a line break, and a table name is the
+/// steps file's own text (11.8 allows any string), so a raw line break
+/// would end the comment and run the rest as SQL.
+fn comment_text(name: &str) -> String {
+    name.escape_debug().to_string()
+}
+
 /// The `-- c<j> = <name> (<type>)` header for a table.
 fn header(table_sql: &str, t: &Table) -> String {
     let cols: Vec<String> = t
@@ -81,7 +91,8 @@ fn header(table_sql: &str, t: &Table) -> String {
         .collect();
     let key: Vec<String> = t.key.iter().map(|k| format!("{k:?}")).collect();
     format!(
-        "-- {table_sql}: {}; key {}\n",
+        "-- {}: {}; key {}\n",
+        comment_text(table_sql),
         cols.join(", "),
         key.join(", ")
     )
@@ -193,6 +204,9 @@ pub fn statement(
             );
         }
         Op::Take { n } => {
+            // DuckDB's LIMIT is a BIGINT; past it, take n means every row
+            // (11.8: fewer rows than n gives them all), not an engine error.
+            let n = (*n).min(i64::MAX.unsigned_abs());
             let _ = write!(
                 sql,
                 "SELECT {} FROM {from} ORDER BY {} LIMIT {n}",
@@ -297,7 +311,7 @@ pub fn statement(
                     .iter()
                     .map(|j| format!("{} = {:?} as DOUBLE (mean)", dbl(*j), t.columns[*j].0)),
             );
-            let _ = writeln!(sql, "-- {input} also: {}", extra.join(", "));
+            let _ = writeln!(sql, "-- {} also: {}", comment_text(input), extra.join(", "));
             let groups: Vec<String> = by.iter().map(|c| q(&col(idx(t, c)))).collect();
             let order: Vec<String> = by
                 .iter()
@@ -351,7 +365,72 @@ pub fn statement(
 
 #[cfg(test)]
 mod tests {
-    use super::COLLATE;
+    use super::{COLLATE, Table, initial, statement};
+    use tm_formats::steps::Op;
+    use tm_formats::typed_value::Tag;
+
+    fn one_column() -> Table {
+        Table {
+            columns: vec![("g".to_owned(), Tag::Str)],
+            key: vec!["g".to_owned()],
+            rows: Vec::new(),
+        }
+    }
+
+    /// A table name holding a line break stays inside its `--` header
+    /// line: the statement is the header lines, then one `SELECT`, for the
+    /// start table and for a join's right table.
+    #[test]
+    fn a_table_name_with_a_line_break_stays_in_its_comment() {
+        let name = "de\nCOPY (SELECT 1) TO '/tmp/tm-injected.csv'; --";
+        let t = one_column();
+        let st = initial(name, &t);
+        let (head, rest) = st
+            .sql
+            .split_once('\n')
+            .unwrap_or_else(|| panic!("{}", st.sql));
+        assert!(
+            head.starts_with("-- ") && rest.starts_with("SELECT "),
+            "looked for one header line, then the SELECT; got {:?}",
+            st.sql
+        );
+        let join = Op::Join {
+            right: name.to_owned(),
+            on: vec![("g".to_owned(), "g".to_owned())],
+            left_kind: false,
+        };
+        let right = super::input_table(name);
+        let st = statement(&join, "step0", &t, Some((&right, &t)))
+            .unwrap_or_else(|| panic!("a join is a SQL step"));
+        let lines: Vec<&str> = st.sql.splitn(3, '\n').collect();
+        assert!(
+            lines.len() == 3
+                && lines[0].starts_with("-- ")
+                && lines[1].starts_with("-- ")
+                && lines[2].starts_with("SELECT "),
+            "looked for two header lines, then the SELECT; got {:?}",
+            st.sql
+        );
+    }
+
+    /// Full review row 82: a `take` past `DuckDB`'s `BIGINT` is every row, so
+    /// its LIMIT is clamped to `i64::MAX` instead of failing as E5001.
+    #[test]
+    fn a_take_past_bigint_limits_at_i64_max() {
+        let t = one_column();
+        for n in [u64::MAX, 1 << 63] {
+            let st = statement(&Op::Take { n }, "step0", &t, None)
+                .unwrap_or_else(|| panic!("take is a SQL step"));
+            assert!(
+                st.sql.ends_with(&format!("LIMIT {}", i64::MAX)),
+                "{}",
+                st.sql
+            );
+        }
+        let st = statement(&Op::Take { n: 3 }, "step0", &t, None)
+            .unwrap_or_else(|| panic!("take is a SQL step"));
+        assert!(st.sql.ends_with("LIMIT 3"), "{}", st.sql);
+    }
 
     /// 11.10: the spelling `DuckDB` accepts, and that it orders by bytes;
     /// the unquoted keyword, in either case, is a parser error.

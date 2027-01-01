@@ -105,6 +105,28 @@ mod tests {
         assert_eq!(block["chain_head"], ID);
     }
 
+    /// The first `on<event>=` attribute or `.on<event> =` property in
+    /// `text`, if any: the shape of an inline handler.
+    fn inline_handler(text: &str) -> Option<&str> {
+        let bytes = text.as_bytes();
+        for (i, w) in bytes.windows(3).enumerate() {
+            let starts = matches!(w[0], b' ' | b'.' | b'"' | b'\'') && &w[1..] == b"on";
+            if !starts {
+                continue;
+            }
+            let name_end = (i + 3..bytes.len())
+                .find(|&j| !bytes[j].is_ascii_lowercase())
+                .unwrap_or(bytes.len());
+            let after = text[name_end..].trim_start();
+            // Every DOM event name has at least four letters (`load`,
+            // `blur`); fewer is a word such as `one` or `once`.
+            if name_end >= i + 7 && after.starts_with('=') && !after.starts_with("==") {
+                return Some(&text[i..name_end]);
+            }
+        }
+        None
+    }
+
     #[test]
     fn the_script_and_style_sheet_use_no_inline_handlers_or_external_resources() {
         assert!(!STYLE_CSS.contains("url("));
@@ -112,5 +134,28 @@ mod tests {
         assert!(ACTIONS_JS.contains("tm-review"));
         assert!(ACTIONS_JS.contains("\"actions.json\""));
         assert!(!ACTIONS_JS.contains("http://") && !ACTIONS_JS.contains("https://"));
+        // Handlers are attached with addEventListener; neither the script
+        // nor any page template sets one inline.
+        assert!(ACTIONS_JS.contains("addEventListener"));
+        assert_eq!(inline_handler(ACTIONS_JS), None);
+        assert!(!ACTIONS_JS.contains("setAttribute(\"on"));
+        for (name, template) in [
+            ("audit.html", include_str!("templates/audit.html")),
+            ("claim.html", include_str!("templates/claim.html")),
+            ("file.html", include_str!("templates/file.html")),
+            ("flags.html", include_str!("templates/flags.html")),
+            ("index.html", include_str!("templates/index.html")),
+            ("report.html", include_str!("templates/report.html")),
+        ] {
+            assert_eq!(inline_handler(template), None, "{name}");
+        }
+        // The check sees what it looks for.
+        assert_eq!(
+            inline_handler(r#"<a href="x" onclick="y()">"#),
+            Some(" onclick")
+        );
+        assert_eq!(inline_handler("b.onchange = f;"), Some(".onchange"));
+        assert_eq!(inline_handler("if (x.on == 1) {}"), None);
+        assert_eq!(inline_handler("var once = 1;"), None);
     }
 }

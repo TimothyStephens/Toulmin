@@ -1,7 +1,7 @@
 //! Parse spec (design 11.7, item 16): schema, validation, fingerprint.
 //!
 //! Codes: `E3103` for a key name the columns list lacks or a column the
-//! file's header lacks, `E3104` for an encoding other than `utf-8`, `E3105`
+//! file's header lacks or names twice, `E3104` for an encoding other than `utf-8`, `E3105`
 //! for any other schema violation.
 
 use serde_json::{Map, Value, json};
@@ -147,12 +147,14 @@ impl ParseSpec {
             let cm = schema::object(c, &at, CODES, "a column")?;
             let ty_name = cm.get("type").and_then(Value::as_str);
             let is_dec = ty_name == Some("dec");
-            let required: &[&str] = if is_dec {
-                &["name", "type", "missing", "scale"]
+            // `scale` is a known member of every column (11.7): required
+            // for `dec`, a violation reported at its own turn otherwise.
+            let (required, optional): (&[&str], &[&str]) = if is_dec {
+                (&["name", "type", "missing", "scale"], &[])
             } else {
-                &["name", "type", "missing"]
+                (&["name", "type", "missing"], &["scale"])
             };
-            schema::keys(cm, &at, required, &[], CODES)?;
+            schema::keys(cm, &at, required, optional, CODES)?;
             let name = schema::nonempty_string(cm, "name", &at, CODES)?;
             if columns.iter().any(|c| c.name == name) {
                 return Err(Error::at(
@@ -170,6 +172,12 @@ impl ParseSpec {
                     Some(u8::try_from(s).ok().filter(|s| *s <= 38).ok_or_else(|| {
                         Error::at(Code::E3105, ptr(&at, "scale"), "scale is 0 to 38")
                     })?)
+                } else if cm.contains_key("scale") {
+                    return Err(Error::at(
+                        Code::E3105,
+                        ptr(&at, "scale"),
+                        "only a dec column carries scale",
+                    ));
                 } else {
                     None
                 };
@@ -217,16 +225,20 @@ impl ParseSpec {
     /// Check the spec's columns against a file's header.
     ///
     /// # Errors
-    /// `E3103` at the first column the header does not have.
+    /// `E3103` at the first column the header does not have, or has more
+    /// than once (11.7: neither occurrence can be the one meant).
     pub fn check_header(&self, header: &[&str]) -> Result<(), Error> {
         for (i, c) in self.columns.iter().enumerate() {
-            if !header.contains(&c.name.as_str()) {
-                return Err(Error::at(
-                    Code::E3103,
-                    ptr(&ptr("/columns", i), "name"),
-                    format!("column {:?} is not in the header", c.name),
-                ));
-            }
+            let what = match header.iter().filter(|h| **h == c.name).count() {
+                1 => continue,
+                0 => "is not in the header",
+                _ => "appears more than once in the header",
+            };
+            return Err(Error::at(
+                Code::E3103,
+                ptr(&ptr("/columns", i), "name"),
+                format!("column {:?} {what}", c.name),
+            ));
         }
         Ok(())
     }
@@ -280,6 +292,14 @@ mod tests {
             (e.code, e.field.as_deref()),
             (Code::E3103, Some("/columns/1/name"))
         );
+        let e = s
+            .check_header(&["gene_id", "padj", "baseMean", "padj"])
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.field.as_deref()),
+            (Code::E3103, Some("/columns/1/name"))
+        );
+        assert!(e.message.contains("more than once"), "{}", e.message);
     }
 
     #[test]

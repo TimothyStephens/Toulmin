@@ -16,16 +16,27 @@
 
 mod common;
 
+mod apply_outdated_target;
+mod apply_refused_untouched;
 mod audit_idempotent;
+mod audit_index_damage;
 mod audit_tampering;
+mod bytes_unavailable_reason;
+mod checksum_list_unreadable;
 mod claim_pages;
 mod correct_claim;
+mod heartbeat_lapse;
 mod holds_scan;
 mod human_writer;
 mod index_rebuild_budget;
+mod kept_object_integrity;
+mod lock_settings_pair;
+mod pinned_bytes_recheck;
+mod rebuilt_index_equals_synced;
 mod register_and_claim;
 mod static_view_apply;
 mod static_view_parity;
+mod two_writers;
 
 /// Every `.html` under `dir`, for the page scans.
 pub fn static_view_parity_collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

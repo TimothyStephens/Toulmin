@@ -25,14 +25,14 @@ pub fn run(cap: &OwnerCap, args: &ApplyArgs) -> Run {
     if lines.is_empty() {
         return owner_done(
             &core,
-            json!({"applied": [], "items": lines, "chain_head": plan.chain_head}),
+            json!({"applied": [], "items": lines, "chain_head": plan.chain_head, "confirmed": null}),
             "the action file holds no items; nothing applied",
         );
     }
     if !confirmed(&format!(
         "apply {} item(s) exported at {} against chain head {}?",
         lines.len(),
-        plan.exported_at,
+        apply::printable(&plan.exported_at),
         plan.chain_head
     )) {
         return owner_done(

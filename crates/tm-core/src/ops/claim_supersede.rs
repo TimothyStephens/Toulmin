@@ -7,7 +7,7 @@ use tm_formats::id::ClaimRef;
 use tm_owner_cap::OwnerCap;
 
 use crate::ops::claim_add::{Args, Outcome, add_locked, build_content, plan_keeps, validate};
-use crate::ops::{Core, report_by_handle_or_path};
+use crate::ops::{Core, open_claim_under_lock, report_by_handle_or_path};
 use crate::read::claims::claim_row;
 use crate::{Code, Error, Result};
 
@@ -16,8 +16,8 @@ use crate::{Code, Error, Result};
 ///
 /// # Errors
 /// `E6201` unknown old ref; `E6202` an old ref already retracted or
-/// superseded; `claim.add`'s codes; the
-/// lock's and the append's.
+/// superseded, read before the lock and again under it; `claim.add`'s codes, the unreadable report among them;
+/// the lock's and the append's.
 pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) -> Result<Outcome> {
     {
         let mut tx = core.tx()?;
@@ -42,6 +42,7 @@ pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) ->
         Err(outcome) => return Ok(outcome),
     };
     let mut locked = core.lock(cap)?;
+    open_claim_under_lock(&mut locked, old)?;
     let added = add_locked(
         &mut locked,
         cap,
@@ -53,6 +54,11 @@ pub fn supersede(core: &mut Core, cap: &OwnerCap, old: ClaimRef, args: &Args) ->
         keeps,
         |new| Ok(vec![superseded_event(old, new)?]),
     )?;
-    locked.release()?;
+    locked.release().map_err(|e| {
+        e.after_commit(&crate::ops::claim_add::recorded(
+            added.claim_ref,
+            &added.event,
+        ))
+    })?;
     Ok(Outcome::Added(Box::new(added)))
 }

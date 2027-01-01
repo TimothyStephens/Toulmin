@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::head::Head;
-use crate::segment::{forms, open_len, plain_path};
+use crate::scan::{Position, StoredEvent, parse_stored};
+use crate::segment::{self, forms, open_len, plain_path};
 use crate::{Code, Error, Record, Result, fsync_dir, now_at, refresh_dir};
 
 /// How to take the lock.
@@ -134,12 +135,47 @@ fn parse_holder(raw: &[u8]) -> LockHolder {
         .unwrap_or_else(LockHolder::malformed)
 }
 
+/// The most bytes a lock file is read for: a holder record is under 200.
+const LOCK_READ_CAP: u64 = 64 * 1024;
+
 fn read_lock_raw(main: &Path) -> Result<Option<Vec<u8>>> {
     refresh_dir(main);
-    let path = main.join("lock");
-    match std::fs::read(&path) {
-        Ok(raw) => Ok(Some(raw)),
+    read_regular(&main.join("lock"))
+}
+
+/// Read the small file at `path` without following a link at its name
+/// (`O_NOFOLLOW`) or blocking on a FIFO put there (`O_NONBLOCK`), at most
+/// `LOCK_READ_CAP` bytes: `Ok(None)` when there is no file; a link or a
+/// file that is not regular is an `InvalidData` error naming it.
+fn read_regular(path: &Path) -> Result<Option<Vec<u8>>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let flags = i32::try_from(flags.bits())
+        .map_err(|_| Error::io(path, std::io::Error::other("open flags")))?;
+    let invalid = |what: &str| {
+        Error::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned()),
+        )
+    };
+    match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+        Ok(file) => {
+            let md = file.metadata().map_err(|e| Error::io(path, e))?;
+            if !md.file_type().is_file() {
+                return Err(invalid("is not a regular file"));
+            }
+            let mut raw = Vec::new();
+            file.take(LOCK_READ_CAP)
+                .read_to_end(&mut raw)
+                .map_err(|e| Error::io(path, e))?;
+            Ok(Some(raw))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // O_NOFOLLOW met a link (dangling or not).
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            Err(invalid("is a symbolic link"))
+        }
         Err(e) => Err(Error::io(path, e)),
     }
 }
@@ -183,6 +219,22 @@ impl Lock {
     #[must_use]
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// `main/lock` still names this holder's file (3.1: the inode created
+    /// with `O_EXCL` is the lock).
+    ///
+    /// # Errors
+    /// `E2102` when another file is at the path, or none; `Error::Io`.
+    pub fn still_held(&self) -> Result<()> {
+        if still_named(&self.path, &self.file).map_err(|e| Error::io(&self.path, e))? {
+            Ok(())
+        } else {
+            Err(Error::code(
+                Code::E2102,
+                "the lock file is no longer this writer's: it was moved aside or replaced",
+            ))
+        }
     }
 
     /// This holder's lock file content as first written.
@@ -290,14 +342,224 @@ fn write_in_place(file: &File, holder: &LockHolder) -> std::io::Result<()> {
     file.sync_data()
 }
 
+/// 3.1: a `HEAD.offset` that is not a batch boundary is corruption and
+/// nothing truncates it. `E2103 head_offset_mismatch` unless the plain
+/// segment's frames end exactly at `head.offset`.
+fn boundary_or_refuse(seg: &Path, head: &Head) -> Result<()> {
+    if matches!(frames_to(seg, head.offset)?, Walk::At(_)) {
+        Ok(())
+    } else {
+        Err(Error::code(
+            Code::E2103,
+            format!(
+                "HEAD.offset {} of segment {} is not at a batch boundary: head_offset_mismatch",
+                head.offset, head.segment
+            ),
+        ))
+    }
+}
+
+/// Where the frames of a plain segment, walked from its start, stand at
+/// `HEAD.offset`.
+enum Walk {
+    /// Not exactly at it: a header that does not parse, a payload cut
+    /// short, or an offset inside a batch.
+    Off,
+    /// Exactly at it; the last frame's header and the offset of its
+    /// payload, `None` at offset 0.
+    At(Option<(segment::BatchHeader, u64)>),
+}
+
+/// Walk the frames of the plain segment at `seg` up to `offset`: each
+/// header line is read and its payload skipped, so the cost is one small
+/// read per batch whatever the segment's size.
+fn frames_to(seg: &Path, offset: u64) -> Result<Walk> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let file = File::open(seg).map_err(|e| Error::io(seg, e))?;
+    let mut r = std::io::BufReader::new(file);
+    let mut pos = 0u64;
+    let mut line = Vec::new();
+    let mut last = None;
+    while pos < offset {
+        line.clear();
+        let n = r
+            .read_until(b'\n', &mut line)
+            .map_err(|e| Error::io(seg, e))?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            return Ok(Walk::Off);
+        }
+        let Some(header) = segment::BatchHeader::parse(&line[..n - 1]) else {
+            return Ok(Walk::Off);
+        };
+        let payload_offset = pos.saturating_add(n as u64);
+        pos = payload_offset.saturating_add(header.len);
+        if pos > offset {
+            return Ok(Walk::Off);
+        }
+        last = Some((header, payload_offset));
+        r.seek(SeekFrom::Start(pos))
+            .map_err(|e| Error::io(seg, e))?;
+    }
+    Ok(if pos == offset {
+        Walk::At(last)
+    } else {
+        Walk::Off
+    })
+}
+
+/// The last whole frame of `bytes` up to `end`, when every frame up to
+/// there is whole: its header, its payload's offset, and the payload.
+fn last_frame_in(bytes: &[u8], end: u64) -> Option<(segment::BatchHeader, u64, Vec<u8>)> {
+    let mut last = None;
+    for frame in segment::frames(bytes, 0, end) {
+        let frame = frame.ok()?;
+        last = Some((frame.header, frame.payload_offset, frame.payload.to_vec()));
+    }
+    last
+}
+
+/// The last committed batch as the bytes before `HEAD` hold it: its header
+/// and its last event. The open segment's frames up to `HEAD.offset`, or,
+/// at offset 0, the previous segment's last frame. `None` when the bytes
+/// do not walk as whole frames up to there (left to [`truncate_torn_tail`]'s
+/// refusals), when the segment is absent, or before the first batch.
+fn last_committed(main: &Path, head: &Head) -> Result<Option<(segment::BatchHeader, StoredEvent)>> {
+    let (n, header, payload_offset, payload) = if head.offset > 0 {
+        let (plain, _) = forms(main, head.segment);
+        let frame = if plain {
+            let seg = plain_path(main, head.segment);
+            match frames_to(&seg, head.offset)? {
+                Walk::Off | Walk::At(None) => None,
+                Walk::At(Some((header, payload_offset))) => {
+                    let file = File::open(&seg).map_err(|e| Error::io(&seg, e))?;
+                    let len = usize::try_from(header.len).map_err(|_| {
+                        Error::code(Code::E2103, "a batch header's len does not fit in memory")
+                    })?;
+                    let mut payload = vec![0u8; len];
+                    file.read_exact_at(&mut payload, payload_offset)
+                        .map_err(|e| Error::io(&seg, e))?;
+                    Some((header, payload_offset, payload))
+                }
+            }
+        } else {
+            match segment::load(main, head.segment)? {
+                Some(loaded) => last_frame_in(&loaded.bytes, head.offset),
+                None => None,
+            }
+        };
+        let Some((header, payload_offset, payload)) = frame else {
+            return Ok(None);
+        };
+        (head.segment, header, payload_offset, payload)
+    } else if head.segment > 1 {
+        let previous = head.segment - 1;
+        let Some(loaded) = segment::load(main, previous)? else {
+            return Ok(None);
+        };
+        let Some((header, payload_offset, payload)) =
+            last_frame_in(&loaded.bytes, loaded.bytes.len() as u64)
+        else {
+            return Ok(None);
+        };
+        (previous, header, payload_offset, payload)
+    } else {
+        return Ok(None);
+    };
+    // The payload is in hand for the last event, so its hash costs one
+    // pass: a byte changed inside the last batch is refused here, in the
+    // verifier's words; earlier batches are the audit's (3.1).
+    if segment::payload_hash(&payload) != header.h {
+        return Err(Error::code(
+            Code::E2103,
+            format!(
+                "batch {} payload does not hash to its header's h: a byte changed inside the last committed batch; run `tm audit`",
+                header.b
+            ),
+        ));
+    }
+    let Some(lines) = segment::split_lines(&payload) else {
+        return Ok(None);
+    };
+    let Some(last) = lines.last() else {
+        return Ok(None);
+    };
+    let offset = payload_offset + (payload.len() - last.len() - 1) as u64;
+    let position = Position { segment: n, offset };
+    Ok(parse_stored(position, last).ok().map(|e| (header, e)))
+}
+
+/// Where `head` contradicts the last committed batch, in the verifier's
+/// words for `head_field_mismatch`.
+fn head_contradiction(
+    head: &Head,
+    header: &segment::BatchHeader,
+    last: &StoredEvent,
+) -> Option<String> {
+    if *last.id() != head.last_id {
+        return Some(format!(
+            "HEAD.last_id {} is not the last event {}",
+            head.last_id,
+            last.id()
+        ));
+    }
+    if last.seq != head.seq {
+        return Some(format!(
+            "HEAD.seq {} but the last event has seq {}",
+            head.seq, last.seq
+        ));
+    }
+    if header.b != head.batch {
+        return Some(format!(
+            "HEAD.batch {} but the last batch is {}",
+            head.batch, header.b
+        ));
+    }
+    if head.epoch < header.epoch {
+        return Some(format!(
+            "HEAD.epoch {} is below the last batch's epoch {}",
+            head.epoch, header.epoch
+        ));
+    }
+    None
+}
+
+/// Remove every `HEAD.tmp*` left in `main`: the lock is held, so none is
+/// a live writer's (a deposed writer's rename fails safe without its file).
+fn remove_head_temps(main: &Path) -> Result<()> {
+    let entries = std::fs::read_dir(main).map_err(|e| Error::io(main, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(main, e))?;
+        if entry.file_name().to_string_lossy().starts_with("HEAD.tmp") {
+            let p = entry.path();
+            match std::fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io(&p, e)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` still names the inode `file` was created as.
+fn still_named(path: &Path, file: &File) -> std::io::Result<bool> {
+    let ours = file.metadata()?.ino();
+    match std::fs::metadata(path) {
+        Ok(md) => Ok(md.ino() == ours),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The torn tail at lock time (3.1): the open segment's length is that of
 /// whichever form exists; bytes beyond `HEAD.offset` in a plain segment are
 /// truncated, and a plain segment after a packed-only `HEAD.segment` (a
 /// sealing whose batch never reached its `HEAD` rename) is removed.
 ///
 /// # Errors
-/// `E2103` when `HEAD.offset` is beyond the open segment's end, or a packed
-/// open segment is longer than `HEAD.offset`; `Error::Io`.
+/// `E2103` when `HEAD.offset` is beyond the open segment's end, is not at a
+/// batch boundary of a plain one, or a packed open segment is longer than
+/// `HEAD.offset`; `Error::Io`.
 fn truncate_torn_tail(main: &Path, head: &Head) -> Result<Option<TornTail>> {
     let (plain, packed) = forms(main, head.segment);
     let len = open_len(main, head.segment)?;
@@ -313,6 +575,7 @@ fn truncate_torn_tail(main: &Path, head: &Head) -> Result<Option<TornTail>> {
         }
         std::cmp::Ordering::Greater => {
             let seg = plain_path(main, head.segment);
+            boundary_or_refuse(&seg, head)?;
             let f = OpenOptions::new()
                 .write(true)
                 .open(&seg)
@@ -335,18 +598,23 @@ fn truncate_torn_tail(main: &Path, head: &Head) -> Result<Option<TornTail>> {
                 ),
             ));
         }
-        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Equal => {
+            if plain {
+                boundary_or_refuse(&plain_path(main, head.segment), head)?;
+            }
+            None
+        }
     };
     // A sealing that completed before its batch's HEAD rename (3.1): the
     // plain segment after a packed-only HEAD.segment is uncommitted.
     if packed && !plain {
-        let orphan = plain_path(main, head.segment + 1);
+        let orphan = plain_path(main, head.segment.saturating_add(1));
         match std::fs::metadata(&orphan) {
             Ok(md) => {
                 std::fs::remove_file(&orphan).map_err(|e| Error::io(&orphan, e))?;
                 fsync_dir(main)?;
                 torn_tail = Some(TornTail {
-                    segment: head.segment + 1,
+                    segment: head.segment.saturating_add(1),
                     offset: 0,
                     bytes: md.len(),
                 });
@@ -377,8 +645,10 @@ impl Record {
     /// # Errors
     /// `E2201` when `opts.wait` passes with the heartbeat still changing;
     /// `E2103` when the open segment (in whichever form exists) is shorter
-    /// than `HEAD.offset`, or a packed one is longer; `E2008` on a read-only
-    /// record; `Error::Io`.
+    /// than `HEAD.offset`, a plain one does not frame exactly up to it, a
+    /// packed one is longer, or `HEAD.segment` is past the segments present
+    /// plus one; `E2102` when the lock file was replaced while this lock
+    /// was being taken; `E2008` on a read-only record; `Error::Io`.
     pub fn lock(
         &self,
         opts: &LockOptions,
@@ -424,8 +694,27 @@ impl Record {
                 // Stale. Break it only if it is still exactly what we observed,
                 // by renaming it aside: exactly one waiter wins the rename.
                 if read_lock_raw(&main)?.as_deref() == Some(raw.as_slice()) {
-                    match std::fs::rename(&path, main.join(STALE_LOCK)) {
-                        Ok(()) => taken_over = Some(holder),
+                    let stale = main.join(STALE_LOCK);
+                    // A lock that names no holder beside a stale file that
+                    // does (a taker that died between its rename and its
+                    // holder write) is removed, not renamed over the
+                    // displaced holder's record, which `finish_lock` reads.
+                    let recorded_stale = holder.epoch == 0
+                        && read_regular(&stale)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|raw| parse_holder(&raw).epoch != 0);
+                    let broken = if recorded_stale {
+                        std::fs::remove_file(&path)
+                    } else {
+                        std::fs::rename(&path, &stale)
+                    };
+                    match broken {
+                        // 3.1: a holder is displaced only when the file
+                        // parses as one; an empty or torn file (a writer
+                        // killed between creating and writing it) names no
+                        // holder, so no `lock.taken_over` is recorded.
+                        Ok(()) => taken_over = (holder.epoch != 0).then_some(holder),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                         Err(e) => return Err(Error::io(&path, e)),
                     }
@@ -478,6 +767,34 @@ impl Record {
         read_lock_file(&self.main_dir())
     }
 
+    /// 3.1: a HEAD whose fields contradict the last batch before it is
+    /// corruption (the verifier's `head_field_mismatch`), refused at lock
+    /// time too, since a batch built on it would carry the contradiction
+    /// into the chain as a fork (see docs/decisions.md, "2026-12-26 a HEAD
+    /// contradicting the last batch is refused at lock time").
+    fn refuse_head_contradiction(&self, main: &Path, found: &Head) -> Result<()> {
+        let contradiction = if found.segment == 1 && found.offset == 0 {
+            (found.seq != 0 || found.batch != 0 || found.last_id != self.genesis()).then(|| {
+                format!(
+                    "HEAD.seq {}, batch {}, last_id {} but no batch is committed",
+                    found.seq, found.batch, found.last_id
+                )
+            })
+        } else {
+            match last_committed(main, found)? {
+                Some((header, last)) => head_contradiction(found, &header, &last),
+                None => None,
+            }
+        };
+        match contradiction {
+            Some(what) => Err(Error::code(
+                Code::E2103,
+                format!("{what}: head_field_mismatch"),
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn finish_lock(
         &self,
         file: File,
@@ -492,7 +809,41 @@ impl Record {
             e
         };
         let found = Head::read(&main).map_err(cleanup)?;
-        let epoch = found.epoch + 1;
+        // A HEAD.segment past the segments present (the verifier's
+        // `head_field_mismatch`) is refused before anything is written:
+        // the append would otherwise walk to it under the lock.
+        let present = segment::highest_present(&main).map_err(cleanup)?;
+        if found.segment > present.saturating_add(1) {
+            return Err(cleanup(Error::code(
+                Code::E2103,
+                format!(
+                    "HEAD.segment {} but the last segment present is {present}: head_field_mismatch",
+                    found.segment
+                ),
+            )));
+        }
+        self.refuse_head_contradiction(&main, &found)
+            .map_err(cleanup)?;
+        // The stale file a takeover renamed aside, if any, holds the
+        // displaced holder, whichever waiter won the rename (3.1): read it
+        // before it goes.
+        let stale = main.join(STALE_LOCK);
+        let displaced = match read_regular(&stale) {
+            Ok(Some(raw)) => Some(parse_holder(&raw)).filter(|h| h.epoch != 0),
+            Ok(None) => None,
+            Err(e) => return Err(cleanup(e)),
+        };
+        if taken_over.is_none() {
+            taken_over.clone_from(&displaced);
+        }
+        // Above HEAD's epoch and above the displaced holder's: a holder
+        // taken over before it committed never raised HEAD's, and a
+        // batch it still writes must not share this epoch.
+        let epoch = found
+            .epoch
+            .max(taken_over.as_ref().map_or(0, |h| h.epoch))
+            .max(displaced.as_ref().map_or(0, |h| h.epoch))
+            + 1;
         let now = now_at();
         let holder = LockHolder {
             host: host_name(opts),
@@ -503,27 +854,28 @@ impl Record {
         };
         write_in_place(&file, &holder).map_err(|e| cleanup(Error::io(&path, e)))?;
         fsync_dir(&main).map_err(cleanup)?;
-        // The stale file a takeover renamed aside, if any, holds the
-        // displaced holder, whichever waiter won the rename (3.1): read it
-        // before it goes.
-        let stale = main.join(STALE_LOCK);
-        match std::fs::read(&stale) {
-            Ok(raw) => {
-                if taken_over.is_none() {
-                    let displaced = parse_holder(&raw);
-                    if displaced.epoch != 0 {
-                        taken_over = Some(displaced);
-                    }
-                }
-                std::fs::remove_file(&stale).map_err(|e| cleanup(Error::io(&stale, e)))?;
-                fsync_dir(&main).map_err(cleanup)?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(cleanup(Error::io(&stale, e))),
-        }
         // Lock-time HEAD write (11.21): the incremented epoch, the rest unchanged.
         let head = Head { epoch, ..found };
         head.write_checked(&main, Some(epoch)).map_err(cleanup)?;
+        // 3.1: the inode created with O_EXCL is the lock. A second breaker's
+        // rename can move this file aside after it was created and before
+        // its holder was written; the epoch re-read alone would not see it.
+        if !still_named(&path, &file).map_err(|e| cleanup(Error::io(&path, e)))? {
+            let _ = remove_if_same_inode(&stale, &file);
+            return Err(Error::code(
+                Code::E2102,
+                "the lock file was replaced while this lock was being taken; run the command again",
+            ));
+        }
+        // The stale file goes only once HEAD carries the higher epoch: had
+        // the HEAD write failed, the next taker would still read the
+        // displaced holder's epoch from it.
+        match std::fs::remove_file(&stale) {
+            Ok(()) => fsync_dir(&main).map_err(cleanup)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(cleanup(Error::io(&stale, e))),
+        }
+        remove_head_temps(&main).map_err(cleanup)?;
         let torn_tail = truncate_torn_tail(&main, &head).map_err(cleanup)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {

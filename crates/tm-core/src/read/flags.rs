@@ -66,7 +66,7 @@ fn stored(tx: &mut IndexTx<'_>) -> Result<Vec<Flag>> {
 fn retract_reason(core: &mut Core, claim_ref: ClaimRef) -> Result<Option<String>> {
     let mut tx = core.index.begin()?;
     let rows = tx.query_rows(
-        "SELECT event_id FROM claim_events WHERE ref = ? AND type = 'claim.retracted' ORDER BY at DESC LIMIT 1",
+        "SELECT event_id FROM claim_events WHERE ref = ? AND type = 'claim.retracted' ORDER BY rowid DESC LIMIT 1",
         &[tm_index::Param::from(claim_ref.to_string())],
     )?;
     let Some(id) = rows.first().and_then(|r| r.text(0)).map(str::to_owned) else {
@@ -97,12 +97,7 @@ pub fn compute(core: &mut Core) -> Result<Vec<Flag>> {
         tx.rollback()?;
     }
     // 2. Labels from rows.
-    let claims = {
-        let mut tx = core.index.begin()?;
-        let c = claim_rows(&mut tx)?;
-        tx.rollback()?;
-        c
-    };
+    let claims = core.read(claim_rows)?;
     let retract_reasons = state_labels(core, &claims, &mut out)?;
     let mut tx = core.index.begin()?;
     let file_rows = files(&mut tx)?;

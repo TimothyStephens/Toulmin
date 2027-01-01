@@ -73,6 +73,29 @@ fn checker_cases() {
     );
 }
 
+/// An `observed.position` that is not `null` or an integer of at least 1
+/// (`1.5`, `"3"`, `0`) is a malformed record, `E5001`, not an absent row
+/// that quietly fails the rank.
+#[test]
+fn a_malformed_rank_position_is_e5001_not_absent() {
+    use serde_json::json;
+    let rank = json!({
+        "assert": 1,
+        "kind": "rank",
+        "row": [{"t": "str", "v": "G05"}],
+        "expected": {"t": "int", "v": "2"}
+    });
+    let run = |position: serde_json::Value| {
+        tm_checker::run::evaluate_located(&rank, &json!({"position": position}))
+    };
+    assert_eq!(run(json!(2)).unwrap().as_str(), "holds");
+    assert_eq!(run(json!(null)).unwrap().as_str(), "fails");
+    for bad in [json!(1.5), json!("3"), json!(0), json!(-1), json!(true)] {
+        let e = run(bad.clone()).unwrap_err();
+        assert_eq!(e.code.as_str(), "E5001", "position {bad}");
+    }
+}
+
 #[test]
 fn assertion_eval_cases() {
     let (n, failures) = check_dir(&case::checker_root().join("assertions/eval"), true);

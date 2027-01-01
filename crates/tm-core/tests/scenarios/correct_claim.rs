@@ -96,7 +96,13 @@ fn update_text_clears_the_drift_and_keeps_the_history() {
 #[test]
 fn retract_keeps_the_claim_visible_and_flags_its_span() {
     let mut fx = Fx::with_claims();
-    let ev = claim_retract::retract(&mut fx.core, &fx.cap, r("C9"), "wrong contrast").unwrap();
+    let ev = claim_retract::retract(
+        &mut fx.core,
+        &fx.cap,
+        r("C9"),
+        "wrong contrast; C1 and C2 cover it",
+    )
+    .unwrap();
     assert!(ev.as_str().starts_with("sha256:"));
     let show = claims_show(&mut fx.core, r("C9"), None).unwrap();
     assert_eq!(show["state"], "retracted", "{show}");
@@ -118,6 +124,20 @@ fn retract_keeps_the_claim_visible_and_flags_its_span() {
         !labels.contains(&"promoted, not reviewed"),
         "a retract clears promoted, not reviewed (5.6); got {labels:?}"
     );
+    // The reason names C1 and C2; C9's span flag stays C9's.
+    for other in ["C1", "C2"] {
+        let show = claims_show(&mut fx.core, r(other), None).unwrap();
+        let names: Vec<&str> = show["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            !names.contains(&"points at a retracted claim"),
+            "{other} shows no flag of C9's span; got {names:?}"
+        );
+    }
     let e = claim_retract::retract(&mut fx.core, &fx.cap, r("C9"), "again").unwrap_err();
     assert_eq!(
         e.catalog_code(),

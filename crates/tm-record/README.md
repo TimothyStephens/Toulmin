@@ -15,15 +15,17 @@ and never reads the index.
 | `objects` | 36 | `keep` (stream through SHA-256 and zstd level 3, `E3203` on mismatch), `open_object`, `objects` |
 | `scan` | 37 | `events`, `events_after`, `events_of_type`, `read_at(Position)`, and `find_by_id` as a linear scan |
 | `verify` | 38 | `verify() -> Vec<Finding>`: one `FindingKind` per item 41 case plus `head_field_mismatch`; empty is clean |
-| `append` | 39 | `Batch::new` over lines, `Batch::build` over known events, `Record::append(&Lock, &Batch)` with the 3.1 fencing re-read |
+| `append` | 39 | `Batch::new` over lines, `Batch::build` over known events, `Record::append(&OwnerCap, &Lock, &Batch)` with the 3.1 fencing re-read |
 
 `Record::append(&OwnerCap, &Lock, &Batch)` is the main-chain write of rule
 4; the capability comes from `tm-owner-cap` and only `tm-cli` constructs
 it. The crate's own tests (`src/lock_tests.rs`, the unit tests) and the
-generator (`src/gen_chain.rs`, behind the `gen-chain` cargo feature that
-the crate's own tests and example enable, so the library's consumers
-never see it) append through the crate-private path behind it, so no
-test names the constructor.
+generator (`src/gen_chain.rs`, behind the `gen-chain` cargo feature)
+append through the crate-private path behind it, so no test names the
+constructor. The feature is enabled by this crate's own tests and
+example and by `tm-core`'s dev-dependency (its index rebuild budget
+scenario builds a chain with it); no normal dependency enables it, so
+the binary never contains the generator.
 
 ## Conformance cases (`conformance/record/`)
 
